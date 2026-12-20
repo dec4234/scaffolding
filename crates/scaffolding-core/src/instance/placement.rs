@@ -19,8 +19,13 @@ pub struct PlacementState<'a> {
 	/// The face of the block that the player clicked.
 	pub face: BlockFace,
 	/// The position of the crosshair on the clicked face, from 0 to 1 on each axis. It is
-	/// relative to the clicked block (`position.relative(opposite(face))`), not to `position`.
+	/// relative to the clicked block (`against()`), not to `position`.
 	pub cursor: Vec3,
+	/// True if the new block goes in place of the clicked block, because the rule of the clicked
+	/// block let it (`BlockPlacementRule::can_be_replaced`, for example a slab that becomes a
+	/// double slab). Then `position` is the clicked block. False for a normal placement next to
+	/// the clicked face.
+	pub replace_clicked: bool,
 	/// The position of the feet of the player.
 	pub player_position: Vec3,
 	pub yaw: f32,
@@ -33,7 +38,11 @@ pub struct PlacementState<'a> {
 impl PlacementState<'_> {
 	/// The block that the player clicked.
 	pub fn against(&self) -> BlockPos {
-		self.position.relative(crate::instance::block::opposite(self.face))
+		if self.replace_clicked {
+			self.position
+		} else {
+			self.position.relative(crate::instance::block::opposite(self.face))
+		}
 	}
 
 	/// The crosshair position relative to the new block (vanilla `clickLocation - pos`). Each
@@ -83,6 +92,19 @@ pub trait BlockPlacementRule: Send {
 	/// torch. Register a rule for the other block too if it must change with its neighbors.
 	fn block_place(&self, state: &PlacementState) -> Option<i32> {
 		Some(state.block)
+	}
+
+	/// True if a new block can go in place of this block (vanilla `canBeReplaced`). `state.block`
+	/// is the block of the item that the player places, and this block is at `state.position`.
+	/// The server first asks the rule of the clicked block, with `state.replace_clicked` true:
+	/// if it agrees, the new block goes in place of the clicked block. Else the server asks the
+	/// rule of the block next to the clicked face. The default is false: only air, water and lava
+	/// give their place.
+	///
+	/// For example, a bottom slab gives its place to the same slab when the player clicks its
+	/// top face, and the slab becomes a double slab in `block_place`.
+	fn can_be_replaced(&self, _state: &PlacementState) -> bool {
+		false
 	}
 
 	/// The other blocks that go with the new block `block` (the result of `block_place`), for

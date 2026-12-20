@@ -287,17 +287,33 @@ not in the core.
 Done when: the example game runs three matches at the same time on one server, and each arena
 resets after its match.
 
-## Milestone 23: Special block follow-ups
+## Milestone 23: Special block follow-ups (mostly done)
 
-- Add scheduled block ticks for button release, entity contact for pressure plates, and sounds
-  for opening, closing, and clicking.
-- Add slabs and double slabs, hanging signs, cocoa, big dripleaf, and mushroom placement rules.
-  Extend waterlogging to the remaining applicable placement rules.
-- Drop items when attached blocks lose support and verify multi-block break updates on the client.
+Done:
+
+- Scheduled block ticks in the core (`ctx.schedule_block_tick` and the `BlockTick` event).
+  Buttons stay pressed for 30 ticks (wood) or 20 ticks (stone). Pressure plates go down when a
+  player or an entity touches them and check again each 20 ticks (10 for the weighted plates).
+- The open and close sounds of doors, trapdoors and fence gates, and the click sounds of
+  buttons, levers and pressure plates. The player that uses a block does not get the sound that
+  its client plays itself.
+- Slabs and double slabs (`BlockPlacementRule::can_be_replaced`), hanging signs, cocoa, big
+  dripleaf and mushroom placement rules. All blocks with a `waterlogged` property get a rule.
+- A block that a rule breaks fires `BlockBreakByUpdate`. `BlocksPlugin` drops its item, shows
+  the break to the players near it, and leaves the water of a waterlogged block. The other half
+  of a door, a bed or a tall plant that a creative player breaks drops nothing. Tests check the
+  block updates that the client gets for the other half.
+- A real client (the `survival` testbed) placed and used a door, a trapdoor, a fence gate, a
+  stone button, a lever, a stone pressure plate and a slab, with the correct states and timing.
+  Broken supports left no ghost blocks.
+
+Left:
+
 - Connect buttons, levers, and pressure plates to the redstone simulation in milestone 28.
-
-Done when: a client can place and use doors, gates, trapdoors, buttons, plates, and slabs with
-the expected state and timing, and breaking their supports leaves no ghost blocks.
+  `blocks::redstone::signal` gives their signal for it.
+- The state is not saved with the scheduled block ticks. A tick in a chunk that unloads is
+  dropped, so a button in that chunk can stay pressed (milestone 25).
+- Wooden buttons that arrows press, and the tilt of big dripleaf.
 
 ## Milestone 24: Repeatable integration tests and CI
 

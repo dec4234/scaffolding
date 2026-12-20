@@ -5,7 +5,7 @@
 //! client keeps the server state of each predicted block: the new block if the server changed it,
 //! or the old block if a listener cancelled the change.
 
-use crate::event::{BlockBreak, BlockPlace, BlockUse, Event, PlayerInteractBlock, PlayerPickBlock};
+use crate::event::{BlockBreak, BlockBreakByUpdate, BlockPlace, BlockUse, Event, PlayerInteractBlock, PlayerPickBlock};
 use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::instance::block::{ALL_FACES, BlockPos, block_for_item, block_name, is_air, opposite};
@@ -124,7 +124,7 @@ impl GameContext {
 		}
 		if let Some(instance) = self.instances.get_mut(instance_id) {
 			instance.set_block(pos, AIR);
-			self.update_neighbors(instance_id, pos);
+			self.update_neighbors_from(instance_id, pos, Some(id));
 		}
 	}
 
@@ -173,7 +173,7 @@ impl GameContext {
 			return;
 		}
 		let mut resend = vec![against, target];
-		if !self.player_place_block(id, hand, against, target, p.face, cursor, &mut resend) {
+		if !self.player_place_block(id, hand, against, p.face, cursor, &mut resend) {
 			self.resend_blocks(id, &resend);
 			// The client may have used an item for a block that it predicted.
 			if let Some(player) = self.players.get_mut(id) {
@@ -223,15 +223,14 @@ impl GameContext {
 			&& let Some(instance) = self.instances.get_mut(instance_id)
 			&& instance.set_block(pos, event.new_block)
 		{
-			self.update_neighbors(instance_id, pos);
+			self.update_neighbors_from(instance_id, pos, Some(id));
 		}
 		true
 	}
 
 	/// Returns false if no block was placed. Adds the positions that the client can have changed
 	/// to `resend`.
-	#[allow(clippy::too_many_arguments)]
-	fn player_place_block(&mut self, id: PlayerId, hand: Hand, against: BlockPos, target: BlockPos, face: BlockFace, cursor: Vec3, resend: &mut Vec<BlockPos>) -> bool {
+	fn player_place_block(&mut self, id: PlayerId, hand: Hand, against: BlockPos, face: BlockFace, cursor: Vec3, resend: &mut Vec<BlockPos>) -> bool {
 		let Some(player) = self.players.get(id) else { return false };
 		let instance_id = player.instance;
 		let Some(instance) = self.instances.get(instance_id) else { return false };
@@ -242,25 +241,41 @@ impl GameContext {
 		let Some(item) = player.item_in_hand(hand) else { return false };
 		let Some(mut block) = block_for_item(item.item()) else { return false };
 		let item = item.clone();
+		let state_at = |position: BlockPos, replace_clicked: bool| PlacementState {
+			instance,
+			position,
+			block,
+			face,
+			cursor,
+			replace_clicked,
+			player_position: player.position,
+			yaw: player.yaw,
+			pitch: player.pitch,
+			sneaking: player.is_sneaking(),
+		};
+		let rule_replaces = |position: BlockPos, replace_clicked: bool| {
+			instance
+				.get_block(position)
+				.and_then(|existing| self.placement_rules.get(existing))
+				.is_some_and(|rule| rule.can_be_replaced(&state_at(position, replace_clicked)))
+		};
+		// Like vanilla `BlockPlaceContext`: the new block goes in place of the clicked block if
+		// the clicked block lets it (a slab that becomes a double slab), else next to the face.
+		let replace_clicked = rule_replaces(against, true);
+		let target = if replace_clicked {
+			against
+		} else {
+			against.relative(face)
+		};
 		if !within_reach(player, against) || !player.chunks.has(ChunkPos::of_block(target.x, target.z)) {
 			return false;
 		}
-		if !instance.get_block(target).is_some_and(can_replace) {
+		if !replace_clicked && !instance.get_block(target).is_some_and(can_replace) && !rule_replaces(target, false) {
 			return false;
 		}
 		let mut other_parts = Vec::new();
 		if let Some(rule) = self.placement_rules.get(block) {
-			let state = PlacementState {
-				instance,
-				position: target,
-				block,
-				face,
-				cursor,
-				player_position: player.position,
-				yaw: player.yaw,
-				pitch: player.pitch,
-				sneaking: player.is_sneaking(),
-			};
+			let state = state_at(target, replace_clicked);
 			match rule.block_place(&state) {
 				Some(new) => block = new,
 				None => return false,
@@ -296,9 +311,9 @@ impl GameContext {
 		}
 		// Set all parts before the neighbor updates, so that each part sees the others.
 		let placed: Vec<BlockPos> = event.other_parts.iter().filter(|(pos, state)| instance.set_block(*pos, *state)).map(|(pos, _)| *pos).collect();
-		self.update_neighbors(instance_id, target);
+		self.update_neighbors_from(instance_id, target, Some(id));
 		for pos in placed {
-			self.update_neighbors(instance_id, pos);
+			self.update_neighbors_from(instance_id, pos, Some(id));
 		}
 		self.use_one_item(id, hand);
 		true
@@ -307,11 +322,20 @@ impl GameContext {
 	/// Run the placement rules of the six blocks next to `pos`, after `pos` changed. A block that
 	/// changes also updates its own neighbors, up to 512 changes in total. Call this after
 	/// `Instance::set_block` if the blocks near it have placement rules.
+	///
+	/// A block that a rule changes to air fires `BlockBreakByUpdate`.
 	pub fn update_neighbors(&mut self, instance: InstanceId, pos: BlockPos) {
+		self.update_neighbors_from(instance, pos, None);
+	}
+
+	/// `update_neighbors` after the action of a player: `BlockBreakByUpdate` gets the player as
+	/// its cause.
+	pub fn update_neighbors_from(&mut self, instance_id: InstanceId, pos: BlockPos, cause: Option<PlayerId>) {
 		if self.placement_rules.is_empty() {
 			return;
 		}
-		let Some(instance) = self.instances.get_mut(instance) else { return };
+		let Some(instance) = self.instances.get_mut(instance_id) else { return };
+		let mut broken = Vec::new();
 		let mut queue = VecDeque::from([pos]);
 		let mut budget = MAX_NEIGHBOR_UPDATES;
 		while let Some(pos) = queue.pop_front() {
@@ -328,8 +352,20 @@ impl GameContext {
 				if new != state && budget > 0 && instance.set_block(neighbor, new) {
 					budget -= 1;
 					queue.push_back(neighbor);
+					if is_air(new) && !is_air(state) {
+						broken.push((neighbor, state));
+					}
 				}
 			}
+		}
+		for (position, block) in broken {
+			self.fire(&mut BlockBreakByUpdate {
+				instance: instance_id,
+				position,
+				block,
+				cause,
+				drop_items: true,
+			});
 		}
 	}
 

@@ -4,7 +4,7 @@
 use super::{BlockReader, facing, get, is_solid, is_true, looking_directions, set, set_bool, set_facing, short_name, waterlog};
 use sandstone::protocol::game::world::block_states::AIR;
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
-use scaffolding_core::instance::block::{BlockPos, block_by_name, horizontal_facing, is_horizontal, opposite, property};
+use scaffolding_core::instance::block::{BlockPos, block_by_name, horizontal_facing, is_horizontal, opposite, property, rotate_clockwise, rotate_counter_clockwise};
 use scaffolding_core::instance::placement::{BlockPlacementRule, PlacementState, UpdateState, UseState, can_support_center, is_face_sturdy};
 
 /// What a block needs from the block that holds it.
@@ -185,7 +185,7 @@ pub(crate) fn attach_to(block: i32, toward: BlockFace, yaw: f32) -> i32 {
 }
 
 /// Buttons and levers: on the floor, the ceiling or a wall, from the clicked face. Use moves a
-/// lever. A button does not stay pressed yet (it needs scheduled block ticks).
+/// lever, or presses a button. The `redstone` listeners release the button after its time.
 pub struct FaceAttachedRule;
 
 impl BlockPlacementRule for FaceAttachedRule {
@@ -204,10 +204,10 @@ impl BlockPlacementRule for FaceAttachedRule {
 	}
 
 	fn block_use(&self, state: &UseState) -> Option<i32> {
-		if short_name(state.block) == "lever" {
+		if short_name(state.block) == "lever" || !is_true(state.block, "powered") {
 			Some(set_bool(state.block, "powered", !is_true(state.block, "powered")))
 		} else {
-			// TODO: press the button and release it after 20 or 30 ticks.
+			// A pressed button uses the click and stays pressed.
 			Some(state.block)
 		}
 	}
@@ -238,6 +238,139 @@ impl BlockPlacementRule for LanternRule {
 	}
 }
 
+/// True if two horizontal faces are on the same axis.
+fn same_axis(a: BlockFace, b: BlockFace) -> bool {
+	a == b || a == opposite(b)
+}
+
+/// The 16-step `rotation` of a horizontal face (vanilla `RotationSegment.convertToSegment`).
+fn face_segment(face: BlockFace) -> i32 {
+	match face {
+		BlockFace::West => 4,
+		BlockFace::North => 8,
+		BlockFace::East => 12,
+		_ => 0,
+	}
+}
+
+/// The horizontal face of a 16-step `rotation`, if it is one of the four faces (vanilla
+/// `RotationSegment.convertToDirection`).
+fn segment_face(segment: i32) -> Option<BlockFace> {
+	match segment {
+		0 => Some(BlockFace::South),
+		4 => Some(BlockFace::West),
+		8 => Some(BlockFace::North),
+		12 => Some(BlockFace::East),
+		_ => None,
+	}
+}
+
+fn is_hanging_sign(state: i32) -> bool {
+	short_name(state).ends_with("_hanging_sign")
+}
+
+/// True if a hanging sign hangs under the block above `pos` (vanilla `CeilingHangingSignBlock.canSurvive`).
+fn ceiling_sign_survives(reader: &dyn BlockReader, pos: BlockPos) -> bool {
+	can_support_center(get(reader, pos.offset(0, 1, 0)), BlockFace::Bottom)
+}
+
+/// True if a wall hanging sign with `facing` hangs on a block at one of its sides (vanilla
+/// `WallHangingSignBlock.canPlace`): a full side, or another wall hanging sign on the same axis.
+fn wall_sign_survives(reader: &dyn BlockReader, pos: BlockPos, facing: BlockFace) -> bool {
+	let holds = |side: BlockFace| {
+		let holder = get(reader, pos.relative(side));
+		if is_hanging_sign(holder) && short_name(holder).contains("_wall_") {
+			super::facing(holder).is_some_and(|f| same_axis(f, facing))
+		} else {
+			is_face_sturdy(holder, opposite(side))
+		}
+	};
+	holds(rotate_clockwise(facing)) || holds(rotate_counter_clockwise(facing))
+}
+
+/// Hanging signs: under a block (the ceiling sign), or on the side of a block (the wall sign).
+/// The item is of the ceiling sign. Vanilla `HangingSignItem` with `CeilingHangingSignBlock` and
+/// `WallHangingSignBlock`.
+pub struct HangingSignRule {
+	/// The default state of the wall sign.
+	pub wall: i32,
+}
+
+impl HangingSignRule {
+	/// Vanilla `CeilingHangingSignBlock.getStateForPlacement`: a sign under a full face, or under
+	/// a hanging sign on the same axis, has no chains in a V shape (`attached` false) and turns to
+	/// a face. Else it turns in 16 steps to the player.
+	fn ceiling(&self, state: &PlacementState) -> i32 {
+		let above = get(state.instance, state.position.offset(0, 1, 0));
+		let look = horizontal_facing(state.yaw);
+		let mut attached = !is_face_sturdy(above, BlockFace::Bottom) || state.sneaking;
+		if is_hanging_sign(above) && !state.sneaking {
+			let face = super::facing(above).or_else(|| property(above, "rotation").and_then(|r| r.parse().ok()).and_then(segment_face));
+			if face.is_some_and(|f| same_axis(f, look)) {
+				attached = false;
+			}
+		}
+		let rotation = if attached {
+			rotation_segment(state.yaw + 180.0)
+		} else {
+			face_segment(opposite(look))
+		};
+		set_bool(set(state.block, "rotation", &rotation.to_string()), "attached", attached)
+	}
+
+	/// Vanilla `WallHangingSignBlock.getStateForPlacement`: the sign faces away from a look
+	/// direction that is not on the axis of the clicked face, and hangs on a side.
+	fn wall(&self, state: &PlacementState) -> Option<i32> {
+		looking_directions(state)
+			.into_iter()
+			.filter(|toward| is_horizontal(*toward) && !same_axis(*toward, state.face))
+			.map(opposite)
+			.find(|facing| wall_sign_survives(state.instance, state.position, *facing))
+			.map(|facing| set_facing(self.wall, facing))
+	}
+}
+
+impl BlockPlacementRule for HangingSignRule {
+	fn block_place(&self, state: &PlacementState) -> Option<i32> {
+		let wall = self.wall(state);
+		for toward in looking_directions(state) {
+			let block = match toward {
+				BlockFace::Bottom => continue,
+				BlockFace::Top if ceiling_sign_survives(state.instance, state.position) => self.ceiling(state),
+				BlockFace::Top => continue,
+				_ => match wall {
+					Some(wall) => wall,
+					None => continue,
+				},
+			};
+			return Some(waterlog(state, block));
+		}
+		None
+	}
+
+	fn block_update(&self, state: &UpdateState) -> i32 {
+		if state.from_face != BlockFace::Top || ceiling_sign_survives(state.instance, state.position) {
+			state.block
+		} else {
+			AIR
+		}
+	}
+}
+
+/// The wall hanging sign. It breaks when no side holds it.
+pub struct WallHangingSignRule;
+
+impl BlockPlacementRule for WallHangingSignRule {
+	fn block_update(&self, state: &UpdateState) -> i32 {
+		let Some(face) = facing(state.block) else { return state.block };
+		if !same_axis(state.from_face, rotate_clockwise(face)) || wall_sign_survives(state.instance, state.position, face) {
+			state.block
+		} else {
+			AIR
+		}
+	}
+}
+
 /// The state of a block that hangs on another block after its neighbors changed: the same state,
 /// or air if it lost its holder. `None` for another block.
 pub(crate) fn neighbor_update(reader: &dyn BlockReader, pos: BlockPos, state: i32) -> Option<i32> {
@@ -249,6 +382,13 @@ pub(crate) fn neighbor_update(reader: &dyn BlockReader, pos: BlockPos, state: i3
 			AIR
 		})
 	};
+	if name.ends_with("_hanging_sign") {
+		if name.contains("_wall_") {
+			let face = facing(state)?;
+			return keep(wall_sign_survives(reader, pos, face));
+		}
+		return keep(ceiling_sign_survives(reader, pos));
+	}
 	if name == "ladder" || name == "tripwire_hook" {
 		let face = facing(state)?;
 		return keep(supported(reader, pos, opposite(face), Support::Sturdy));

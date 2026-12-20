@@ -21,7 +21,7 @@ struct World {
 	ctx: GameContext,
 	instance: InstanceId,
 	player: PlayerId,
-	_client: TestClient,
+	client: TestClient,
 	sequence: i32,
 }
 
@@ -48,7 +48,7 @@ impl World {
 			ctx,
 			instance,
 			player,
-			_client: client,
+			client,
 			sequence: 0,
 		}
 	}
@@ -219,10 +219,28 @@ fn every_rule_has_a_block() {
 		"tripwire_hook",
 		"oak_log",
 		"iron_chain",
+		"oak_slab",
+		"oak_hanging_sign",
+		"oak_wall_hanging_sign",
+		"oak_wall_sign",
+		"cocoa",
+		"big_dripleaf",
+		"big_dripleaf_stem",
+		"red_mushroom",
+		"oak_pressure_plate",
+		"heavy_weighted_pressure_plate",
+		"sea_pickle",
+		"candle",
 	] {
 		assert!(rules.contains(default_state(name).unwrap()), "{name} has a rule");
 	}
-	for name in ["stone", "piston_head", "oak_hanging_sign", "nether_portal"] {
+	// Each block that can be in water gets a rule, so it is in water when it is placed in water.
+	for info in BLOCKS {
+		if info.properties.iter().any(|(n, _)| *n == "waterlogged") {
+			assert!(rules.contains(info.default_id), "{} has a rule", info.name);
+		}
+	}
+	for name in ["stone", "piston_head", "nether_portal"] {
 		assert!(!rules.contains(default_state(name).unwrap()), "{name} has no rule");
 	}
 }
@@ -854,4 +872,333 @@ mod item_frames {
 		interact(&mut w, frame);
 		assert_eq!(frame_item(&w, frame).as_ref().and_then(MapId::of), Some(map));
 	}
+}
+
+impl World {
+	/// Add a second player near the blocks, in creative mode.
+	fn add_watcher(&mut self) -> (PlayerId, TestClient) {
+		let (id, client) = testing::add_player(&mut self.ctx, "Alex", self.instance, Vec3::new(4.5, Y as f64, 4.5), GameMode::Creative);
+		testing::confirm_teleport(&mut self.ctx, id);
+		testing::tick(&mut self.ctx);
+		(id, client)
+	}
+
+	fn ticks(&mut self, n: u32) {
+		for _ in 0..n {
+			testing::tick(&mut self.ctx);
+		}
+	}
+
+	fn move_player(&mut self, position: Vec3) {
+		self.ctx.players.get_mut(self.player).unwrap().position = position;
+	}
+
+	/// The names of the items of the item entities.
+	fn dropped_items(&self) -> Vec<&'static str> {
+		self.ctx.entities.iter().filter_map(|(_, e)| e.dropped_item()).map(|d| short_name_item(d.stack().name())).collect()
+	}
+}
+
+/// The last state of a block that the packets sent to the client, from a block update or a
+/// section update.
+fn sent_state(packets: &[Packet], pos: BlockPos) -> Option<i32> {
+	packets.iter().rev().find_map(|p| match p {
+		Packet::BlockUpdate(u) if u.location == position(pos) => Some(u.block_id.0),
+		Packet::SectionBlocksUpdate(u) => {
+			let section = &u.chunk_section_position;
+			if (section.section_x(), section.section_y(), section.section_z()) != (pos.x >> 4, pos.y >> 4, pos.z >> 4) {
+				return None;
+			}
+			u.blocks
+				.slice()
+				.iter()
+				.find(|e| (e.local_x() as i32, e.local_y() as i32, e.local_z() as i32) == (pos.x & 15, pos.y & 15, pos.z & 15))
+				.map(|e| e.block_state_id())
+		}
+		_ => None,
+	})
+}
+
+/// True if a packet plays the sound with this name (`block.lever.click`).
+fn has_sound(packets: &[Packet], name: &str) -> bool {
+	packets.iter().any(|p| matches!(p, Packet::SoundEffect(_)) && format!("{p:?}").contains(name))
+}
+
+#[test]
+fn buttons_stay_pressed_for_their_time_with_sounds() {
+	let mut w = World::new();
+	let (_alex, mut alex) = w.add_watcher();
+	let wall = BlockPos::new(3, Y, 2);
+	w.set_block(wall, "stone");
+	w.hold("stone_button");
+	w.click(wall, BlockFace::West);
+	let button = BlockPos::new(2, Y, 2);
+	w.empty_hand();
+	let _ = (w.client.packets(), alex.packets());
+	w.click(button, BlockFace::West);
+	assert_eq!(w.prop(button, "powered"), Some("true"));
+	w.ticks(1);
+	assert!(has_sound(&alex.packets(), "block.stone_button.click_on"));
+	assert!(!has_sound(&w.client.packets(), "click_on"), "the client of the player plays its own sound");
+	// A second click on a pressed button does nothing.
+	w.click(button, BlockFace::West);
+	w.ticks(18);
+	assert_eq!(w.prop(button, "powered"), Some("true"), "a stone button stays down for 20 ticks");
+	w.ticks(1);
+	assert_eq!(w.prop(button, "powered"), Some("false"));
+	assert!(has_sound(&w.client.packets(), "block.stone_button.click_off"));
+
+	// A wooden button stays down for 30 ticks.
+	w.dig(button);
+	w.hold("oak_button");
+	w.click(wall, BlockFace::West);
+	w.empty_hand();
+	w.click(button, BlockFace::West);
+	w.ticks(29);
+	assert_eq!(w.prop(button, "powered"), Some("true"));
+	w.ticks(1);
+	assert_eq!(w.prop(button, "powered"), Some("false"));
+	assert_eq!(redstone::signal(w.block(button)), 0);
+}
+
+#[test]
+fn levers_doors_and_gates_play_sounds() {
+	let mut w = World::new();
+	let (_alex, mut alex) = w.add_watcher();
+	let lever = BlockPos::new(2, Y, 6);
+	w.place("lever", lever);
+	w.empty_hand();
+	let _ = (w.client.packets(), alex.packets());
+	w.click(lever, BlockFace::Top);
+	assert_eq!(redstone::signal(w.block(lever)), 15);
+	w.ticks(1);
+	assert!(has_sound(&w.client.packets(), "block.lever.click"), "the lever sound is for all players");
+
+	let door = BlockPos::new(2, Y, 2);
+	w.look(0.0, 30.0);
+	w.place("oak_door", door);
+	w.empty_hand();
+	let _ = (w.client.packets(), alex.packets());
+	w.click(door, BlockFace::North);
+	w.ticks(1);
+	assert!(has_sound(&alex.packets(), "block.wooden_door.open"));
+	assert!(!has_sound(&w.client.packets(), "door"));
+	w.click(door, BlockFace::North);
+	w.ticks(1);
+	assert!(has_sound(&alex.packets(), "block.wooden_door.close"));
+
+	let gate = BlockPos::new(4, Y, 2);
+	w.place("crimson_fence_gate", gate);
+	w.empty_hand();
+	w.click(gate, BlockFace::North);
+	w.ticks(1);
+	assert!(has_sound(&alex.packets(), "block.nether_wood_fence_gate.open"));
+}
+
+#[test]
+fn pressure_plates_detect_entities() {
+	let mut w = World::new();
+	let (alex, mut alex_client) = w.add_watcher();
+	w.ctx.players.get_mut(alex).unwrap().set_game_mode(GameMode::Spectator);
+	let plate = BlockPos::new(2, Y, 2);
+	w.place("stone_pressure_plate", plate);
+	assert_eq!(w.name(plate), "stone_pressure_plate");
+	w.ctx.players.get_mut(alex).unwrap().position = Vec3::new(2.5, Y as f64, 2.5);
+	w.ticks(1);
+	assert_eq!(w.prop(plate, "powered"), Some("false"), "a spectator does not press a plate");
+
+	w.move_player(Vec3::new(2.5, Y as f64, 2.5));
+	w.ticks(1);
+	assert_eq!(w.prop(plate, "powered"), Some("true"));
+	assert!(has_sound(&alex_client.packets(), "block.stone_pressure_plate.click_on"));
+	w.move_player(Vec3::new(0.5, Y as f64, 0.5));
+	w.ticks(19);
+	assert_eq!(w.prop(plate, "powered"), Some("true"), "the plate checks again after 20 ticks");
+	w.ticks(1);
+	assert_eq!(w.prop(plate, "powered"), Some("false"));
+	assert!(has_sound(&alex_client.packets(), "block.stone_pressure_plate.click_off"));
+
+	// An item presses a wooden plate, but not a stone plate.
+	let wooden = BlockPos::new(4, Y, 2);
+	w.place("oak_pressure_plate", wooden);
+	let item = scaffolding_core::ItemStack::of("stone").unwrap();
+	w.ctx.spawn_item(w.instance, Vec3::new(2.5, Y as f64, 2.5), item.clone(), Vec3::new(0.0, 0.0, 0.0));
+	w.ctx.spawn_item(w.instance, Vec3::new(4.5, Y as f64, 2.5), item.clone(), Vec3::new(0.0, 0.0, 0.0));
+	w.ticks(1);
+	assert_eq!(w.prop(plate, "powered"), Some("false"));
+	assert_eq!(w.prop(wooden, "powered"), Some("true"));
+
+	// A weighted plate gives a signal from the number of entities.
+	let gold = BlockPos::new(6, Y, 2);
+	w.place("light_weighted_pressure_plate", gold);
+	for _ in 0..3 {
+		w.ctx.spawn_item(w.instance, Vec3::new(6.5, Y as f64, 2.5), item.clone(), Vec3::new(0.0, 0.0, 0.0));
+	}
+	w.ticks(1);
+	assert_eq!(w.prop(gold, "power"), Some("3"));
+
+	// A plate breaks with the block under it.
+	w.dig(plate.offset(0, -1, 0));
+	assert_eq!(w.name(plate), "air");
+}
+
+#[test]
+fn slabs_become_double_slabs() {
+	let mut w = World::new();
+	let slab = BlockPos::new(2, Y, 2);
+	w.place("oak_slab", slab);
+	assert_eq!(w.prop(slab, "type"), Some("bottom"));
+	// A click on the top of a bottom slab with the same slab makes a double slab in place.
+	w.click(slab, BlockFace::Top);
+	assert_eq!(w.prop(slab, "type"), Some("double"));
+	assert_eq!(w.name(slab.offset(0, 1, 0)), "air");
+
+	// A click on the upper half of a side gives a top slab.
+	let wall = BlockPos::new(4, Y, 2);
+	w.set_block(wall, "stone");
+	w.click_at(wall, BlockFace::West, (0.0, 0.8, 0.5));
+	let top = BlockPos::new(3, Y, 2);
+	assert_eq!(w.prop(top, "type"), Some("top"));
+	// A click on the side of the block next to it fills the slab from the side.
+	w.click_at(wall, BlockFace::West, (0.0, 0.2, 0.5));
+	assert_eq!(w.prop(top, "type"), Some("double"));
+
+	// Another slab does not join.
+	let other = BlockPos::new(2, Y, 4);
+	w.place("stone_slab", other);
+	w.hold("oak_slab");
+	w.click(other, BlockFace::Top);
+	assert_eq!(w.name(other), "stone_slab");
+	assert_eq!(w.prop(other, "type"), Some("bottom"));
+	assert_eq!(w.name(other.offset(0, 1, 0)), "oak_slab");
+}
+
+#[test]
+fn hanging_signs_hang_under_and_beside_blocks() {
+	let mut w = World::new();
+	let roof = BlockPos::new(2, Y + 2, 2);
+	w.set_block(roof, "stone");
+	w.hold("oak_hanging_sign");
+	w.look(0.0, -30.0);
+	w.click(roof, BlockFace::Bottom);
+	let sign = roof.offset(0, -1, 0);
+	assert_eq!(w.name(sign), "oak_hanging_sign");
+	assert_eq!(w.prop(sign, "attached"), Some("false"), "a full face gives the straight chains");
+	assert_eq!(w.prop(sign, "rotation"), Some("8"));
+
+	let wall = BlockPos::new(5, Y, 2);
+	w.set_block(wall, "stone");
+	w.look(0.0, 0.0);
+	w.hold("oak_hanging_sign");
+	w.click(wall, BlockFace::West);
+	let wall_sign = BlockPos::new(4, Y, 2);
+	assert_eq!(w.name(wall_sign), "oak_wall_hanging_sign");
+	assert_eq!(w.prop(wall_sign, "facing"), Some("north"));
+
+	// Both break with their holder, and drop their item.
+	w.dig(roof);
+	assert_eq!(w.name(sign), "air");
+	w.dig(wall);
+	assert_eq!(w.name(wall_sign), "air");
+	w.ticks(1);
+	assert_eq!(w.dropped_items(), vec!["oak_hanging_sign", "oak_hanging_sign"]);
+}
+
+#[test]
+fn cocoa_dripleaf_and_mushrooms_need_their_soil() {
+	let mut w = World::new();
+	let log = BlockPos::new(3, Y, 2);
+	w.set_block(log, "jungle_log");
+	w.hold("cocoa_beans");
+	w.click(log, BlockFace::West);
+	let cocoa = BlockPos::new(2, Y, 2);
+	assert_eq!(w.name(cocoa), "cocoa");
+	assert_eq!(w.prop(cocoa, "facing"), Some("east"), "cocoa points to the log");
+	w.set_block(BlockPos::new(3, Y, 4), "oak_log");
+	w.click(BlockPos::new(3, Y, 4), BlockFace::West);
+	assert_eq!(w.name(BlockPos::new(2, Y, 4)), "air", "cocoa grows only on jungle logs");
+
+	let soil = BlockPos::new(3, Y - 1, 3);
+	w.set_block(soil, "clay");
+	let leaf = soil.offset(0, 1, 0);
+	w.place("big_dripleaf", leaf);
+	assert_eq!(w.name(leaf), "big_dripleaf");
+	w.place("big_dripleaf", leaf.offset(0, 1, 0));
+	assert_eq!(w.name(leaf), "big_dripleaf_stem", "the lower leaf becomes a stem");
+	assert_eq!(w.prop(leaf, "facing"), w.prop(leaf.offset(0, 1, 0), "facing"));
+	w.dig(leaf.offset(0, 1, 0));
+	assert_eq!(w.name(leaf), "air", "a stem with no leaf breaks");
+	w.place("big_dripleaf", BlockPos::new(4, Y, 4));
+	assert_eq!(w.name(BlockPos::new(4, Y, 4)), "air", "big dripleaf does not grow on stone");
+
+	// The flat world has full sky light: a mushroom grows on mycelium, not on stone.
+	let mushroom = BlockPos::new(-2, Y, 2);
+	w.place("red_mushroom", mushroom);
+	assert_eq!(w.name(mushroom), "air");
+	w.set_block(mushroom.offset(0, -1, 0), "mycelium");
+	w.place("red_mushroom", mushroom);
+	assert_eq!(w.name(mushroom), "red_mushroom");
+	w.set_block(mushroom.offset(0, -1, 0), "stone");
+	assert_eq!(w.name(mushroom), "air");
+}
+
+#[test]
+fn blocks_placed_in_water_are_waterlogged() {
+	let mut w = World::new();
+	for (i, item) in ["sea_pickle", "oak_slab", "candle", "oak_hanging_sign"].into_iter().enumerate() {
+		let pos = BlockPos::new(1 + i as i32, Y, 3);
+		w.set_block(pos, "water");
+		w.set_block(pos.offset(0, 1, 0), "stone");
+		w.hold(item);
+		w.click(pos.offset(0, -1, 0), BlockFace::Top);
+		assert_eq!(w.prop(pos, "waterlogged"), Some("true"), "{item}");
+	}
+	// A waterlogged block that breaks leaves its water.
+	let sign = BlockPos::new(4, Y, 3);
+	w.dig(sign.offset(0, 1, 0));
+	assert_eq!(w.name(sign), "water");
+}
+
+#[test]
+fn broken_supports_drop_items_and_update_the_client() {
+	let mut w = World::new();
+	let wall = BlockPos::new(3, Y, 2);
+	w.set_block(wall, "stone");
+	w.hold("torch");
+	w.click(wall, BlockFace::West);
+	let _ = w.client.packets();
+	w.dig(wall);
+	w.ticks(1);
+	assert_eq!(w.dropped_items(), vec!["torch"], "a creative player also gets the item of a block that loses its holder");
+	// The client gets the new state of the torch: no ghost torch.
+	let torch = BlockPos::new(2, Y, 2);
+	let packets = w.client.packets();
+	assert_eq!(sent_state(&packets, torch), Some(AIR), "the torch is air on the client");
+	assert!(packets.iter().any(|p| matches!(p, Packet::WorldEvent(_))), "the break particles of the torch");
+
+	// The other half of a door gives no item to a creative player, and the client gets both halves.
+	let lower = BlockPos::new(2, Y, 4);
+	let upper = lower.offset(0, 1, 0);
+	w.place("oak_door", lower);
+	w.ticks(1);
+	let _ = w.client.packets();
+	w.dig(upper);
+	w.ticks(1);
+	assert_eq!(w.dropped_items(), vec!["torch"]);
+	let packets = w.client.packets();
+	for pos in [lower, upper] {
+		assert_eq!(sent_state(&packets, pos), Some(AIR), "{pos:?} is air on the client");
+	}
+
+	// A survival player breaks the upper half: the lower half drops the door.
+	w.place("oak_door", lower);
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Survival);
+	w.sequence += 1;
+	let packet = PlayerActionPacket::new(PlayerActionStatus::FinishedDigging, position(upper), BlockFace::Top, VarInt(w.sequence));
+	testing::receive(&mut w.ctx, w.player, Packet::PlayerAction(packet));
+	assert_eq!(w.name(lower), "air");
+	w.ticks(1);
+	let mut items = w.dropped_items();
+	items.sort_unstable();
+	assert_eq!(items, vec!["oak_door", "torch"]);
 }

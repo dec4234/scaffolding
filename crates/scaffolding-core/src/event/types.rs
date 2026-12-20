@@ -530,6 +530,53 @@ impl Event for BlockUse {
 }
 cancellable!(BlockUse);
 
+/// A placement rule removed a block after a neighbor changed (`BlockPlacementRule::block_update`
+/// returned air). For example, a torch lost the block that held it, or a door lost its other
+/// half. The block is already air.
+///
+/// The core does nothing more. The `BlocksPlugin` of `scaffolding-vanilla` drops the item of the
+/// block if `drop_items` is true, and shows the break particles. Set `drop_items` to false (at a
+/// priority before `Priority::HIGH`) to keep the items.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockBreakByUpdate {
+	pub instance: InstanceId,
+	pub position: BlockPos,
+	/// The state before the block broke.
+	pub block: i32,
+	/// The player whose action started the change (a block break, a block place or a block use),
+	/// if a player started it.
+	pub cause: Option<PlayerId>,
+	/// True if the block drops its items. It is true at the start.
+	pub drop_items: bool,
+}
+
+impl Event for BlockBreakByUpdate {
+	fn player(&self) -> Option<PlayerId> {
+		self.cause
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// A scheduled block tick (`ctx.schedule_block_tick`) is due. The block at `position` is still of
+/// the block that was there when the tick was scheduled (the properties can be different), and
+/// its chunk is loaded. For example, a button goes up again in its tick.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockTick {
+	pub instance: InstanceId,
+	pub position: BlockPos,
+	/// The current state of the block.
+	pub block: i32,
+}
+
+impl Event for BlockTick {
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
 /// An instance starts a full save (`ctx.save_instance`, `ctx.save_all`, an autosave or the
 /// shutdown). The chunks are copied after this event, so a listener can still change blocks.
 /// Save plugin data of the instance here. The save of chunks at unload does not fire this event.

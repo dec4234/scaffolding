@@ -69,6 +69,7 @@ pub fn block_drop(state: i32) -> Option<ItemStack> {
 		"potatoes" => ("potato", 1),
 		"beetroots" => ("beetroot_seeds", 1),
 		"cocoa" => ("cocoa_beans", 1),
+		"big_dripleaf_stem" => ("big_dripleaf", 1),
 		"sweet_berry_bush" => ("sweet_berries", 1),
 		"dead_bush" => ("stick", 1),
 		"wall_torch" => ("torch", 1),

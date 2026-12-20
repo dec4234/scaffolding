@@ -1,11 +1,16 @@
 //! Blocks that a player opens and closes: doors, trapdoors and fence gates.
 
 use super::connect::is_wall;
-use super::{facing, get, is_true, same_block, set, set_bool, set_facing, short_name, waterlog};
+use super::redstone::{block_sound, sound_set};
+use super::{facing, get, is_true, play_block_sound, same_block, set, set_bool, set_facing, short_name, waterlog};
 use sandstone::protocol::game::world::block_states::AIR;
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
+use scaffolding_core::entity::ai::Random;
+use scaffolding_core::event::BlockUse;
 use scaffolding_core::instance::block::{BlockPos, face_offset, horizontal_facing, is_horizontal, opposite, property, rotate_clockwise, rotate_counter_clockwise};
 use scaffolding_core::instance::placement::{BlockPlacementRule, PlacementState, UpdateState, UseState, is_face_sturdy, is_full_block};
+use scaffolding_core::ui::Sound;
+use scaffolding_core::{GameContext, Priority};
 
 fn toggle(state: i32, name: &str) -> i32 {
 	set_bool(state, name, !is_true(state, name))
@@ -175,4 +180,44 @@ impl BlockPlacementRule for FenceGateRule {
 		};
 		Some(set_bool(block, "open", true))
 	}
+}
+
+/// The sound of a door, a trapdoor or a fence gate that opens or closes. `None` for another
+/// block. The pitch is random from 0.9 to 1, like vanilla.
+pub fn open_sound(name: &str, open: bool) -> Option<Sound> {
+	let set = sound_set(name);
+	let kind = if name.ends_with("_trapdoor") {
+		format!("{set}_trapdoor")
+	} else if name.ends_with("_door") {
+		format!("{set}_door")
+	} else if name.ends_with("_fence_gate") {
+		if set == "wooden" {
+			"fence_gate".to_string()
+		} else {
+			format!("{set}_fence_gate")
+		}
+	} else {
+		return None;
+	};
+	let action = if open {
+		"open"
+	} else {
+		"close"
+	};
+	let pitch = Random::from_counter().float() as f32 * 0.1 + 0.9;
+	Some(block_sound(format!("minecraft:block.{kind}.{action}"), 1.0, pitch))
+}
+
+/// Play the open and close sounds when a player uses a door, a trapdoor or a fence gate. The
+/// client of the player plays the sound itself, so it does not get it.
+pub(crate) fn register_events(ctx: &mut GameContext) {
+	ctx.events.listen::<BlockUse>().priority(Priority::MONITOR).ignore_cancelled().handle(|ctx, e| {
+		let open = is_true(e.new_block, "open");
+		if open == is_true(e.block, "open") {
+			return;
+		}
+		if let Some(sound) = open_sound(short_name(e.new_block), open) {
+			play_block_sound(ctx, e.instance, e.position, &sound, Some(e.player));
+		}
+	});
 }

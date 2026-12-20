@@ -290,13 +290,21 @@ pub fn item_by_name(name: &str) -> Option<i32> {
 	ITEM_BY_NAME.get(with_namespace(name).as_ref()).copied()
 }
 
-/// The default block state that an item places: the block with the same name as the item.
+/// The default block state that an item places: the block with the same name as the item, or
+/// `minecraft:cocoa` for `minecraft:cocoa_beans`.
 ///
-/// Most block items have the name of their block. Items with another name (for example
+/// Most block items have the name of their block. Other items with another name (for example
 /// `minecraft:redstone` places `minecraft:redstone_wire`) give `None` here, and the server does
 /// not fire `BlockPlace` for them. A plugin can place them with a `PacketIn` listener.
 pub fn block_for_item(item: i32) -> Option<i32> {
-	item_name(item).and_then(default_state).filter(|state| !is_air(*state))
+	let name = item_name(item)?;
+	let block = match name {
+		// Cocoa beans have no other use on a block, and the vanilla placement rule of cocoa
+		// keeps them on jungle logs.
+		"minecraft:cocoa_beans" => "minecraft:cocoa",
+		_ => name,
+	};
+	default_state(block).filter(|state| !is_air(*state))
 }
 
 #[cfg(test)]

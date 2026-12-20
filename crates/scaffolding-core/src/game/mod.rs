@@ -1,6 +1,7 @@
 //! The game loop. It owns all game state and runs at a fixed tick rate.
 
 mod block;
+mod block_ticks;
 mod chunk_workers;
 mod chunks;
 mod damage;
@@ -87,6 +88,8 @@ pub struct GameContext {
 	pub resources: Attachments,
 	/// The placement rules of blocks (walls, fences, stairs). The core has none.
 	pub placement_rules: PlacementRules,
+	/// The scheduled block ticks. Use `schedule_block_tick`.
+	block_ticks: block_ticks::BlockTicks,
 	/// The attachment types that player and entity saves preserve.
 	pub saved_attachments: SavedAttachments,
 	/// The codecs that save plugin-owned entity state with chunks.
@@ -162,6 +165,7 @@ impl GameContext {
 			permissions: crate::permission::Permissions::default(),
 			resources: Attachments::new(),
 			placement_rules: PlacementRules::new(),
+			block_ticks: Default::default(),
 			saved_attachments: SavedAttachments::new(),
 			entity_persistence: Default::default(),
 			login: LoginHooks::default(),
@@ -807,7 +811,7 @@ impl Game {
 		}
 	}
 
-	/// One tick: keep-alive, the scheduler, `ServerTick`, `InstanceTick` for each instance, then
+	/// One tick: keep-alive, the scheduler, the block ticks, `ServerTick`, `InstanceTick` for each instance, then
 	/// the path searches, the entity behaviors, the entity physics, the item entities (despawn and pickup) and the removal of dead entities. At the end: the command queue, the commands, the block changes, the
 	/// chunks and the entities (the sync pass needs the chunks that the clients have).
 	fn tick(&mut self) {
@@ -851,6 +855,7 @@ impl GameContext {
 		let ctx = self;
 		ctx.timed("scheduler", Self::run_scheduler);
 		ctx.timed("entity loading", Self::restore_chunk_entities);
+		ctx.timed("block ticks", Self::run_block_ticks);
 		let tick = ctx.tick;
 		ctx.timed("server tick event", |ctx| {
 			ctx.fire(&mut ServerTick {
