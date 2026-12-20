@@ -10,7 +10,4 @@
   - menu inventories
   - inside player inventory menu? hotbar menu?
 - anti-cheat
-- world generation
-  - force generator / pre-generator
-  - custom biomes
 - misc

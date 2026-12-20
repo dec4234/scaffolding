@@ -110,7 +110,7 @@ fn jar_templates(jar: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 	let mut templates = Vec::new();
 	for i in 0..inner.len() {
 		let mut entry = inner.by_index(i).map_err(zip_error)?;
-		let name = entry.name().to_string();
+		let name = entry.name().map_err(zip_error)?.to_string();
 		if entry.is_dir() || !name.starts_with(TEMPLATE_FOLDER) || !name.ends_with(".nbt") {
 			continue;
 		}

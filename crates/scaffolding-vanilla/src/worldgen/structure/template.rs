@@ -337,8 +337,11 @@ impl StructureTemplates {
 				.lock()
 				.unwrap_or_else(|e| e.into_inner())
 				.file_names()
-				.filter_map(|n| n.strip_prefix(TEMPLATE_FOLDER)?.strip_suffix(".nbt"))
-				.map(|path| format!("minecraft:{path}"))
+				.filter_map(|n| {
+					let n = n.ok()?;
+					let path = n.strip_prefix(TEMPLATE_FOLDER)?.strip_suffix(".nbt")?;
+					Some(format!("minecraft:{path}"))
+				})
 				.collect(),
 			Source::Folder(_) => Vec::new(),
 		};
@@ -352,7 +355,11 @@ impl StructureTemplates {
 		let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
 		let mut archive = ZipArchive::new(Cursor::new(Cow::Owned(bytes))).with_context(|| format!("{} is not a jar", path.display()))?;
 		if archive.by_name(&format!("{TEMPLATE_FOLDER}empty.nbt")).is_err() {
-			let inner = archive.file_names().find(|n| n.starts_with("META-INF/versions/") && n.ends_with(".jar")).map(str::to_string);
+			let inner = archive
+				.file_names()
+				.filter_map(Result::ok)
+				.find(|n| n.starts_with("META-INF/versions/") && n.ends_with(".jar"))
+				.map(Cow::into_owned);
 			let Some(inner) = inner else {
 				bail!("{} has no structure templates and no game jar", path.display());
 			};

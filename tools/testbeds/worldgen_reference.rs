@@ -188,7 +188,7 @@ fn fetch(work: &Path) -> anyhow::Result<()> {
 	let mut count = 0;
 	for i in 0..inner.len() {
 		let mut entry = inner.by_index(i)?;
-		let name = entry.name().to_string();
+		let name = entry.name()?.to_string();
 		if entry.is_dir() || !WORLDGEN_DATA_FOLDERS.iter().any(|f| name.starts_with(f)) {
 			continue;
 		}

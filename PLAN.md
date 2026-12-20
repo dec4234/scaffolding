@@ -27,6 +27,38 @@
 - Scale (milestone 22): 300 headless bots in 10 instances keep 20 TPS with a mean tick of 7 to 9 ms. `/timings` (the `timings` feature) shows the time of each system, listener, task, command, packet type, and entity type, and writes a Paper-style HTML report with the network numbers, with an optional web server (`[timings] port`) that has the report viewer and an HTTP API (`/api`). Packet batching, and the compression level (`[network]`). The chunk worker queues follow the job time, so cheap chunks arrive about six times faster. See [PERFORMANCE.md](PERFORMANCE.md).
 - Husks, strays, villagers, and zombie villagers; random mob equipment; zombie door breaking in hard difficulty; villager infection; lightning and charged creepers with head drops; experience orbs and player levels; and explosion block drops.
 
+## Completed milestones
+
+### World generation (16)
+- Java seed handling and random sources, checked against vanilla 26.3 vectors.
+- `worldgen_reference` testbed: vanilla reference worlds and stage-by-stage reports.
+- Seed in `world_gen_settings.dat`, so vanilla opens Scaffolding worlds.
+- Overworld, Nether, and End terrain, biomes, caves, carvers, and aquifers.
+- All features and structures, with block entities and entities.
+- Worker-thread generation and `/pregen <radius>`.
+- No holes and no tick spikes in sprint flight at view distance 12.
+
+### Custom content (19)
+- Custom registries: biomes, dimension types, chat types, enchantments, variants, trims.
+- Resource packs: send, require, status event, optional pack web server.
+- Custom items (`CustomItem`) with use events.
+- Server brand and server links.
+
+### Permissions (20)
+- `has_permission` with wildcards, `TomlPermissions`, `PermissionProvider` trait.
+- `scaffolding.*` nodes on all commands; command tree updates with no rejoin.
+
+### Special blocks (23)
+- Scheduled block ticks; buttons and pressure plates.
+- Door, trapdoor, gate, button, lever, and plate sounds.
+- Slabs, hanging signs, cocoa, dripleaf, mushrooms, waterlogging rules.
+- `BlockBreakByUpdate` with drops; no ghost blocks.
+
+### Other
+- Entity saving and unloading.
+- Daylight cycle and `/time` (`scaffolding-daylight`).
+- Map pictures (`scaffolding-pictures`).
+
 # TODO
 
 - Add a reusable headless test client, integration tests, and CI.
