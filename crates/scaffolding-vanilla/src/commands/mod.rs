@@ -1,21 +1,22 @@
-//! Vanilla commands. Enable `VanillaCommandsPlugin` to add all of them, with the vanilla
-//! permission levels:
+//! Vanilla commands. Enable `VanillaCommandsPlugin` to add all of them. Each command has a
+//! permission node (see `scaffolding_core::permission`) with the vanilla permission level as the
+//! default. All nodes start with `scaffolding.command.`:
 //!
-//! | Command | Level | What it does |
-//! |---|---|---|
-//! | `/gamemode <gamemode> [<target>]` | 2 | Change the game mode. |
-//! | `/tp`, `/teleport` | 2 | Teleport (the vanilla forms with entities, positions and facing). |
-//! | `/give <targets> <item> [<count>]` | 2 | Give items. |
-//! | `/clear [<targets>] [<item>] [<maxCount>]` | 2 | Remove items. |
-//! | `/locate` | 2 | Find a structure or a biome (the `world-generation` feature). |
-//! | `/say <message>` | 2 | Send `[name] message` to all players. |
-//! | `/time set\|add\|query` | 2 | Set, add to or show the clock of the sky (see `time`). |
-//! | `/ban <targets> [<reason>]` | 3 | Ban players (also a player who is not online, by name). |
-//! | `/ban-ip <target> [<reason>]` | 3 | Ban an address, or the address of an online player. |
-//! | `/pardon <targets>`, `/pardon-ip <target>` | 3 | Remove a ban. |
-//! | `/banlist [ips\|players]` | 3 | Show the bans. |
-//! | `/op <targets>`, `/deop <targets>` | 3 | Add or remove operators. |
-//! | `/whitelist on\|off\|list\|add\|remove\|reload` | 3 | The whitelist. |
+//! | Command | Node | Level | What it does |
+//! |---|---|---|---|
+//! | `/gamemode <gamemode> [<target>]` | `gamemode` (`gamemode.others` for `<target>`) | 2 | Change the game mode. |
+//! | `/tp`, `/teleport` | `teleport` | 2 | Teleport (the vanilla forms with entities, positions and facing). |
+//! | `/give <targets> <item> [<count>]` | `give` | 2 | Give items. |
+//! | `/clear [<targets>] [<item>] [<maxCount>]` | `clear` | 2 | Remove items. |
+//! | `/locate` | `locate` | 2 | Find a structure or a biome (the `world-generation` feature). |
+//! | `/say <message>` | `say` | 2 | Send `[name] message` to all players. |
+//! | `/time set\|add\|query` | `time` | 2 | Set, add to or show the clock of the sky (see `time`). |
+//! | `/ban <targets> [<reason>]` | `ban` | 3 | Ban players (also a player who is not online, by name). |
+//! | `/ban-ip <target> [<reason>]` | `ban-ip` | 3 | Ban an address, or the address of an online player. |
+//! | `/pardon <targets>`, `/pardon-ip <target>` | `pardon`, `pardon-ip` | 3 | Remove a ban. |
+//! | `/banlist [ips\|players]` | `banlist` | 3 | Show the bans. |
+//! | `/op <targets>`, `/deop <targets>` | `op`, `deop` | 3 | Add or remove operators. |
+//! | `/whitelist on\|off\|list\|add\|remove\|reload` | `whitelist` | 3 | The whitelist. |
 //!
 //! The core has `/kick`, `/list` and `/stop`.
 //!
@@ -57,7 +58,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 /// Register the commands that need no lists: `/tp`, `/teleport`, `/gamemode`, `/give`, `/clear`,
-/// `/say`, `/time` and `/locate`, with permission level 2. `/locate` needs the
+/// `/say`, `/time` and `/locate`, with their permission nodes (default: level 2). `/locate` needs the
 /// `world-generation` feature.
 pub fn register(commands: &mut Commands) {
 	teleport::register(commands);
@@ -67,7 +68,7 @@ pub fn register(commands: &mut Commands) {
 	say::register(commands);
 	time::register(commands);
 	#[cfg(feature = "world-generation")]
-	commands.register(locate_command().permission(2));
+	commands.register(locate_command().requires_permission_or_level("scaffolding.command.locate", 2));
 }
 
 /// Tell the sender, and write it in the log if a player sent it (the console sees its reply).

@@ -9,7 +9,7 @@ const MAX_STACKS: i32 = 100;
 
 pub(super) fn register(commands: &mut Commands) {
 	commands.register(
-		literal("give").permission(2).then(
+		literal("give").requires_permission_or_level("scaffolding.command.give", 2).then(
 			players_argument("targets").then(
 				argument("item", ArgumentType::Item)
 					.executes(give)

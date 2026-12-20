@@ -228,7 +228,12 @@ model from a required resource pack.
    over a proxy).
 Items 1 to 3 are done: the `permission` module of the core, `TomlPermissions` (`permissions_file`
 in the config), and `PermissionProvider`. `CommandNode::requires_permission` exists, and a
-provider change sends the commands again, but no command uses a permission node yet.
+provider change sends the commands again.
+
+Item 4 is done: each command of the core and of the bundled plugins, and the game mode switcher,
+has a `scaffolding.*` node with its old operator level as the default
+(`CommandNode::requires_permission_or_level`). The list is in the docs of the `permission`
+module.
 
 4. Use existing command requirements to enforce permission nodes and refresh the filtered
    command tree when group membership or grants change.

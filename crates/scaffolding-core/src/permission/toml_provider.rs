@@ -34,12 +34,12 @@ struct PlayerEntry {
 ///
 /// ```toml
 /// [groups.default]          # All players are in the `default` group.
-/// permissions = ["minecraft.command.help"]
+/// permissions = ["scaffolding.command.list"]
 ///
 /// [groups.moderator]
 /// inherits = ["default"]
 /// op_level = 2              # All operators with level 2 or higher are in this group.
-/// permissions = ["minecraft.command.gamemode", "minecraft.command.kick"]
+/// permissions = ["scaffolding.command.gamemode", "scaffolding.command.kick"]
 ///
 /// [groups.admin]
 /// inherits = ["moderator"]
@@ -47,7 +47,7 @@ struct PlayerEntry {
 ///
 /// [players.Steve]           # A player name (case is ignored) or a UUID.
 /// groups = ["moderator"]
-/// permissions = ["-minecraft.command.kick"]
+/// permissions = ["-scaffolding.command.kick"]
 /// ```
 ///
 /// The first match wins, in this order: the entries of the player, the groups of the player

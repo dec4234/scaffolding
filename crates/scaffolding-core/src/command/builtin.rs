@@ -11,7 +11,7 @@ use crate::text::ClickEvent;
 use crate::text::{TextColor, TextComponent};
 
 pub(crate) fn register(commands: &mut Commands) {
-	commands.register(literal("list").executes(|ctx, cmd| {
+	commands.register(literal("list").requires_permission_or_level("scaffolding.command.list", 0).executes(|ctx, cmd| {
 		let mut names: Vec<&str> = ctx.players.values().map(|p| p.name.as_str()).collect();
 		names.sort_unstable_by_key(|n| n.to_lowercase());
 		cmd.reply(ctx, format!("There are {} of a max of {} players online: {}", names.len(), ctx.config.max_players, names.join(", ")));
@@ -28,11 +28,11 @@ pub(crate) fn register(commands: &mut Commands) {
 	};
 	commands.register(
 		literal("kick")
-			.permission(3)
+			.requires_permission_or_level("scaffolding.command.kick", 3)
 			.then(argument("player", ArgumentType::Player).executes(kick).then(argument("reason", ArgumentType::Greedy).executes(kick))),
 	);
 
-	commands.register(literal("tps").permission(2).executes(|ctx, cmd| {
+	commands.register(literal("tps").requires_permission_or_level("scaffolding.command.tps", 2).executes(|ctx, cmd| {
 		let m = ctx.metrics();
 		let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
 		let tps = m.tps().map_or("-".to_string(), |t| format!("{:.1}", t.min(ctx.config.tps as f64)));
@@ -52,14 +52,14 @@ pub(crate) fn register(commands: &mut Commands) {
 	#[cfg(feature = "timings")]
 	register_timings(commands);
 
-	commands.register(literal("stop").permission(4).executes(|ctx, cmd| {
+	commands.register(literal("stop").requires_permission_or_level("scaffolding.command.stop", 4).executes(|ctx, cmd| {
 		cmd.reply(ctx, TextComponent::new("Stopping the server").color(TextColor::Yellow));
 		ctx.shutdown();
 		Ok(())
 	}));
 	commands.register(
 		literal("pregen")
-			.permission(4)
+			.requires_permission_or_level("scaffolding.command.pregen", 4)
 			.then(argument("radius", ArgumentType::integer_range(0, 512)).executes(|ctx, cmd| ctx.start_pregen(cmd.sender, cmd.args.integer("radius").ok_or("Specify a radius in chunks")?))),
 	);
 }
@@ -108,7 +108,7 @@ fn register_timings(commands: &mut Commands) {
 	};
 	commands.register(
 		literal("timings")
-			.permission(3)
+			.requires_permission_or_level("scaffolding.command.timings", 3)
 			.executes(timings("summary"))
 			.then(literal("on").executes(timings("on")))
 			.then(literal("off").executes(timings("off")))

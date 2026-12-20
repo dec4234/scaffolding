@@ -5,7 +5,7 @@ use scaffolding_core::{GameContext, PlayerInventory};
 
 pub(super) fn register(commands: &mut Commands) {
 	commands.register(
-		literal("clear").permission(2).executes(clear).then(
+		literal("clear").requires_permission_or_level("scaffolding.command.clear", 2).executes(clear).then(
 			players_argument("targets").executes(clear).then(
 				argument("item", ArgumentType::ItemPredicate)
 					.executes(clear)

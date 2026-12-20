@@ -5,17 +5,22 @@ use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::{CommandSender, GameContext};
 
 pub(super) fn register(commands: &mut Commands) {
-	commands.register(game_mode_command(true).permission(2));
+	commands.register(game_mode_command(true).requires_permission_or_level("scaffolding.command.gamemode", 2));
 }
 
 /// Build the vanilla `/gamemode <gamemode> [<targets>]` command. With `allow_target` false, the
 /// command has no `<targets>` and changes the game mode of the sender only. Set the root
-/// permission before registering it on a server that requires operator access.
+/// permission before registering it on a server that requires operator access. `<targets>`
+/// needs `scaffolding.command.gamemode.others` (default: level 2).
 pub fn game_mode_command(allow_target: bool) -> CommandNode {
 	let modes = ArgumentType::enumeration(["survival", "creative", "adventure", "spectator"]);
 	let mut mode = argument("gamemode", modes).executes(set_game_mode);
 	if allow_target {
-		mode = mode.then(players_argument("target").executes(set_game_mode));
+		mode = mode.then(
+			players_argument("target")
+				.requires_permission_or_level("scaffolding.command.gamemode.others", 2)
+				.executes(set_game_mode),
+		);
 	}
 	literal("gamemode").then(mode)
 }

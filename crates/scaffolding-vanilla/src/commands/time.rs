@@ -38,7 +38,13 @@ pub(super) fn register(commands: &mut Commands) {
 		query = query.then(literal(name).executes(move |ctx, cmd| query_time(ctx, cmd, name)));
 	}
 
-	commands.register(literal("time").permission(2).then(set).then(literal("add").then(add)).then(query));
+	commands.register(
+		literal("time")
+			.requires_permission_or_level("scaffolding.command.time", 2)
+			.then(set)
+			.then(literal("add").then(add))
+			.then(query),
+	);
 }
 
 /// The instances that have a clock.

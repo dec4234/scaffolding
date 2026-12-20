@@ -306,6 +306,36 @@ fn permission_nodes_hide_commands_and_changes_resend_them() {
 }
 
 #[test]
+fn permission_nodes_with_a_level_use_the_level_when_no_grant_matches() {
+	use crate::permission::TomlPermissions;
+
+	let mut ctx = context();
+	let (user, mut user_rx) = join(&mut ctx, "User", 0);
+	let (op, mut op_rx) = join(&mut ctx, "Op", 4);
+	assert!(!ctx.has_permission_or_level(user, "scaffolding.command.tps", 2));
+	assert!(ctx.has_permission_or_level(op, "scaffolding.command.tps", 2));
+	assert!(CommandSender::Console.has_permission_or_level(&ctx, "scaffolding.command.stop", 4));
+
+	// A grant gives the command to a player with no level, and a denial takes it from an
+	// operator.
+	let toml = ctx.permissions.get_mut::<TomlPermissions>().unwrap();
+	toml.player_permissions_mut("user").set("scaffolding.command.tps", true).unwrap();
+	toml.player_permissions_mut("op").set("scaffolding.command.stop", false).unwrap();
+	ctx.sync_commands();
+	packets(&mut user_rx);
+	packets(&mut op_rx);
+	assert!(ctx.has_permission_or_level(user, "scaffolding.command.tps", 2));
+	assert!(!ctx.has_permission_or_level(op, "scaffolding.command.stop", 4));
+
+	ctx.execute_command(CommandSender::Player(user), "tps");
+	assert!(messages(&mut user_rx)[0].starts_with("TPS:"));
+	ctx.execute_command(CommandSender::Player(op), "stop");
+	assert!(!ctx.stop_requested);
+	ctx.execute_command(CommandSender::Console, "stop");
+	assert!(ctx.stop_requested);
+}
+
+#[test]
 fn graph_marks_server_suggestions_and_executable_nodes() {
 	let mut ctx = context();
 	register_go(&mut ctx);

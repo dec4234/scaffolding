@@ -172,14 +172,14 @@ fn register_bans(ctx: &mut GameContext, lists: &ServerLists) {
 	let ban = move |ctx: &mut GameContext, cmd: &CommandContext| ban(ctx, cmd, &l);
 	ctx.commands.register(
 		literal("ban")
-			.permission(3)
+			.requires_permission_or_level("scaffolding.command.ban", 3)
 			.then(online_argument().executes(ban.clone()).then(argument("reason", ArgumentType::Greedy).executes(ban))),
 	);
 
 	let l = lists.clone();
 	let ban_ip = move |ctx: &mut GameContext, cmd: &CommandContext| ban_ip(ctx, cmd, &l);
 	ctx.commands.register(
-		literal("ban-ip").permission(3).then(
+		literal("ban-ip").requires_permission_or_level("scaffolding.command.ban-ip", 3).then(
 			argument("target", ArgumentType::Word)
 				.suggests(|ctx, _, _| ctx.players.values().map(|p| p.name.clone()).collect())
 				.executes(ban_ip.clone())
@@ -188,35 +188,33 @@ fn register_bans(ctx: &mut GameContext, lists: &ServerLists) {
 	);
 
 	let l = lists.clone();
-	ctx.commands.register(
-		literal("pardon")
-			.permission(3)
-			.then(profile_argument(|lists| lists.bans.iter().map(|b| b.name.clone()).collect(), lists).executes(move |ctx, cmd| {
-				let mut pardoned = 0;
-				for profile in game_profiles(ctx, cmd, "targets")? {
-					{
-						let mut lists = l.write();
-						let before = lists.bans.len();
-						lists.bans.retain(|b| !profile.matches(b.uuid, &b.name));
-						if lists.bans.len() == before {
-							continue;
-						}
-						lists.save(List::Bans);
+	ctx.commands.register(literal("pardon").requires_permission_or_level("scaffolding.command.pardon", 3).then(
+		profile_argument(|lists| lists.bans.iter().map(|b| b.name.clone()).collect(), lists).executes(move |ctx, cmd| {
+			let mut pardoned = 0;
+			for profile in game_profiles(ctx, cmd, "targets")? {
+				{
+					let mut lists = l.write();
+					let before = lists.bans.len();
+					lists.bans.retain(|b| !profile.matches(b.uuid, &b.name));
+					if lists.bans.len() == before {
+						continue;
 					}
-					pardoned += 1;
-					tell(ctx, cmd, format!("Unbanned {}", profile.name));
+					lists.save(List::Bans);
 				}
-				if pardoned == 0 {
-					return Err("Nothing changed. The player isn't banned".into());
-				}
-				Ok(())
-			})),
-	);
+				pardoned += 1;
+				tell(ctx, cmd, format!("Unbanned {}", profile.name));
+			}
+			if pardoned == 0 {
+				return Err("Nothing changed. The player isn't banned".into());
+			}
+			Ok(())
+		}),
+	));
 
 	let l = lists.clone();
 	let suggest = lists.clone();
 	ctx.commands.register(
-		literal("pardon-ip").permission(3).then(
+		literal("pardon-ip").requires_permission_or_level("scaffolding.command.pardon-ip", 3).then(
 			argument("target", ArgumentType::Word)
 				.suggests(move |_, _, _| suggest.read().ip_bans.iter().map(|b| b.ip.clone()).collect())
 				.executes(move |ctx, cmd| {
@@ -270,7 +268,7 @@ fn register_bans(ctx: &mut GameContext, lists: &ServerLists) {
 	let (all, players, ips) = (lists.clone(), lists.clone(), lists.clone());
 	ctx.commands.register(
 		literal("banlist")
-			.permission(3)
+			.requires_permission_or_level("scaffolding.command.banlist", 3)
 			.executes(move |ctx, cmd| {
 				show(ctx, cmd, &all, true, true);
 				Ok(())
@@ -288,69 +286,71 @@ fn register_bans(ctx: &mut GameContext, lists: &ServerLists) {
 
 fn register_ops(ctx: &mut GameContext, lists: &ServerLists) {
 	let l = lists.clone();
-	ctx.commands.register(literal("op").permission(3).then(online_argument().executes(move |ctx, cmd| {
-		let level = ctx.config.op_permission_level.clamp(1, 4);
-		let mut added = 0;
-		for profile in game_profiles(ctx, cmd, "targets")? {
-			{
-				let mut lists = l.write();
-				if lists.ops.iter().any(|o| profile.matches(o.uuid, &o.name)) {
-					continue;
-				}
-				lists.ops.push(OpEntry {
-					uuid: profile.uuid,
-					name: profile.name.clone(),
-					level,
-					bypasses_player_limit: false,
-				});
-				lists.save(List::Ops);
-			}
-			if let Some(id) = ctx.players.by_name(&profile.name).map(|p| p.id) {
-				ctx.set_permission_level(id, level);
-				if let Some(p) = ctx.players.get(id) {
-					p.send_message(TextComponent::new("You are now an operator").color(TextColor::Gray));
-				}
-			}
-			added += 1;
-			tell(ctx, cmd, format!("Made {} a server operator", profile.name));
-		}
-		if added == 0 {
-			return Err("Nothing changed. The player already is an operator".into());
-		}
-		Ok(())
-	})));
-
-	let l = lists.clone();
 	ctx.commands.register(
-		literal("deop")
-			.permission(3)
-			.then(profile_argument(|lists| lists.ops.iter().map(|o| o.name.clone()).collect(), lists).executes(move |ctx, cmd| {
-				let mut removed = 0;
+		literal("op")
+			.requires_permission_or_level("scaffolding.command.op", 3)
+			.then(online_argument().executes(move |ctx, cmd| {
+				let level = ctx.config.op_permission_level.clamp(1, 4);
+				let mut added = 0;
 				for profile in game_profiles(ctx, cmd, "targets")? {
 					{
 						let mut lists = l.write();
-						let before = lists.ops.len();
-						lists.ops.retain(|o| !profile.matches(o.uuid, &o.name));
-						if lists.ops.len() == before {
+						if lists.ops.iter().any(|o| profile.matches(o.uuid, &o.name)) {
 							continue;
 						}
+						lists.ops.push(OpEntry {
+							uuid: profile.uuid,
+							name: profile.name.clone(),
+							level,
+							bypasses_player_limit: false,
+						});
 						lists.save(List::Ops);
 					}
 					if let Some(id) = ctx.players.by_name(&profile.name).map(|p| p.id) {
-						ctx.set_permission_level(id, 0);
+						ctx.set_permission_level(id, level);
 						if let Some(p) = ctx.players.get(id) {
-							p.send_message(TextComponent::new("You are no longer an operator").color(TextColor::Gray));
+							p.send_message(TextComponent::new("You are now an operator").color(TextColor::Gray));
 						}
 					}
-					removed += 1;
-					tell(ctx, cmd, format!("Made {} no longer a server operator", profile.name));
+					added += 1;
+					tell(ctx, cmd, format!("Made {} a server operator", profile.name));
 				}
-				if removed == 0 {
-					return Err("Nothing changed. The player is not an operator".into());
+				if added == 0 {
+					return Err("Nothing changed. The player already is an operator".into());
 				}
 				Ok(())
 			})),
 	);
+
+	let l = lists.clone();
+	ctx.commands.register(literal("deop").requires_permission_or_level("scaffolding.command.deop", 3).then(
+		profile_argument(|lists| lists.ops.iter().map(|o| o.name.clone()).collect(), lists).executes(move |ctx, cmd| {
+			let mut removed = 0;
+			for profile in game_profiles(ctx, cmd, "targets")? {
+				{
+					let mut lists = l.write();
+					let before = lists.ops.len();
+					lists.ops.retain(|o| !profile.matches(o.uuid, &o.name));
+					if lists.ops.len() == before {
+						continue;
+					}
+					lists.save(List::Ops);
+				}
+				if let Some(id) = ctx.players.by_name(&profile.name).map(|p| p.id) {
+					ctx.set_permission_level(id, 0);
+					if let Some(p) = ctx.players.get(id) {
+						p.send_message(TextComponent::new("You are no longer an operator").color(TextColor::Gray));
+					}
+				}
+				removed += 1;
+				tell(ctx, cmd, format!("Made {} no longer a server operator", profile.name));
+			}
+			if removed == 0 {
+				return Err("Nothing changed. The player is not an operator".into());
+			}
+			Ok(())
+		}),
+	));
 }
 
 fn register_whitelist(ctx: &mut GameContext, lists: &ServerLists) {
@@ -382,7 +382,7 @@ fn register_whitelist(ctx: &mut GameContext, lists: &ServerLists) {
 	let reload = lists.clone();
 	ctx.commands.register(
 		literal("whitelist")
-			.permission(3)
+			.requires_permission_or_level("scaffolding.command.whitelist", 3)
 			.then(literal("on").executes(on))
 			.then(literal("off").executes(off))
 			.then(literal("list").executes(move |ctx, cmd| {

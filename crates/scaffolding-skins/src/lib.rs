@@ -206,7 +206,8 @@ impl SkinsPlugin {
 	}
 
 	/// The permission levels to change the own skin (0 by default) and the skin of another
-	/// player (2 by default).
+	/// player (2 by default). They are the defaults of the permission nodes
+	/// `scaffolding.command.skin` and `scaffolding.command.skin.others`.
 	pub fn permission_levels(mut self, own: u8, others: u8) -> Self {
 		self.own_level = own;
 		self.others_level = others;
@@ -294,7 +295,7 @@ fn reset_command(ctx: &mut GameContext, cmd: &CommandContext, target: PlayerId) 
 fn register_command(ctx: &mut GameContext, own_level: u8, others_level: u8) {
 	ctx.commands.register(
 		literal("skin")
-			.permission(own_level)
+			.requires_permission_or_level("scaffolding.command.skin", own_level)
 			.then(
 				literal("set").then(
 					argument("account", ArgumentType::Word)
@@ -303,10 +304,14 @@ fn register_command(ctx: &mut GameContext, own_level: u8, others_level: u8) {
 							let target = cmd.player()?;
 							set_command(ctx, cmd, target)
 						})
-						.then(argument("target", ArgumentType::Player).permission(others_level).executes(|ctx, cmd| {
-							let target = cmd.args.player("target").expect("checked by the parse");
-							set_command(ctx, cmd, target)
-						})),
+						.then(
+							argument("target", ArgumentType::Player)
+								.requires_permission_or_level("scaffolding.command.skin.others", others_level)
+								.executes(|ctx, cmd| {
+									let target = cmd.args.player("target").expect("checked by the parse");
+									set_command(ctx, cmd, target)
+								}),
+						),
 				),
 			)
 			.then(
@@ -315,10 +320,14 @@ fn register_command(ctx: &mut GameContext, own_level: u8, others_level: u8) {
 						let target = cmd.player()?;
 						reset_command(ctx, cmd, target)
 					})
-					.then(argument("target", ArgumentType::Player).permission(others_level).executes(|ctx, cmd| {
-						let target = cmd.args.player("target").expect("checked by the parse");
-						reset_command(ctx, cmd, target)
-					})),
+					.then(
+						argument("target", ArgumentType::Player)
+							.requires_permission_or_level("scaffolding.command.skin.others", others_level)
+							.executes(|ctx, cmd| {
+								let target = cmd.args.player("target").expect("checked by the parse");
+								reset_command(ctx, cmd, target)
+							}),
+					),
 			),
 	);
 }

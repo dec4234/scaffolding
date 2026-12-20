@@ -11,7 +11,7 @@ pub(super) fn register(commands: &mut Commands) {
 }
 
 /// Build the Java Edition teleport command tree for either `tp` or `teleport`. The command
-/// needs permission level 2 (operator), as in vanilla.
+/// needs `scaffolding.command.teleport` (default: permission level 2, as in vanilla).
 pub fn teleport_command(name: &str) -> CommandNode {
 	let to_pos = |ctx: &mut GameContext, cmd: &CommandContext| teleport_to_position(ctx, cmd, false);
 	let to_ent = |ctx: &mut GameContext, cmd: &CommandContext| to_entity(ctx, cmd);
@@ -35,7 +35,7 @@ pub fn teleport_command(name: &str) -> CommandNode {
 				.then(entity_argument("destination", true).executes(to_ent))
 				.then(location),
 		)
-		.permission(2)
+		.requires_permission_or_level("scaffolding.command.teleport", 2)
 }
 
 fn entity_argument(name: &str, single: bool) -> CommandNode {

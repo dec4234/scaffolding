@@ -8,20 +8,23 @@ use scaffolding_vanilla::lists::{BanEntry, ServerLists, format_date, now};
 use std::time::Duration;
 
 pub(crate) fn register(ctx: &mut GameContext) {
-	ctx.commands
-		.register(literal("broadcast").permission(2).then(argument("message", ArgumentType::Greedy).executes(|ctx, cmd| {
-			let message = cmd.args.string("message").ok_or("Specify a message")?;
-			info!("[Broadcast] {message}");
-			let text = TextComponent::new("[Broadcast] ")
-				.color(TextColor::Gold)
-				.bold(true)
-				.append(TextComponent::new(message.to_string()).color(TextColor::Yellow).bold(false));
-			ctx.players.broadcast(text);
-			Ok(())
-		})));
+	ctx.commands.register(
+		literal("broadcast")
+			.requires_permission_or_level("scaffolding.command.broadcast", 2)
+			.then(argument("message", ArgumentType::Greedy).executes(|ctx, cmd| {
+				let message = cmd.args.string("message").ok_or("Specify a message")?;
+				info!("[Broadcast] {message}");
+				let text = TextComponent::new("[Broadcast] ")
+					.color(TextColor::Gold)
+					.bold(true)
+					.append(TextComponent::new(message.to_string()).color(TextColor::Yellow).bold(false));
+				ctx.players.broadcast(text);
+				Ok(())
+			})),
+	);
 
 	ctx.commands.register(
-		literal("tempban").permission(3).then(
+		literal("tempban").requires_permission_or_level("scaffolding.command.tempban", 3).then(
 			argument("targets", ArgumentType::GameProfile)
 				.suggests(|ctx, _, _| ctx.players.values().map(|p| p.name.clone()).collect())
 				.then(

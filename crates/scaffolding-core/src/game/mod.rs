@@ -435,12 +435,14 @@ impl GameContext {
 		}
 	}
 
-	/// The game mode switcher (F3 + F4). Like vanilla, only a player with permission level 2 or
-	/// more can use it, and the player gets the message of `/gamemode`.
+	/// The game mode switcher (F3 + F4). Only a player with `scaffolding.game_mode_switcher`
+	/// can use it (default: permission level 2, as in vanilla), and the player gets the message
+	/// of `/gamemode`.
 	fn handle_change_game_mode(&mut self, id: PlayerId, mode: u8) {
+		let allowed = self.has_permission_or_level(id, "scaffolding.game_mode_switcher", 2);
 		let Some(player) = self.players.get_mut(id) else { return };
 		let Some(mode) = crate::player::gamemode::GameMode::from_id(i32::from(mode)) else { return };
-		if player.permission_level() < 2 {
+		if !allowed {
 			warn!("{} tried to change the game mode without permission", player.name);
 			return;
 		}
@@ -1181,5 +1183,17 @@ pub(crate) mod tests {
 		switch_game_mode(&mut ctx, player, GameMode::Survival);
 		assert_eq!(ctx.players.get(player).unwrap().game_mode, GameMode::Survival);
 		assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::GameEvent(_))), 1);
+	}
+
+	#[test]
+	fn game_mode_switcher_follows_its_permission_node() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		let name = ctx.players.get(player).unwrap().name.clone();
+		let toml = ctx.permissions.get_mut::<crate::permission::TomlPermissions>().unwrap();
+		toml.player_permissions_mut(&name).set("scaffolding.game_mode_switcher", true).unwrap();
+		packets(&mut rx);
+
+		switch_game_mode(&mut ctx, player, GameMode::Survival);
+		assert_eq!(ctx.players.get(player).unwrap().game_mode, GameMode::Survival);
 	}
 }

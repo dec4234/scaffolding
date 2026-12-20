@@ -58,28 +58,29 @@ impl Plugin for DebugScoreboardPlugin {
 			}
 		});
 
-		ctx.commands.register(literal("debugscoreboard").executes(|ctx, cmd| {
-			let id = cmd.player()?;
-			let lines = lines(ctx);
-			let player = ctx.players.get_mut(id).ok_or("You are not online")?;
-			let sidebars = player.sidebars_mut();
-			// Hide the debug sidebar if the player sees it. Else show it in front of the sidebars
-			// of other plugins.
-			let shown = if sidebars.shown() == Some(SIDEBAR_KEY) {
-				sidebars.remove(SIDEBAR_KEY);
-				false
-			} else {
-				sidebars.set(SIDEBAR_KEY, sidebar(lines).priority(FRONT_PRIORITY));
-				true
-			};
-			let text = if shown {
-				"on"
-			} else {
-				"off"
-			};
-			cmd.reply(ctx, TextComponent::new(format!("Debug scoreboard: {text}")).color(TextColor::Gray));
-			Ok(())
-		}));
+		ctx.commands
+			.register(literal("debugscoreboard").requires_permission_or_level("scaffolding.command.debugscoreboard", 0).executes(|ctx, cmd| {
+				let id = cmd.player()?;
+				let lines = lines(ctx);
+				let player = ctx.players.get_mut(id).ok_or("You are not online")?;
+				let sidebars = player.sidebars_mut();
+				// Hide the debug sidebar if the player sees it. Else show it in front of the sidebars
+				// of other plugins.
+				let shown = if sidebars.shown() == Some(SIDEBAR_KEY) {
+					sidebars.remove(SIDEBAR_KEY);
+					false
+				} else {
+					sidebars.set(SIDEBAR_KEY, sidebar(lines).priority(FRONT_PRIORITY));
+					true
+				};
+				let text = if shown {
+					"on"
+				} else {
+					"off"
+				};
+				cmd.reply(ctx, TextComponent::new(format!("Debug scoreboard: {text}")).color(TextColor::Gray));
+				Ok(())
+			}));
 	}
 }
 

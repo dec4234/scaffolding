@@ -5,7 +5,7 @@
 //! use scaffolding::command::{ArgumentType, argument, literal};
 //!
 //! ctx.commands.register(
-//!     literal("heal").permission(2).then(argument("target", ArgumentType::Player).executes(|ctx, cmd| {
+//!     literal("heal").requires_permission_or_level("myplugin.command.heal", 2).then(argument("target", ArgumentType::Player).executes(|ctx, cmd| {
 //!         let target = cmd.args.player("target").unwrap();
 //!         // ...
 //!         cmd.reply(ctx, "Healed");
@@ -170,6 +170,16 @@ impl CommandSender {
 		match self {
 			CommandSender::Console | CommandSender::Remote(_) => true,
 			CommandSender::Player(id) => ctx.has_permission(*id, node),
+		}
+	}
+
+	/// True if the sender has a permission node, with an operator level as the default. If a
+	/// grant in the provider matches the node, the grant decides. If no grant matches, the sender
+	/// needs `level` or higher. The console and the remote senders have all permissions.
+	pub fn has_permission_or_level(&self, ctx: &GameContext, node: &str, level: u8) -> bool {
+		match self {
+			CommandSender::Console | CommandSender::Remote(_) => true,
+			CommandSender::Player(id) => ctx.has_permission_or_level(*id, node, level),
 		}
 	}
 
@@ -397,6 +407,15 @@ impl CommandNode {
 	pub fn requires_permission(self, node: impl Into<String>) -> Self {
 		let node = node.into();
 		self.requires(move |ctx, sender| sender.has_permission(ctx, &node))
+	}
+
+	/// Only senders with this permission node can use this node, with an operator level as the
+	/// default (see `CommandSender::has_permission_or_level`). With no `permissions.toml`, the
+	/// node works like `permission(level)`. A grant or a denial of the node changes that for
+	/// a group or a player. This replaces a `requires` check or a `permission` level.
+	pub fn requires_permission_or_level(self, node: impl Into<String>, level: u8) -> Self {
+		let node = node.into();
+		self.requires(move |ctx, sender| sender.has_permission_or_level(ctx, &node, level))
 	}
 
 	/// Suggestions for an argument node. `f` gets the text that the player typed for the
@@ -706,9 +725,26 @@ impl GameContext {
 
 	/// True if an online player has a permission node (see `permission`).
 	pub fn has_permission(&self, player: PlayerId, node: &str) -> bool {
-		self.players
-			.get(player)
-			.is_some_and(|p| self.permissions.check(&crate::permission::PermissionSubject::of(p), node).is_allowed())
+		self.check_permission(player, node).is_allowed()
+	}
+
+	/// The value of a permission node for an online player. `Unset` if no grant matches or the
+	/// player is not online.
+	pub fn check_permission(&self, player: PlayerId, node: &str) -> crate::permission::PermissionValue {
+		self.players.get(player).map_or(crate::permission::PermissionValue::Unset, |p| {
+			self.permissions.check(&crate::permission::PermissionSubject::of(p), node)
+		})
+	}
+
+	/// True if an online player has a permission node, with an operator level as the default:
+	/// a grant that matches the node decides, else the player needs `level` or higher.
+	pub fn has_permission_or_level(&self, player: PlayerId, node: &str, level: u8) -> bool {
+		let Some(p) = self.players.get(player) else { return false };
+		match self.permissions.check(&crate::permission::PermissionSubject::of(p), node) {
+			crate::permission::PermissionValue::Allow => true,
+			crate::permission::PermissionValue::Deny => false,
+			crate::permission::PermissionValue::Unset => p.permission_level() >= level,
+		}
 	}
 
 	/// Send the new commands to all players if the tree or the permissions changed.

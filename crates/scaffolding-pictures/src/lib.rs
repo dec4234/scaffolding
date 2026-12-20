@@ -88,6 +88,7 @@ impl Plugin for PictureMapsPlugin {
 		let give = pictures.clone();
 		ctx.commands.register(
 			literal("picture")
+				.requires_permission_or_level("scaffolding.command.picture", 0)
 				.executes(move |ctx, cmd| give_maps(ctx, cmd, &[give.picture]))
 				.then(literal("wall").executes({
 					let wall = pictures.wall.clone();
@@ -96,7 +97,11 @@ impl Plugin for PictureMapsPlugin {
 				.then(literal("live").executes(move |ctx, cmd| give_maps(ctx, cmd, &[live])))
 				// A URL has `:` and `/`, which a word argument does not allow. So the rest of the
 				// input is one greedy argument, and `picture_from_url` reads the width at the end.
-				.then(literal("url").permission(2).then(argument("url", ArgumentType::Greedy).executes(picture_from_url))),
+				.then(
+					literal("url")
+						.requires_permission_or_level("scaffolding.command.picture.url", 2)
+						.then(argument("url", ArgumentType::Greedy).executes(picture_from_url)),
+				),
 		);
 		ctx.events.on(move |ctx: &mut GameContext, e: &mut ServerTick| draw_live(ctx, live, e.tick));
 	}
@@ -153,7 +158,9 @@ fn picture_from_url(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResul
 			}
 		}
 		let Some(player) = ctx.players.get(player_id) else { return };
-		player.send_message(TextComponent::new(format!("You got a picture of {columns} x {rows} maps. Put them in item frames in rows of {columns}, from the top left.")));
+		player.send_message(TextComponent::new(format!(
+			"You got a picture of {columns} x {rows} maps. Put them in item frames in rows of {columns}, from the top left."
+		)));
 	});
 	Ok(())
 }

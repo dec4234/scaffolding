@@ -21,7 +21,40 @@
 //! `Permissions::set_provider`, for example with a provider that reads a database.
 //!
 //! The console and remote senders (RCON) have all permissions. A player that no grant matches
-//! does not have the permission.
+//! does not have the permission, except for a node with a default level (see below).
+//!
+//! # The nodes of Scaffolding
+//!
+//! Each command of Scaffolding and of its bundled plugins has a node with a default operator
+//! level (`CommandNode::requires_permission_or_level`). If no grant matches the node, a player
+//! with the default level or higher has it, so a server with no `permissions.toml` works like
+//! vanilla. A grant gives the node to a player with a lower level, and a denial (`-node`) takes it
+//! from an operator.
+//!
+//! | Node | Default level | Where |
+//! |---|---|---|
+//! | `scaffolding.command.list` | 0 | core |
+//! | `scaffolding.command.tps` | 2 | core |
+//! | `scaffolding.command.kick` | 3 | core |
+//! | `scaffolding.command.timings` | 3 | core (`timings` feature) |
+//! | `scaffolding.command.stop` | 4 | core |
+//! | `scaffolding.command.pregen` | 4 | core |
+//! | `scaffolding.game_mode_switcher` | 2 | core (F3 + F4) |
+//! | `scaffolding.command.gamemode`, `scaffolding.command.gamemode.others` | 2 | vanilla |
+//! | `scaffolding.command.teleport` (`/tp` and `/teleport`) | 2 | vanilla |
+//! | `scaffolding.command.give`, `.clear`, `.say`, `.time`, `.locate` | 2 | vanilla |
+//! | `scaffolding.command.ban`, `.ban-ip`, `.pardon`, `.pardon-ip`, `.banlist` | 3 | vanilla |
+//! | `scaffolding.command.op`, `.deop`, `.whitelist` | 3 | vanilla |
+//! | `scaffolding.command.broadcast` | 2 | admin |
+//! | `scaffolding.command.tempban` | 3 | admin |
+//! | `scaffolding.command.picture` | 0 | pictures |
+//! | `scaffolding.command.picture.url` | 2 | pictures |
+//! | `scaffolding.command.skin` | 0 | skins (`SkinsPlugin::permission_levels`) |
+//! | `scaffolding.command.skin.others` | 2 | skins (`SkinsPlugin::permission_levels`) |
+//! | `scaffolding.command.debugscoreboard` | 0 | debug |
+//!
+//! A child node needs its parent too: `scaffolding.command.picture.url` is only for players that
+//! can use `/picture`. Use `scaffolding.command.*` to give all commands.
 
 mod toml_provider;
 
@@ -65,17 +98,29 @@ impl PermissionValue {
 
 	/// `Allow` for true, `Deny` for false.
 	pub fn from_bool(allow: bool) -> Self {
-		if allow { PermissionValue::Allow } else { PermissionValue::Deny }
+		if allow {
+			PermissionValue::Allow
+		} else {
+			PermissionValue::Deny
+		}
 	}
 
 	/// `self` if it is set, else `other`.
 	pub fn or(self, other: PermissionValue) -> PermissionValue {
-		if self.is_set() { self } else { other }
+		if self.is_set() {
+			self
+		} else {
+			other
+		}
 	}
 
 	/// `self` if it is set, else the result of `f`.
 	pub fn or_else(self, f: impl FnOnce() -> PermissionValue) -> PermissionValue {
-		if self.is_set() { self } else { f() }
+		if self.is_set() {
+			self
+		} else {
+			f()
+		}
 	}
 }
 
@@ -163,7 +208,13 @@ impl PermissionSet {
 		let mut entries: Vec<String> = self
 			.entries
 			.iter()
-			.map(|(pattern, allow)| if *allow { pattern.clone() } else { format!("-{pattern}") })
+			.map(|(pattern, allow)| {
+				if *allow {
+					pattern.clone()
+				} else {
+					format!("-{pattern}")
+				}
+			})
 			.collect();
 		entries.sort();
 		entries
@@ -249,7 +300,11 @@ pub struct PermissionSubject<'a> {
 
 impl<'a> PermissionSubject<'a> {
 	pub fn new(uuid: Uuid, name: &'a str, op_level: u8) -> Self {
-		Self { uuid, name, op_level }
+		Self {
+			uuid,
+			name,
+			op_level,
+		}
 	}
 
 	/// The subject of an online player.
