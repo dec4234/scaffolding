@@ -393,9 +393,9 @@ impl GameContext {
 				// The listeners of the events that this listener fires add their time to
 				// `nested`, so the time of this listener does not include them.
 				let outer_nested = std::mem::take(&mut self.timings.nested);
-				let started = std::time::Instant::now();
+				let started = crate::game::timings::Measure::start();
 				(listener.handler)(self, event);
-				let elapsed = started.elapsed();
+				let elapsed = started.finish();
 				let own = elapsed.saturating_sub(self.timings.nested);
 				self.timings.nested = outer_nested + elapsed;
 				self.timings.record_listener(listener.id, listener.owner, std::any::type_name::<E>(), own);

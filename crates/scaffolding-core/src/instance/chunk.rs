@@ -329,6 +329,19 @@ pub struct Chunk {
 }
 
 impl Chunk {
+	/// An estimate of the heap bytes of this chunk: the sections, the full block arrays, the
+	/// block entities and the change lists. A block array that two chunks share counts in both.
+	pub fn estimated_memory(&self) -> usize {
+		use std::mem::size_of;
+		let sections = self.sections.capacity() * size_of::<Section>();
+		let arrays = self.sections.iter().filter(|s| matches!(s.blocks, Blocks::Full(_))).count() * SECTION_BLOCKS * size_of::<u16>();
+		let changes: usize = self.changes.capacity() * size_of::<Vec<u16>>() + self.changes.iter().map(|c| c.capacity() * size_of::<u16>()).sum::<usize>();
+		let light_changes = self.light_changes.capacity() * size_of::<u32>();
+		let block_entities = self.block_entities.len() * (size_of::<BlockEntityKey>() + size_of::<BlockEntity>());
+		let entities = self.generated_entities.capacity() * size_of::<GeneratedEntity>();
+		sections + arrays + changes + light_changes + block_entities + entities
+	}
+
 	/// A chunk of air with biome 0.
 	pub fn new(pos: ChunkPos, dimension: &DimensionType) -> Self {
 		let count = dimension.section_count();

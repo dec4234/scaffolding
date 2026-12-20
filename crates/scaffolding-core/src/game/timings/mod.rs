@@ -19,9 +19,15 @@
 //! `GameContext::write_timings_report` writes one from code, and the timings web server
 //! (`[timings] port`) has an HTTP API for other programs (see `crate::timings_web`).
 //!
+//! The timings also analyse the memory: the resident and the virtual memory of the process in
+//! the history, an estimate of the memory of each world in the report, and, if the program
+//! installs `memory::TrackingAllocator`, the heap and the bytes that each entry allocates on the
+//! game thread (see `memory`).
+//!
 //! The timings are on by default (`[timings] enabled`). Each measurement reads the clock two
 //! times, so the cost is small.
 
+pub mod memory;
 pub mod report;
 
 use crate::config::TimingsConfig;
@@ -29,6 +35,7 @@ use crate::event::{EventBus, ListenerId};
 use crate::game::metrics::{NetCounters, ServerStats};
 use crate::network::stats::PacketTypeCounts;
 use crate::scheduler::{TaskId, TaskKind};
+use memory::{AllocCount, HeapStats};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -41,6 +48,67 @@ const RECENT_TICKS: usize = 1200;
 /// all longer ticks.
 pub const HISTOGRAM_LIMITS_MS: [u64; 12] = [5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 200, 500];
 
+/// The time and the heap allocations of one measured call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cost {
+	pub time: Duration,
+	/// The allocations on the game thread (0 without `memory::TrackingAllocator`).
+	pub alloc: AllocCount,
+}
+
+impl Cost {
+	pub(crate) fn saturating_sub(self, other: Self) -> Self {
+		Self {
+			time: self.time.saturating_sub(other.time),
+			alloc: self.alloc.since(other.alloc),
+		}
+	}
+}
+
+impl std::ops::Add for Cost {
+	type Output = Self;
+
+	fn add(self, other: Self) -> Self {
+		Self {
+			time: self.time + other.time,
+			alloc: self.alloc + other.alloc,
+		}
+	}
+}
+
+impl From<Duration> for Cost {
+	fn from(time: Duration) -> Self {
+		Self {
+			time,
+			alloc: AllocCount::ZERO,
+		}
+	}
+}
+
+/// The start of a measurement: the clock and the allocations of this thread.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Measure {
+	started: Instant,
+	alloc: AllocCount,
+}
+
+impl Measure {
+	pub(crate) fn start() -> Self {
+		Self {
+			started: Instant::now(),
+			alloc: memory::thread_allocations(),
+		}
+	}
+
+	/// The time and the allocations since the start.
+	pub(crate) fn finish(&self) -> Cost {
+		Cost {
+			time: self.started.elapsed(),
+			alloc: memory::thread_allocations().since(self.alloc),
+		}
+	}
+}
+
 /// The measurements of one system, listener, task, command, packet type or entity type.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stat {
@@ -49,6 +117,9 @@ pub struct Stat {
 	pub calls: u64,
 	/// The longest call.
 	pub max: Duration,
+	/// The heap allocations of all calls on the game thread (0 without
+	/// `memory::TrackingAllocator`).
+	pub alloc: AllocCount,
 	/// The time of the calls in lag ticks.
 	pub lag_total: Duration,
 	/// The calls in lag ticks.
@@ -64,8 +135,10 @@ pub struct Stat {
 
 impl Stat {
 	/// Add one call. Returns true if it is the first call of this tick.
-	fn add(&mut self, time: Duration) -> bool {
+	fn add(&mut self, cost: Cost) -> bool {
 		let first = self.tick_calls == 0;
+		let time = cost.time;
+		self.alloc += cost.alloc;
 		self.total += time;
 		self.calls += 1;
 		self.max = self.max.max(time);
@@ -141,6 +214,19 @@ pub struct HistorySample {
 	pub bytes_out: u64,
 	/// The resident memory of the process, in bytes, if the system gives it.
 	pub memory_bytes: Option<u64>,
+	/// The virtual memory of the process, in bytes, if the system gives it.
+	pub virtual_memory_bytes: Option<u64>,
+	/// The live heap bytes at the end of the interval (`memory::TrackingAllocator` only).
+	pub heap_bytes: Option<u64>,
+	/// The most live heap bytes in the interval (`memory::TrackingAllocator` only).
+	pub heap_peak_bytes: Option<u64>,
+	/// The heap bytes that all threads allocated in the interval (`memory::TrackingAllocator`
+	/// only).
+	pub allocated_bytes: Option<u64>,
+	/// The heap allocations of all threads in the interval (`memory::TrackingAllocator` only).
+	pub allocations: Option<u64>,
+	/// The heap bytes that the game thread allocated in the interval.
+	pub game_allocated_bytes: Option<u64>,
 	/// The CPU use of the process in the interval, in percent of all CPUs.
 	pub cpu_percent: Option<f32>,
 }
@@ -154,10 +240,15 @@ struct Interval {
 	max: Duration,
 	lag_ticks: u64,
 	net_at_start: NetCounters,
+	heap_at_start: Option<HeapStats>,
+	game_alloc_at_start: AllocCount,
 }
 
 impl Interval {
-	fn new(net: NetCounters) -> Self {
+	fn new(net: NetCounters, game_alloc: AllocCount) -> Self {
+		let heap_at_start = memory::heap();
+		// The peak of the next interval starts from the live bytes now.
+		memory::reset_peak();
 		Self {
 			started: Instant::now(),
 			ticks: 0,
@@ -165,6 +256,8 @@ impl Interval {
 			max: Duration::ZERO,
 			lag_ticks: 0,
 			net_at_start: net,
+			heap_at_start,
+			game_alloc_at_start: game_alloc,
 		}
 	}
 }
@@ -192,6 +285,14 @@ pub struct Timings {
 	tick_max: Duration,
 	lag_ticks: u64,
 	lag_total: Duration,
+	/// The heap allocations of the game thread in the measured ticks.
+	game_alloc: AllocCount,
+	/// The most bytes that the game thread allocated in one tick.
+	game_alloc_max_tick: u64,
+	/// The allocations of the game thread at the end of the last tick.
+	game_alloc_mark: AllocCount,
+	/// The heap when the timings were reset.
+	heap_at_reset: Option<HeapStats>,
 	histogram: [u64; HISTOGRAM_LIMITS_MS.len() + 1],
 	/// The work time of the last `RECENT_TICKS` ticks.
 	recent: VecDeque<Duration>,
@@ -217,8 +318,8 @@ pub struct Timings {
 	net: Arc<ServerStats>,
 	net_at_reset: NetCounters,
 	sent_types_at_reset: PacketTypeCounts,
-	/// The time of the listeners that ran inside the current listener.
-	pub(crate) nested: Duration,
+	/// The time and the allocations of the listeners that ran inside the current listener.
+	pub(crate) nested: Cost,
 }
 
 impl std::fmt::Debug for Timings {
@@ -248,6 +349,7 @@ impl Timings {
 	/// Timings with no measurements.
 	fn blank(enabled: bool, verbose: bool, history_interval: Duration, history_length: usize, process: ProcessProbe, plugins: Vec<String>, net: Arc<ServerStats>) -> Self {
 		let net_at_reset = net.counters();
+		let game_alloc_mark = memory::thread_allocations();
 		Self {
 			enabled,
 			verbose,
@@ -258,6 +360,10 @@ impl Timings {
 			tick_max: Duration::ZERO,
 			lag_ticks: 0,
 			lag_total: Duration::ZERO,
+			game_alloc: AllocCount::ZERO,
+			game_alloc_max_tick: 0,
+			game_alloc_mark,
+			heap_at_reset: memory::heap(),
 			histogram: [0; HISTOGRAM_LIMITS_MS.len() + 1],
 			recent: VecDeque::with_capacity(RECENT_TICKS),
 			systems: Vec::new(),
@@ -270,13 +376,13 @@ impl Timings {
 			history: VecDeque::new(),
 			history_interval,
 			history_length,
-			interval: Interval::new(net_at_reset),
+			interval: Interval::new(net_at_reset, game_alloc_mark),
 			process,
 			plugins,
 			sent_types_at_reset: net.sent_types(),
 			net_at_reset,
 			net,
-			nested: Duration::ZERO,
+			nested: Cost::default(),
 		}
 	}
 
@@ -369,6 +475,20 @@ impl Timings {
 		self.entities.iter().map(|(name, stat)| (*name, stat))
 	}
 
+	/// The heap allocations of the game thread since the last reset (0 without
+	/// `memory::TrackingAllocator`).
+	pub fn game_allocations(&self) -> AllocCount {
+		self.game_alloc
+	}
+
+	/// The heap of the process now, and the bytes and allocations of all threads since the last
+	/// reset. `None` without `memory::TrackingAllocator`.
+	pub fn heap(&self) -> Option<(HeapStats, AllocCount)> {
+		let now = memory::heap()?;
+		let since = self.heap_at_reset.map_or(AllocCount::ZERO, |at| now.allocated_since(&at));
+		Some((now, since))
+	}
+
 	/// The history samples, oldest first.
 	pub fn history(&self) -> impl Iterator<Item = &HistorySample> {
 		self.history.iter()
@@ -384,7 +504,7 @@ impl Timings {
 		}
 	}
 
-	pub(crate) fn record_system(&mut self, name: &'static str, time: Duration) {
+	pub(crate) fn record_system(&mut self, name: &'static str, cost: impl Into<Cost>) {
 		let index = match self.systems.iter().position(|(n, _)| *n == name) {
 			Some(i) => i,
 			None => {
@@ -392,11 +512,11 @@ impl Timings {
 				self.systems.len() - 1
 			}
 		};
-		let first = self.systems[index].1.add(time);
+		let first = self.systems[index].1.add(cost.into());
 		self.touch(Key::System(index), first);
 	}
 
-	pub(crate) fn record_listener(&mut self, id: ListenerId, owner: Option<usize>, event: &'static str, time: Duration) {
+	pub(crate) fn record_listener(&mut self, id: ListenerId, owner: Option<usize>, event: &'static str, cost: impl Into<Cost>) {
 		let first = self
 			.listeners
 			.entry(id)
@@ -406,11 +526,11 @@ impl Timings {
 				stat: Stat::default(),
 			})
 			.stat
-			.add(time);
+			.add(cost.into());
 		self.touch(Key::Listener(id), first);
 	}
 
-	pub(crate) fn record_task(&mut self, id: TaskId, owner: Option<usize>, name: &'static str, kind: TaskKind, time: Duration) {
+	pub(crate) fn record_task(&mut self, id: TaskId, owner: Option<usize>, name: &'static str, kind: TaskKind, cost: impl Into<Cost>) {
 		let first = self
 			.tasks
 			.entry(id)
@@ -421,7 +541,7 @@ impl Timings {
 				stat: Stat::default(),
 			})
 			.stat
-			.add(time);
+			.add(cost.into());
 		self.touch(Key::Task(id), first);
 	}
 
@@ -431,7 +551,7 @@ impl Timings {
 	}
 
 	/// Add the time of one packet. `name` is used only for the first packet of the type.
-	pub(crate) fn record_packet(&mut self, id: i32, name: impl FnOnce() -> String, time: Duration) {
+	pub(crate) fn record_packet(&mut self, id: i32, name: impl FnOnce() -> String, cost: impl Into<Cost>) {
 		let first = self
 			.packets
 			.entry(id)
@@ -440,11 +560,11 @@ impl Timings {
 				stat: Stat::default(),
 			})
 			.stat
-			.add(time);
+			.add(cost.into());
 		self.touch(Key::Packet(id), first);
 	}
 
-	pub(crate) fn record_command(&mut self, name: &str, time: Duration) {
+	pub(crate) fn record_command(&mut self, name: &str, cost: impl Into<Cost>) {
 		let index = match self.commands.iter().position(|(n, _)| n == name) {
 			Some(i) => i,
 			None => {
@@ -452,11 +572,11 @@ impl Timings {
 				self.commands.len() - 1
 			}
 		};
-		let first = self.commands[index].1.add(time);
+		let first = self.commands[index].1.add(cost.into());
 		self.touch(Key::Command(index), first);
 	}
 
-	pub(crate) fn record_entity(&mut self, entity_type: &'static str, time: Duration) {
+	pub(crate) fn record_entity(&mut self, entity_type: &'static str, cost: impl Into<Cost>) {
 		let index = match self.entities.iter().position(|(n, _)| *n == entity_type) {
 			Some(i) => i,
 			None => {
@@ -464,17 +584,22 @@ impl Timings {
 				self.entities.len() - 1
 			}
 		};
-		let first = self.entities[index].1.add(time);
+		let first = self.entities[index].1.add(cost.into());
 		self.touch(Key::Entity(index), first);
 	}
 
 	/// Count one tick that used `work`. A tick longer than `lag_limit` is a lag tick.
 	pub(crate) fn end_tick(&mut self, work: Duration, lag_limit: Duration) {
-		self.nested = Duration::ZERO;
+		self.nested = Cost::default();
+		let alloc_now = memory::thread_allocations();
+		let tick_alloc = alloc_now.since(self.game_alloc_mark);
+		self.game_alloc_mark = alloc_now;
 		if !self.enabled {
 			self.touched.clear();
 			return;
 		}
+		self.game_alloc += tick_alloc;
+		self.game_alloc_max_tick = self.game_alloc_max_tick.max(tick_alloc.bytes);
 		let lag = work > lag_limit;
 		self.ticks += 1;
 		self.tick_total += work;
@@ -521,7 +646,8 @@ impl Timings {
 	/// chunks, instances), and start the next one.
 	pub(crate) fn push_sample(&mut self, mut sample: HistorySample) {
 		let net = self.net.counters();
-		let interval = std::mem::replace(&mut self.interval, Interval::new(net));
+		let heap = memory::heap();
+		let interval = std::mem::replace(&mut self.interval, Interval::new(net, self.game_alloc_mark));
 		let delta = net.since(&interval.net_at_start);
 		let seconds = interval.started.elapsed().as_secs_f64();
 		sample.at_secs = self.started.elapsed().as_secs_f64();
@@ -541,9 +667,18 @@ impl Timings {
 		sample.packets_in = delta.packets_in;
 		sample.packets_out = delta.packets_out;
 		sample.bytes_out = delta.bytes_out;
-		let (memory, cpu) = self.process.refresh();
-		sample.memory_bytes = memory;
-		sample.cpu_percent = cpu;
+		let process = self.process.refresh();
+		sample.memory_bytes = process.memory;
+		sample.virtual_memory_bytes = process.virtual_memory;
+		sample.cpu_percent = process.cpu;
+		if let Some(heap) = heap {
+			let allocated = interval.heap_at_start.map(|start| heap.allocated_since(&start));
+			sample.heap_bytes = Some(heap.live_bytes);
+			sample.heap_peak_bytes = Some(heap.peak_bytes);
+			sample.allocated_bytes = allocated.map(|a| a.bytes);
+			sample.allocations = allocated.map(|a| a.allocations);
+			sample.game_allocated_bytes = Some(self.game_alloc_mark.since(interval.game_alloc_at_start).bytes);
+		}
 		if self.history_length == 0 {
 			return;
 		}
@@ -594,12 +729,20 @@ impl Timings {
 			net.encode_nanos as f64 / 1e6 / secs
 		));
 
+		lines.push(self.memory_line(secs));
+
 		lines.push("Systems (ms per tick, longest call, % of tick work; listeners included):".to_string());
 		let mut systems: Vec<_> = self.systems.iter().collect();
 		systems.sort_by_key(|(_, stat)| std::cmp::Reverse(stat.total));
+		let tracking = memory::is_tracking();
 		for (name, stat) in systems {
+			let alloc = if tracking {
+				format!(", {} per tick", bytes(stat.alloc.bytes as f64 / ticks))
+			} else {
+				String::new()
+			};
 			lines.push(format!(
-				"  {name}: {:.3} ms, max {:.2} ms, {:.1}%",
+				"  {name}: {:.3} ms, max {:.2} ms, {:.1}%{alloc}",
 				per_tick(stat.total),
 				ms(stat.max),
 				100.0 * ms(stat.total) / ms(self.tick_total).max(f64::EPSILON)
@@ -633,6 +776,55 @@ fn ms(d: Duration) -> f64 {
 	d.as_secs_f64() * 1000.0
 }
 
+/// A byte count as text, for example `1.5 MiB`.
+pub(crate) fn bytes(n: f64) -> String {
+	const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+	let mut value = n;
+	let mut unit = 0;
+	while value >= 1024.0 && unit < UNITS.len() - 1 {
+		value /= 1024.0;
+		unit += 1;
+	}
+	if unit == 0 {
+		format!("{value:.0} B")
+	} else {
+		format!("{value:.1} {}", UNITS[unit])
+	}
+}
+
+impl Timings {
+	/// The memory line of the short report.
+	fn memory_line(&self, secs: f64) -> String {
+		let process = match self.history.back().and_then(|s| s.memory_bytes) {
+			Some(resident) => format!("process {} resident", bytes(resident as f64)),
+			None => "process memory not measured yet".to_string(),
+		};
+		match self.heap() {
+			Some((heap, since)) => format!(
+				"Memory: {process}; heap {} live (peak {}), {}/s and {:.0} allocations/s allocated; game thread {} per tick (max {}).",
+				bytes(heap.live_bytes as f64),
+				bytes(heap.peak_bytes as f64),
+				bytes(since.bytes as f64 / secs),
+				since.allocations as f64 / secs,
+				bytes(self.game_alloc.bytes as f64 / self.ticks.max(1) as f64),
+				bytes(self.game_alloc_max_tick as f64)
+			),
+			None => format!("Memory: {process}. Install scaffolding::TrackingAllocator as the global allocator for the heap analysis."),
+		}
+	}
+}
+
+/// One reading of `ProcessProbe`.
+#[derive(Debug, Clone, Copy, Default)]
+struct ProcessSample {
+	/// The resident memory in bytes.
+	memory: Option<u64>,
+	/// The virtual memory in bytes.
+	virtual_memory: Option<u64>,
+	/// The CPU use since the last refresh, in percent of all CPUs.
+	cpu: Option<f32>,
+}
+
 /// The memory and the CPU use of this process, from sysinfo.
 struct ProcessProbe {
 	system: Option<sysinfo::System>,
@@ -662,15 +854,18 @@ impl ProcessProbe {
 		}
 	}
 
-	/// The resident memory in bytes and the CPU use since the last refresh, in percent of all
-	/// CPUs.
-	fn refresh(&mut self) -> (Option<u64>, Option<f32>) {
-		let (Some(system), Some(pid)) = (self.system.as_mut(), self.pid) else { return (None, None) };
+	/// The memory and the CPU use since the last refresh.
+	fn refresh(&mut self) -> ProcessSample {
+		let (Some(system), Some(pid)) = (self.system.as_mut(), self.pid) else { return ProcessSample::default() };
 		system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, sysinfo::ProcessRefreshKind::nothing().with_memory().with_cpu());
 		match system.process(pid) {
-			// sysinfo gives the CPU use in percent of one CPU.
-			Some(p) => (Some(p.memory()), Some(p.cpu_usage() / self.cpus)),
-			None => (None, None),
+			Some(p) => ProcessSample {
+				memory: Some(p.memory()),
+				virtual_memory: Some(p.virtual_memory()),
+				// sysinfo gives the CPU use in percent of one CPU.
+				cpu: Some(p.cpu_usage() / self.cpus),
+			},
+			None => ProcessSample::default(),
 		}
 	}
 }
@@ -738,6 +933,20 @@ mod tests {
 		assert_eq!((say.calls, say.lag_calls), (1, 0));
 		assert_eq!(t.histogram[2], 1, "10 ms is in the 10 to 15 ms bucket");
 		assert_eq!(t.histogram[8], 1, "70 ms is in the 50 to 75 ms bucket");
+	}
+
+	#[test]
+	fn systems_record_their_allocations() {
+		let mut t = Timings::default();
+		let measure = Measure::start();
+		let data = std::hint::black_box(vec![0u8; 8192]);
+		t.record_system("alloc", measure.finish());
+		drop(data);
+		t.end_tick(Duration::from_millis(1), LIMIT);
+		let stat = *t.systems().next().unwrap().1;
+		assert!(stat.alloc.bytes >= 8192 && stat.alloc.allocations >= 1, "{:?}", stat.alloc);
+		assert!(t.game_allocations().bytes >= 8192);
+		assert!(t.summary(&EventBus::new(), LIMIT).iter().any(|l| l.starts_with("Memory: ") && l.contains("heap")));
 	}
 
 	#[test]

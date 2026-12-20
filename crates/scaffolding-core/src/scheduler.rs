@@ -265,9 +265,9 @@ impl GameContext {
 		let outer = self.swap_owner(info.owner);
 		#[cfg(feature = "timings")]
 		if self.timings.is_enabled() {
-			let started = std::time::Instant::now();
+			let started = crate::game::timings::Measure::start();
 			f(self);
-			self.timings.record_task(id, info.owner, info.name, info.kind, started.elapsed());
+			self.timings.record_task(id, info.owner, info.name, info.kind, started.finish());
 			self.swap_owner(outer);
 			return;
 		}

@@ -18,6 +18,9 @@
 //!
 //! Options: `--instances <n>`, `--view-distance <n>`, `--port <n>`, `--compression-level <0-9>`,
 //! `--no-batching`, `--workers <n>` and `--encode-workers <n>` (`[chunks]` of the config).
+//!
+//! It installs `TrackingAllocator`, so the timings also show the heap and the allocations of
+//! each system.
 
 use log::{info, warn};
 use scaffolding::event::{BlockBreak, PlayerPreJoin};
@@ -28,6 +31,10 @@ use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT,
 use scaffolding::{GameContext, Instance, InstanceId, Plugin, Server, ServerConfig, Vec3};
 use scaffolding_example_tools::ExampleTools;
 use std::sync::Arc;
+
+/// Counts the heap allocations for the memory analysis of the timings.
+#[global_allocator]
+static ALLOCATOR: scaffolding::TrackingAllocator = scaffolding::TrackingAllocator::new();
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 

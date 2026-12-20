@@ -221,9 +221,9 @@ impl GameContext {
 	pub(crate) fn timed(&mut self, system: &'static str, f: impl FnOnce(&mut Self)) {
 		#[cfg(feature = "timings")]
 		if self.timings.is_enabled() {
-			let started = Instant::now();
+			let started = timings::Measure::start();
 			f(self);
-			self.timings.record_system(system, started.elapsed());
+			self.timings.record_system(system, started.finish());
 			return;
 		}
 		#[cfg(not(feature = "timings"))]
@@ -312,9 +312,9 @@ impl GameContext {
 			let packet_id = packet.packet_id().0;
 			// The name comes from the Debug text, so make it only for the first packet of a type.
 			let name = (!self.timings.knows_packet(packet_id)).then(|| packet_name(&packet));
-			let started = Instant::now();
+			let started = timings::Measure::start();
 			self.handle_packet_untimed(id, packet);
-			self.timings.record_packet(packet_id, || name.unwrap_or_default(), started.elapsed());
+			self.timings.record_packet(packet_id, || name.unwrap_or_default(), started.finish());
 			return;
 		}
 		self.handle_packet_untimed(id, packet);
@@ -611,7 +611,8 @@ impl Game {
 			self.ctx.metrics.start_tick();
 
 			let mut disconnected = false;
-			let inbound_started = Instant::now();
+			#[cfg(feature = "timings")]
+			let inbound_started = timings::Measure::start();
 			loop {
 				match rx.try_recv() {
 					Ok(msg) => {
@@ -627,10 +628,8 @@ impl Game {
 			}
 			#[cfg(feature = "timings")]
 			if self.ctx.timings.is_enabled() {
-				self.ctx.timings.record_system("inbound packets", inbound_started.elapsed());
+				self.ctx.timings.record_system("inbound packets", inbound_started.finish());
 			}
-			#[cfg(not(feature = "timings"))]
-			let _ = inbound_started;
 			if disconnected {
 				break 'run;
 			}

@@ -8,6 +8,7 @@ This file records the scale benchmark, the tools that measure the server, and th
 | --- | --- |
 | `/timings` | Like the Paper command. It needs the `timings` crate feature (a default feature). Permission level 3. With no argument, it shows a short report in the chat. `on` starts and resets the timings, `off` stops them and writes the HTML report, `report` (or `paste`) writes the HTML report and keeps measuring, `reset` clears them, and `verbon` and `verboff` turn the packet type and entity type timings on and off. Timings are on by default (`[timings] enabled`). |
 | HTML timings report | One file in `[timings] folder` (default `timings/`), with no external files. It has the time of each system, listener, scheduled task, command, packet type, and entity type: per tick, per call, the longest call, the longest tick, and the time in lag ticks (ticks longer than the slow tick limit). It also has the tick time chart and distribution, a history (TPS, tick time, lag ticks, players, entities, chunks, packets in and out, bytes out, memory, CPU) every `history_interval_secs` (default 60 s), a Network tab (packets and bytes in and out, packets per socket write, the encode and socket write times, the packets and bytes of each clientbound packet type, and the counters of each player), the time of each plugin, the worlds (entity types and the chunks with the most entities), the players, the system, and the config (passwords and secrets hidden). A system, task, command, packet, or entity time includes the listeners that it fires. A listener time is its own time only. |
+| Memory analysis | The `/timings` chat report has a memory line, and the HTML report has a Memory tab. The history has the resident and the virtual memory of the process. Each world has an estimate of its memory (`Instance::estimated_memory`: the chunks, the light and the cached chunk packets). If the server installs `scaffolding::TrackingAllocator` as its global allocator (see below), the timings also show the live heap, the peak in each history interval, the allocation rate of all threads, and the heap bytes and allocations of each system, listener, task, command, packet type and entity type on the game thread. The `scale` testbed installs it. |
 | `[timings] port` | Empty by default: the reports are only local files. Set a port to start the timings web server. `GET /` lists the reports, and `/api` is an HTTP API for tools and AI agents (see below). `bind_host` (default all addresses) and `public_host` (the host in the report links) control the address. The server has no authentication. It accepts POST requests only from the same computer. |
 | `/tps` | Shows the TPS, the mean and the longest tick time, and the slow ticks. |
 | `[network]` | `compression_level` (zlib 0 to 9, default 6), `batch_packets` (default on), and `max_batch_bytes` (default 64 KiB). |
@@ -16,9 +17,18 @@ This file records the scale benchmark, the tools that measure the server, and th
 
 ## Monitor the performance from code or from a tool
 
+To turn on the heap analysis, put this in the main file of the server:
+
+```rust
+#[global_allocator]
+static ALLOCATOR: scaffolding::TrackingAllocator = scaffolding::TrackingAllocator::new();
+```
+
+It adds a few atomic additions to each allocation. Without it, the heap numbers are empty and the allocation columns are 0.
+
 In a plugin, on the game loop:
 
-- `ctx.timings()` gives the measurements, `ctx.timings().summary(...)` the short report, and `ctx.timings().network()` and `ctx.timings().sent_types()` the network numbers since the last reset.
+- `ctx.timings()` gives the measurements, `ctx.timings().summary(...)` the short report, `ctx.timings().heap()` and `ctx.timings().game_allocations()` the heap numbers, and `ctx.timings().network()` and `ctx.timings().sent_types()` the network numbers since the last reset.
 - `ctx.timings_report()` copies all the data of a report. `TimingsReport::to_json` gives it as JSON, and `TimingsReport::write` writes the HTML file.
 - `ctx.write_timings_report(|ctx, result| ...)` writes the HTML file on the blocking thread pool, then gives the path and the URL.
 - `ctx.server_stats()` gives the network counters of the server since the start, and `player.connection.stats()` the counters of one player.

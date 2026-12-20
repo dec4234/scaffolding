@@ -424,8 +424,17 @@ function timingColumns(rows, extra) {
 		{ key: "max", label: "longest call", value: r => r.max_ms, render: r => fmt(r.max_ms, 2) + " ms" },
 		{ key: "max_tick", label: "longest tick", value: r => r.max_tick_ms, render: r => fmt(r.max_tick_ms, 2) + " ms", title: "The most time in one tick (all calls of the tick)" },
 		{ key: "active", label: "active ticks", value: r => r.active_ticks, render: r => pct(100 * r.active_ticks / ticks, 0), title: "The share of ticks with at least one call" },
+		...(D.memory.tracking ? allocColumns() : []),
 	];
 	return cols;
+}
+
+/// The heap allocation columns (TrackingAllocator only).
+function allocColumns() {
+	return [
+		{ key: "alloc", label: "heap per tick", value: r => r.alloc_bytes / ticks, render: r => bytes(r.alloc_bytes / ticks), title: "The heap bytes that the entry allocated on the game thread, divided by all ticks" },
+		{ key: "allocs", label: "allocations per tick", value: r => r.allocations / ticks, render: r => fmt(r.allocations / ticks, 1) },
+	];
 }
 
 const pluginCol = { key: "plugin", label: "Plugin", left: true, value: r => r.plugin || "(no plugin)" };
@@ -526,6 +535,7 @@ function overview() {
 		tile("Loaded chunks", int(chunks), null),
 		tile("Network out", bytes(D.network.bytes_out / Math.max(D.duration_secs, 1e-9)) + "/s", `${fmt(D.network.packets_out / Math.max(D.duration_secs, 1e-9), 0)} packets/s`),
 		tile("Process memory", bytes(D.system.process_memory_bytes), D.system.memory_total_bytes ? "of " + bytes(D.system.memory_total_bytes) + " total" : null),
+		D.memory.heap ? tile("Heap", bytes(D.memory.heap.live_bytes), `peak ${bytes(D.memory.heap.peak_bytes)}`) : null,
 	));
 
 	root.append($("h2", { text: "Tick time" }));
@@ -643,6 +653,88 @@ function network() {
 	return root;
 }
 
+// ---------- memory ----------
+function memory() {
+	const root = $("div");
+	const M = D.memory, secs = Math.max(D.duration_secs, 1e-9);
+	root.append($("p", { class: "note", text: "The memory of the process and an estimate of the memory of each world. The heap numbers need TrackingAllocator: they count each allocation of all threads, and the allocations of each entry on the game thread." }));
+	const since = M.allocated_since_reset;
+	root.append($("div", { class: "tiles" },
+		tile("Resident memory", bytes(M.process_resident_bytes), D.system.memory_total_bytes ? "of " + bytes(D.system.memory_total_bytes) + " total" : null),
+		tile("Virtual memory", bytes(M.process_virtual_bytes), null),
+		M.heap ? tile("Heap live", bytes(M.heap.live_bytes), `${pct(100 * M.heap.live_bytes / Math.max(M.process_resident_bytes || 0, 1), 0)} of resident`) : null,
+		M.heap ? tile("Heap peak", bytes(M.heap.peak_bytes), "since the last history entry") : null,
+		since ? tile("Allocation rate", bytes(since.bytes / secs) + "/s", `${fmt(since.allocations / secs, 0)} allocations/s, all threads`) : null,
+		M.tracking ? tile("Game thread", bytes(M.game_thread.bytes / ticks) + " per tick", `${fmt(M.game_thread.allocations / ticks, 1)} allocations per tick, max ${bytes(M.game_thread_max_tick_bytes)} in one tick`) : null,
+		tile("Worlds (estimate)", bytes(M.worlds_estimated_bytes), `${D.worlds.length} worlds`),
+	));
+	if (!M.tracking) {
+		root.append($("div", { class: "card" },
+			$("div", { class: "chart-title", text: "The heap analysis is off" }),
+			$("p", { class: "note", text: "Install the tracking allocator in the main file of the server to see the heap, the allocation rate and the allocations of each system, listener and task:" }),
+			$("pre", { class: "config", text: "#[global_allocator]\nstatic ALLOCATOR: scaffolding::TrackingAllocator = scaffolding::TrackingAllocator::new();" })));
+	}
+
+	root.append($("h2", { text: "History" }));
+	if (!D.history.length) {
+		root.append($("div", { class: "card" }, $("div", { class: "empty", text: "No history entry yet." })));
+	} else {
+		const at = x => duration(x);
+		const len = (h, i) => Math.max(h.at_secs - (i ? D.history[i - 1].at_secs : 0), 1e-9);
+		const mib = v => v == null ? null : v / 1048576;
+		const series = [
+			["Resident memory (MiB)", h => mib(h.memory_bytes), v => fmt(v, 0) + " MiB"],
+			["Virtual memory (MiB)", h => mib(h.virtual_memory_bytes), v => fmt(v, 0) + " MiB"],
+		];
+		if (M.tracking) series.push(
+			["Heap live (MiB)", h => mib(h.heap_bytes), v => fmt(v, 1) + " MiB"],
+			["Heap peak in the interval (MiB)", h => mib(h.heap_peak_bytes), v => fmt(v, 1) + " MiB"],
+			["Allocation rate (MiB/s)", (h, i) => h.allocated_bytes == null ? null : mib(h.allocated_bytes) / len(h, i), v => fmt(v, 2) + " MiB/s"],
+			["Allocations per second", (h, i) => h.allocations == null ? null : h.allocations / len(h, i), v => fmt(v, 0) + "/s"],
+			["Game thread heap per tick (KiB)", h => h.game_allocated_bytes == null || !h.ticks ? null : h.game_allocated_bytes / 1024 / h.ticks, v => fmt(v, 1) + " KiB"],
+			["Heap per player (MiB)", h => h.heap_bytes == null || !h.players ? null : mib(h.heap_bytes) / h.players, v => fmt(v, 2) + " MiB"],
+		);
+		const grid = $("div", { class: "small-charts" });
+		for (const [title, get, show] of series) {
+			const points = D.history.map((h, i) => ({ x: h.at_secs, y: get(h, i), label: `<b>${esc(get(h, i) == null ? "-" : show(get(h, i)))}</b><br>at ${at(h.at_secs)}` }));
+			const last = points[points.length - 1].y;
+			grid.append(chartCard(title, `latest ${last == null ? "-" : show(last)}`, lineChart(points, { title, width: 340, height: 140, xFormat: at })));
+		}
+		root.append(grid);
+	}
+
+	if (M.tracking) {
+		const rows = CATEGORIES.flatMap(c => c.rows.map(r => ({ ...r, type: c.title })));
+		const maxAlloc = Math.max(0, ...rows.map(r => r.alloc_bytes));
+		root.append($("h2", { text: "Allocations on the game thread" }),
+			$("p", { class: "note", text: "The heap allocations of each system, listener, task, command, packet type and entity type. A system includes the listeners that it fires, so the rows can count some bytes two times. Many small allocations in each tick make work for the allocator; large ones can make the resident memory grow." }),
+			table(rows, [
+				{ key: "name", label: "Name", left: true, value: r => r.name, render: r => r.detail ? $("span", {}, r.name, " ", $("span", { class: "detail", text: r.detail })) : r.name },
+				{ key: "type", label: "Type", left: true, value: r => r.type },
+				pluginCol,
+				{ key: "alloc", label: "heap per tick", value: r => r.alloc_bytes / ticks, render: r => shareCell(r.alloc_bytes, maxAlloc, bytes(r.alloc_bytes / ticks)) },
+				{ key: "allocs", label: "allocations per tick", value: r => r.allocations / ticks, render: r => fmt(r.allocations / ticks, 1) },
+				{ key: "per_call", label: "bytes per call", value: r => r.calls ? r.alloc_bytes / r.calls : 0, render: r => bytes(r.calls ? r.alloc_bytes / r.calls : 0) },
+				{ key: "total", label: "total", value: r => r.alloc_bytes, render: r => bytes(r.alloc_bytes) },
+			], { sort: "alloc", search: searchText, empty: "No allocation was measured" }));
+	}
+
+	const maxWorld = Math.max(0, ...D.worlds.map(w => w.memory.chunks + w.memory.light + w.memory.chunk_packets));
+	root.append($("h2", { text: `Worlds (${D.worlds.length})` }),
+		$("p", { class: "note", text: "An estimate of the main data of each world: the chunks (sections, block arrays and block entities), the light, and the encoded chunk packets in the cache. Entities, attachments and small fields are not counted. A block array that many chunks share (a template, a copy on write) counts in each chunk, so the real memory can be smaller." }),
+		table(D.worlds, [
+			{ key: "name", label: "World", left: true, value: r => r.name },
+			{ key: "total", label: "Estimate", value: r => r.memory.chunks + r.memory.light + r.memory.chunk_packets, render: r => shareCell(r.memory.chunks + r.memory.light + r.memory.chunk_packets, maxWorld, bytes(r.memory.chunks + r.memory.light + r.memory.chunk_packets)) },
+			{ key: "chunks", label: "Chunks", value: r => r.memory.chunks, render: r => bytes(r.memory.chunks) },
+			{ key: "light", label: "Light", value: r => r.memory.light, render: r => bytes(r.memory.light) },
+			{ key: "packets", label: "Chunk packets", value: r => r.memory.chunk_packets, render: r => `${bytes(r.memory.chunk_packets)} (${int(r.memory.chunk_packet_count)})` },
+			{ key: "per_chunk", label: "per chunk", value: r => r.chunks ? (r.memory.chunks + r.memory.light + r.memory.chunk_packets) / r.chunks : 0, render: r => bytes(r.chunks ? (r.memory.chunks + r.memory.light + r.memory.chunk_packets) / r.chunks : 0) },
+			{ key: "loaded", label: "Loaded chunks", value: r => r.chunks, render: r => int(r.chunks) },
+			{ key: "dormant", label: "Unloaded entities", value: r => r.memory.dormant_entities, render: r => int(r.memory.dormant_entities), title: "Entities in unloaded chunks that stay in memory" },
+		], { sort: "total", empty: "No world" }));
+	return root;
+}
+
 // ---------- worlds ----------
 function worlds() {
 	const root = $("div");
@@ -652,6 +744,7 @@ function worlds() {
 		{ key: "players", label: "Players", value: r => r.players, render: r => int(r.players) },
 		{ key: "entities", label: "Entities", value: r => r.entities, render: r => int(r.entities) },
 		{ key: "chunks", label: "Loaded chunks", value: r => r.chunks, render: r => int(r.chunks) },
+		{ key: "memory", label: "Memory (estimate)", value: r => r.memory.chunks + r.memory.light + r.memory.chunk_packets, render: r => bytes(r.memory.chunks + r.memory.light + r.memory.chunk_packets) },
 	];
 	root.append($("h2", { text: `Worlds (${D.worlds.length})` }), table(D.worlds, wcols, { sort: "chunks", empty: "No world" }));
 	for (const w of D.worlds.filter(w => w.entities > 0)) {
@@ -727,6 +820,7 @@ const TABS = [
 	["Overview", overview],
 	["Breakdown", breakdown],
 	["Network", network],
+	["Memory", memory],
 	["Plugins", plugins],
 	["Worlds", worlds],
 	["Server", server],

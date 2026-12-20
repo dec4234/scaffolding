@@ -75,6 +75,28 @@ pub enum SavePolicy {
 /// chunk has a higher number.
 type PendingSave = (u64, Arc<Chunk>);
 
+/// An estimate of the memory of an instance, in bytes (see `Instance::estimated_memory`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct InstanceMemory {
+	/// The loaded chunks: the sections, the block arrays and the block entities.
+	pub chunks: usize,
+	/// The light of the lit chunks.
+	pub light: usize,
+	/// The encoded chunk packets in the cache.
+	pub chunk_packets: usize,
+	/// The number of encoded chunk packets in the cache.
+	pub chunk_packet_count: usize,
+	/// The unloaded entities that stay in memory (a count, not bytes).
+	pub dormant_entities: usize,
+}
+
+impl InstanceMemory {
+	/// The estimated bytes of the chunks, the light and the chunk packets together.
+	pub fn total(&self) -> usize {
+		self.chunks + self.light + self.chunk_packets
+	}
+}
+
 /// Cumulative counts and generation time for chunks brought into an instance.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChunkPerformance {
@@ -590,6 +612,22 @@ impl Instance {
 
 	pub fn loaded_chunk_count(&self) -> usize {
 		self.chunks.len()
+	}
+
+	/// An estimate of the memory of this instance. It counts the main data of the chunks, the
+	/// light and the cached chunk packets, not the entities, the attachments or the small
+	/// fields. Shared arrays (a template, a copy on write) count in each chunk that has them, so
+	/// the real memory can be smaller.
+	pub fn estimated_memory(&self) -> InstanceMemory {
+		use std::mem::size_of;
+		let chunks = self.chunks.values().map(Chunk::estimated_memory).sum::<usize>() + self.chunks.capacity() * (size_of::<ChunkPos>() + size_of::<Chunk>());
+		InstanceMemory {
+			chunks,
+			light: self.light.estimated_memory(),
+			chunk_packets: self.frames.cached_bytes(),
+			chunk_packet_count: self.frames.cached_frames(),
+			dormant_entities: self.dormant_entities.values().map(Vec::len).sum(),
+		}
 	}
 
 	/// Chunk work since the instance was created. Chunks already in memory and discarded worker

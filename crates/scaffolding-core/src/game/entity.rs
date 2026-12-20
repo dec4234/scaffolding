@@ -387,9 +387,9 @@ impl GameContext {
 			};
 			#[cfg(feature = "timings")]
 			if self.timings.is_enabled() && self.timings.is_verbose() {
-				let started = std::time::Instant::now();
+				let started = crate::game::timings::Measure::start();
 				behavior.tick(self, id);
-				self.timings.record_entity(entity_type.name(), started.elapsed());
+				self.timings.record_entity(entity_type.name(), started.finish());
 				self.give_back_behavior(id, behavior);
 				continue;
 			}

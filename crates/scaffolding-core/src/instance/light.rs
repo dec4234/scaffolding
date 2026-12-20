@@ -152,6 +152,19 @@ pub(crate) struct LightStore {
 }
 
 impl LightStore {
+	/// An estimate of the heap bytes of the light of all lit chunks. A shared array counts in
+	/// each chunk that has it.
+	pub(crate) fn estimated_memory(&self) -> usize {
+		use std::mem::size_of;
+		let full = |n: &Vec<Nibbles>| n.iter().filter(|n| matches!(n, Nibbles::Full(_))).count() * (SECTION_BLOCKS / 2);
+		let per_chunk: usize = self
+			.lights
+			.values()
+			.map(|l| (l.sky.capacity() + l.block.capacity()) * size_of::<Nibbles>() + l.dirty.capacity() + full(&l.sky) + full(&l.block))
+			.sum();
+		per_chunk + self.lights.capacity() * size_of::<ChunkLight>() + self.keys.capacity() * (size_of::<ChunkPos>() + size_of::<LightKey>())
+	}
+
 	pub(crate) fn is_lit(&self, pos: ChunkPos) -> bool {
 		self.keys.contains_key(&pos)
 	}

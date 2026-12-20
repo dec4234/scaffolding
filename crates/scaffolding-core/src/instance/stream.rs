@@ -122,6 +122,16 @@ pub(crate) struct ChunkFrames {
 }
 
 impl ChunkFrames {
+	/// The bytes of the cached chunk packets.
+	pub(crate) fn cached_bytes(&self) -> usize {
+		self.cached.values().flat_map(|c| &c.frames).map(Frame::len).sum()
+	}
+
+	/// The number of cached chunk packets.
+	pub(crate) fn cached_frames(&self) -> usize {
+		self.cached.values().map(|c| c.frames.len()).sum()
+	}
+
 	/// A caller can change the chunk in ways that the chunk does not record, so its frames are
 	/// out of date.
 	pub(crate) fn edit(&mut self, pos: ChunkPos) {

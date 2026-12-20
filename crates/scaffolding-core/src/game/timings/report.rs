@@ -6,6 +6,7 @@
 //! `GameContext::write_timings_report` does all of this, and `TimingsReport::to_json` gives the
 //! same data as JSON for other programs.
 
+use super::memory::{AllocCount, HeapStats};
 use super::{HISTOGRAM_LIMITS_MS, HistorySample, Stat};
 use crate::game::GameContext;
 use crate::scheduler::TaskKind;
@@ -56,8 +57,30 @@ pub struct TimingsReport {
 	worlds: Vec<World>,
 	players: Vec<PlayerInfo>,
 	network: NetworkInfo,
+	memory: MemoryInfo,
 	system: SystemInfo,
 	config: String,
+}
+
+/// The memory analysis.
+#[derive(Debug, Clone, Serialize)]
+struct MemoryInfo {
+	/// True if the program installed `memory::TrackingAllocator`.
+	tracking: bool,
+	/// The heap now (`TrackingAllocator` only).
+	heap: Option<HeapStats>,
+	/// The bytes and the allocations of all threads since the last reset (`TrackingAllocator`
+	/// only).
+	allocated_since_reset: Option<AllocCount>,
+	/// The bytes and the allocations of the game thread in the measured ticks.
+	game_thread: AllocCount,
+	/// The most bytes that the game thread allocated in one tick.
+	game_thread_max_tick_bytes: u64,
+	/// The resident and the virtual memory of the process now.
+	process_resident_bytes: Option<u64>,
+	process_virtual_bytes: Option<u64>,
+	/// The estimated memory of all worlds together (see `Instance::estimated_memory`).
+	worlds_estimated_bytes: usize,
 }
 
 /// The network numbers since the last reset of the timings.
@@ -107,6 +130,9 @@ struct Entry {
 	lag_calls: u64,
 	max_tick_ms: f64,
 	active_ticks: u64,
+	/// The heap bytes and allocations on the game thread (`TrackingAllocator` only).
+	alloc_bytes: u64,
+	allocations: u64,
 }
 
 impl Entry {
@@ -120,6 +146,8 @@ impl Entry {
 			lag_calls: stat.lag_calls,
 			max_tick_ms: ms(stat.max_tick),
 			active_ticks: stat.active_ticks,
+			alloc_bytes: stat.alloc.bytes,
+			allocations: stat.alloc.allocations,
 			..Default::default()
 		}
 	}
@@ -142,6 +170,8 @@ struct World {
 	entity_types: Vec<(&'static str, usize)>,
 	/// The chunks with the most entities: x, z, entities.
 	top_chunks: Vec<(i32, i32, usize)>,
+	/// The estimated memory of the world.
+	memory: crate::instance::InstanceMemory,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -237,6 +267,7 @@ impl GameContext {
 			});
 		}
 
+		let worlds = self.report_worlds();
 		let file_name = file_name(now);
 		TimingsReport {
 			file_name,
@@ -265,7 +296,8 @@ impl GameContext {
 			entities,
 			plugins,
 			history: t.history.iter().cloned().collect(),
-			worlds: self.report_worlds(),
+			memory: memory_info(t, &worlds),
+			worlds,
 			players: self.report_players(),
 			network: self.report_network(),
 			system: system_info(),
@@ -299,6 +331,7 @@ impl GameContext {
 					entities,
 					entity_types,
 					top_chunks,
+					memory: instance.estimated_memory(),
 				}
 			})
 			.collect()
@@ -503,6 +536,28 @@ fn redacted_config(config: &crate::config::ServerConfig) -> String {
 	}
 }
 
+fn memory_info(t: &super::Timings, worlds: &[World]) -> MemoryInfo {
+	let heap = t.heap();
+	let mut info = MemoryInfo {
+		tracking: heap.is_some(),
+		heap: heap.map(|(h, _)| h),
+		allocated_since_reset: heap.map(|(_, since)| since),
+		game_thread: t.game_alloc,
+		game_thread_max_tick_bytes: t.game_alloc_max_tick,
+		process_resident_bytes: None,
+		process_virtual_bytes: None,
+		worlds_estimated_bytes: worlds.iter().map(|w| w.memory.total()).sum(),
+	};
+	if let (Ok(mut system), Ok(pid)) = (sysinfo::System::new(), sysinfo::get_current_pid()) {
+		system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, sysinfo::ProcessRefreshKind::nothing().with_memory());
+		if let Some(p) = system.process(pid) {
+			info.process_resident_bytes = Some(p.memory());
+			info.process_virtual_bytes = Some(p.virtual_memory());
+		}
+	}
+	info
+}
+
 fn system_info() -> SystemInfo {
 	let mut info = SystemInfo {
 		os: sysinfo::System::long_os_version().ok(),
@@ -602,6 +657,8 @@ mod tests {
 		let json: serde_json::Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
 		assert_eq!(json["ticks"], 1);
 		assert_eq!(json["network"]["packets_out"], 0);
+		assert!(json["memory"]["game_thread"]["bytes"].is_u64());
+		assert!(json["systems"][0]["alloc_bytes"].is_u64());
 		let html = report.to_html().unwrap();
 		assert!(!html.contains(DATA_MARKER));
 		assert!(html.contains("\"name\":\"/say\""));
