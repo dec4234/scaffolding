@@ -7,13 +7,19 @@
 //! The inventory uses the vanilla 26.x tags: `Inventory` (slots 0 to 35), `equipment` (armor and
 //! off hand) and `SelectedItemSlot`. Only some item components are saved (see
 //! `ItemStack::to_nbt`).
+//!
+//! The experience (the saved attachment `experience::EXPERIENCE_KEY`) is also in the vanilla
+//! tags `XpLevel`, `XpP`, `XpTotal` and `Score`. A file from a vanilla server has only these
+//! tags, and the experience comes from them.
 
+use crate::experience::{EXPERIENCE_KEY, Experience, points_for_level};
 use crate::storage::{read_nbt_file, write_nbt_file};
 use sandstone::protocol::game::world::anvil::DATA_VERSION;
 use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtIntArray, NbtTag};
 use scaffolding_core::instance::dimension::DimensionKey;
 use scaffolding_core::inventory::slot;
 use scaffolding_core::player::gamemode::GameMode;
+use scaffolding_core::player::store::SavedAttachment;
 use scaffolding_core::{BlockPos, DeathLocation, ItemStack, PlayerStore, SavedPlayer, Vec3};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -122,6 +128,12 @@ impl PlayerData {
 		nbt.add("foodLevel", self.food);
 		nbt.add("foodSaturationLevel", self.saturation);
 		nbt.add(ATTACHMENTS_TAG, self.attachments.clone());
+		if let Some(xp) = self.attachments.get(EXPERIENCE_KEY).and_then(|tag| Experience::from_nbt(tag).ok()) {
+			nbt.add("XpLevel", xp.level);
+			nbt.add("XpP", xp.progress());
+			nbt.add("XpTotal", xp.total);
+			nbt.add("Score", xp.total);
+		}
 		match &self.last_death {
 			Some(death) => {
 				let mut tag = NbtCompound::new_no_name();
@@ -244,17 +256,50 @@ impl PlayerData {
 			absorption: float("AbsorptionAmount", 0.0),
 			food,
 			saturation: float("foodSaturationLevel", 5.0),
-			attachments: match nbt.get(ATTACHMENTS_TAG) {
-				Some(NbtTag::Compound(c)) => {
-					let mut c = c.clone();
-					c.root_name = None;
-					c
-				}
-				_ => NbtCompound::new_no_name(),
-			},
+			attachments: attachments(nbt),
 			last_death: last_death(nbt),
 		})
 	}
+}
+
+/// The saved attachments (`ATTACHMENTS_TAG`). With no saved experience, the experience comes
+/// from the vanilla tags (a file from a vanilla server).
+fn attachments(nbt: &NbtCompound) -> NbtCompound {
+	let mut attachments = match nbt.get(ATTACHMENTS_TAG) {
+		Some(NbtTag::Compound(c)) => {
+			let mut c = c.clone();
+			c.root_name = None;
+			c
+		}
+		_ => NbtCompound::new_no_name(),
+	};
+	if attachments.get(EXPERIENCE_KEY).is_none()
+		&& let Some(xp) = vanilla_experience(nbt)
+	{
+		attachments.add(EXPERIENCE_KEY, xp.to_nbt());
+	}
+	attachments
+}
+
+/// The experience in the vanilla tags `XpLevel`, `XpP` and `XpTotal`.
+fn vanilla_experience(nbt: &NbtCompound) -> Option<Experience> {
+	let Some(NbtTag::Int(level)) = nbt.get("XpLevel") else { return None };
+	let level = (*level).max(0);
+	let progress = match nbt.get("XpP") {
+		Some(NbtTag::Float(p)) if p.is_finite() => p.clamp(0.0, 1.0),
+		_ => 0.0,
+	};
+	let needed = points_for_level(level);
+	let points = ((progress * needed as f32).round() as i32).clamp(0, (needed - 1).max(0));
+	let total = match nbt.get("XpTotal") {
+		Some(NbtTag::Int(t)) => (*t).max(0),
+		_ => 0,
+	};
+	Some(Experience {
+		level,
+		points,
+		total,
+	})
 }
 
 /// The vanilla `LastDeathLocation`: `{dimension: "minecraft:overworld", pos: [I; x, y, z]}`.
@@ -378,19 +423,45 @@ mod tests {
 		let storage = level.player_data();
 		let uuid = Uuid::from_u128(2);
 		let mut vanilla = sample().to_nbt();
-		vanilla.add("XpLevel", 30);
+		vanilla.add("XpSeed", 30);
 		write_nbt_file(&storage.path(&uuid), &vanilla).unwrap();
 
 		let mut data = sample();
 		data.previous_game_mode = None;
 		storage.save(&uuid, &data).unwrap();
 		let nbt = read_nbt_file(&storage.path(&uuid)).unwrap();
-		assert_eq!(nbt.get("XpLevel"), Some(&NbtTag::Int(30)));
+		assert_eq!(nbt.get("XpSeed"), Some(&NbtTag::Int(30)));
 		assert_eq!(nbt.get("Health"), Some(&NbtTag::Float(13.5)));
 		assert!(nbt.get("previousPlayerGameType").is_none());
 		assert_eq!(storage.load(&uuid).unwrap(), Some(data.clone()));
 		assert_eq!(PlayerData::from_saved(&data.to_saved()), data);
 		std::fs::remove_dir_all(level.root()).unwrap();
+	}
+
+	#[test]
+	fn experience_uses_the_vanilla_tags() {
+		let xp = Experience {
+			level: 5,
+			points: 8,
+			total: 63,
+		};
+		let mut data = sample();
+		data.attachments.add(EXPERIENCE_KEY, xp.to_nbt());
+		let nbt = data.to_nbt();
+		assert_eq!(nbt.get("XpLevel"), Some(&NbtTag::Int(5)));
+		assert_eq!(nbt.get("XpTotal"), Some(&NbtTag::Int(63)));
+		assert_eq!(nbt.get("XpP"), Some(&NbtTag::Float(xp.progress())));
+		assert_eq!(PlayerData::from_nbt(&nbt).unwrap(), data);
+
+		// A file from a vanilla server has only the vanilla tags.
+		let mut vanilla = sample().to_nbt();
+		vanilla.remove(ATTACHMENTS_TAG);
+		vanilla.add("XpLevel", 5);
+		vanilla.add("XpP", xp.progress());
+		vanilla.add("XpTotal", 63);
+		let read = PlayerData::from_nbt(&vanilla).unwrap();
+		let tag = read.attachments.get(EXPERIENCE_KEY).expect("the experience from the vanilla tags");
+		assert_eq!(Experience::from_nbt(tag).unwrap(), xp);
 	}
 
 	#[test]

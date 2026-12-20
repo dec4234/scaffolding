@@ -61,8 +61,35 @@ pub(crate) fn start_flights(ctx: &mut GameContext) {
 /// player arrow. The arrow moves only while `PvpPlugin` or `MobsPlugin` is enabled.
 #[cfg(feature = "mobs")]
 pub fn shoot_arrow(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity: Vec3, damage: f32) -> Option<EntityId> {
+	launch_from_mob(ctx, owner, Kind::Arrow, ItemStack::of("arrow")?, from, velocity, damage)
+}
+
+/// Throw a splash potion from a mob (for example a witch): a `splash_potion` entity at `from`
+/// with the velocity `velocity`. It splashes like a potion that a player throws (see
+/// `potion::splash`), and the mob is the owner. The potion moves only while `PvpPlugin` or
+/// `MobsPlugin` is enabled.
+#[cfg(feature = "mobs")]
+pub fn throw_potion(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity: Vec3, item: ItemStack) -> Option<EntityId> {
+	launch_from_mob(ctx, owner, Kind::SplashPotion, item.copy_with_count(1), from, velocity, 0.0)
+}
+
+/// Throw a trident from a mob (a drowned): a `trident` entity at `from` with the velocity
+/// `velocity` that does `damage` on a hit. A trident from a mob does not drop as an item.
+#[cfg(feature = "mobs")]
+pub fn throw_trident(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity: Vec3, damage: f32) -> Option<EntityId> {
+	launch_from_mob(ctx, owner, Kind::Trident, ItemStack::of("trident")?, from, velocity, damage)
+}
+
+#[cfg(feature = "mobs")]
+fn launch_from_mob(ctx: &mut GameContext, owner: EntityId, kind: Kind, item: ItemStack, from: Vec3, velocity: Vec3, damage: f32) -> Option<EntityId> {
+	let name = match kind {
+		Kind::Arrow => "arrow",
+		Kind::Trident => "trident",
+		Kind::SplashPotion => "splash_potion",
+		_ => return None,
+	};
 	let instance = ctx.entities.get(owner)?.instance();
-	let ty = EntityType::from_name("arrow")?;
+	let ty = EntityType::from_name(name)?;
 	let horizontal = velocity.x.hypot(velocity.z);
 	let yaw = (velocity.z.atan2(velocity.x).to_degrees() - 90.0) as f32;
 	let pitch = -(velocity.y.atan2(horizontal).to_degrees() as f32);
@@ -72,13 +99,16 @@ pub fn shoot_arrow(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity:
 		.with_data(network_id)
 		.with_physics(Physics::for_type(ty).with_pushable(false).with_step_height(0.0));
 	entity.set_velocity(velocity);
+	if kind == Kind::SplashPotion {
+		entity.metadata_mut().set(THROWN_ITEM, MetadataValue::Slot(item.to_slot()));
+	}
 	let id = ctx.spawn_entity(instance, entity)?;
 	ctx.entities.get_mut(id)?.attach(Flight {
 		owner: owner.into(),
-		kind: Kind::Arrow,
+		kind,
 		damage,
 		expires: ctx.tick.saturating_add(1200),
-		item: ItemStack::of("arrow")?,
+		item,
 		critical: false,
 	});
 	ctx.resources.get_or_insert_with(Flights::default).0.push(id);

@@ -63,6 +63,7 @@ impl Plugin for DeathPlugin {
 	}
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
+		crate::experience::enable(ctx);
 		let rules = self.clone();
 		// MONITOR: the other listeners had the last word on the message and the cancel.
 		ctx.events.listen::<EntityDeath>().priority(Priority::MONITOR).ignore_cancelled().handle(move |ctx, e| {

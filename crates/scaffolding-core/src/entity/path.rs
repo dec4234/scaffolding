@@ -22,7 +22,8 @@
 //! The search has three modes (`NavMode`):
 //! - `Walk` (the default): the nodes above. With `PathOptions::can_float`, the top of water is a
 //!   node too (a mob that swims across). With `PathOptions::climb`, paths go up and down ladders,
-//!   vines and scaffolding. With `PathOptions::climb_walls`, paths go straight up walls (a spider).
+//!   vines and scaffolding. With `PathOptions::climb_walls`, paths go straight up walls (a spider;
+//!   a box wider than one block climbs from the column before the wall).
 //! - `Swim`: a node is a block where the box of the entity is all in water. Paths go in all six
 //!   directions (fish, squid, guardians).
 //! - `Fly`: a node is a block where the box of the entity is in air (no fluid). Paths go in all
@@ -643,8 +644,12 @@ impl<'a, V: BlockView + ?Sized> Grid<'a, V> {
 
 	/// Check the box of the entity at the center of the column `(x, z)`, from `y0` to `y1`.
 	fn space(&self, x: i32, z: i32, y0: f64, y1: f64) -> Space {
+		self.space_at(x as f64 + 0.5, z as f64 + 0.5, y0, y1)
+	}
+
+	/// Check the box of the entity with its center at `(cx, cz)`, from `y0` to `y1`.
+	fn space_at(&self, cx: f64, cz: f64, y0: f64, y1: f64) -> Space {
 		let half = self.options.width / 2.0;
-		let (cx, cz) = (x as f64 + 0.5, z as f64 + 0.5);
 		let (min_x, max_x) = (cx - half + EPSILON, cx + half - EPSILON);
 		let (min_y, max_y) = (y0 + EPSILON, y1 - EPSILON);
 		let (min_z, max_z) = (cz - half + EPSILON, cz + half - EPSILON);
@@ -729,6 +734,13 @@ impl<'a, V: BlockView + ?Sized> Grid<'a, V> {
 			Space::Blocked => None,
 		}
 	}
+}
+
+/// The number of columns from the column of a node to a wall that an entity of this width climbs:
+/// the first column where the box at the center of the node column does not touch the wall. 1
+/// for a box of one block or less (a cave spider), 2 for a spider (1.4).
+fn wall_distance(width: f64) -> i32 {
+	((0.5 + width / 2.0 - EPSILON).ceil() as i32).max(1)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -945,28 +957,39 @@ impl Search {
 		*self.nodes.entry(BlockPos::new(x, y, z)).or_insert_with(|| grid.node(x, y, z))
 	}
 
-	/// The neighbor in the column `(x, z)` of a node: a walk, a jump or a fall, or a climb up the
-	/// wall (with `climb_walls`).
-	fn neighbor(&mut self, grid: &Grid<impl BlockView + ?Sized>, from: &Record, x: i32, z: i32) -> Option<(BlockPos, NodeInfo, NodeKind)> {
-		self.walk_neighbor(grid, from, x, z).or_else(|| {
-			if grid.options.climb_walls {
-				self.wall_neighbor(grid, from, x, z)
-			} else {
-				None
-			}
-		})
+	/// The neighbor of a node in the direction `(dx, dz)` (a cardinal direction): a walk, a jump
+	/// or a fall to the next column, or a climb up the wall (with `climb_walls`). The last value
+	/// is the horizontal distance.
+	fn neighbor(&mut self, grid: &Grid<impl BlockView + ?Sized>, from: &Record, dx: i32, dz: i32) -> Option<(BlockPos, NodeInfo, NodeKind, f64)> {
+		if let Some((pos, info, kind)) = self.walk_neighbor(grid, from, from.pos.x + dx, from.pos.z + dz) {
+			return Some((pos, info, kind, 1.0));
+		}
+		if grid.options.climb_walls {
+			self.wall_neighbor(grid, from, dx, dz)
+		} else {
+			None
+		}
 	}
 
-	/// Climb the wall in the column `(x, z)` to the first node above it. The entity goes up in its
-	/// own column, so that column must be free up to the top of the wall.
-	fn wall_neighbor(&mut self, grid: &Grid<impl BlockView + ?Sized>, from: &Record, x: i32, z: i32) -> Option<(BlockPos, NodeInfo, NodeKind)> {
+	/// Climb the wall in the direction `(dx, dz)` to the first node above it. The entity walks
+	/// to the wall until its box touches the wall, then goes straight up, so the space in front
+	/// of the box and above it must be free up to the top of the wall.
+	///
+	/// A box that is wider than one block cannot stand in the column next to the wall: the wall
+	/// is then 2 or more columns away (see `wall_distance`).
+	fn wall_neighbor(&mut self, grid: &Grid<impl BlockView + ?Sized>, from: &Record, dx: i32, dz: i32) -> Option<(BlockPos, NodeInfo, NodeKind, f64)> {
 		let o = grid.options;
+		let k = wall_distance(o.width);
+		let (x, z) = (from.pos.x + dx * k, from.pos.z + dz * k);
+		// The center of the box when it touches the wall.
+		let shift = k as f64 - 0.5 - o.width / 2.0;
+		let (cx, cz) = (from.pos.x as f64 + 0.5 + dx as f64 * shift, from.pos.z as f64 + 0.5 + dz as f64 * shift);
 		for dy in 2..=o.max_climb.max(2) {
 			if let Some(info) = self.node(grid, x, from.pos.y + dy, z) {
-				if info.door || grid.space(from.pos.x, from.pos.z, from.floor, info.floor + o.height) == Space::Blocked {
+				if info.door || grid.space_at(cx, cz, from.floor, info.floor + o.height) == Space::Blocked {
 					return None;
 				}
-				return Some((BlockPos::new(x, from.pos.y + dy, z), info, NodeKind::Climb));
+				return Some((BlockPos::new(x, from.pos.y + dy, z), info, NodeKind::Climb, k as f64));
 			}
 		}
 		None
@@ -1147,11 +1170,11 @@ impl Search {
 
 			let mut straight = [None; 4];
 			for (i, (dx, dz)) in CARDINALS.into_iter().enumerate() {
-				if let Some((pos, info, kind)) = self.neighbor(&grid, &record, record.pos.x + dx, record.pos.z + dz)
+				if let Some((pos, info, kind, horizontal)) = self.neighbor(&grid, &record, dx, dz)
 					&& options.permits_light_at(view, Vec3::new(pos.x as f64 + 0.5, info.floor, pos.z as f64 + 0.5))
 				{
 					straight[i] = Some((pos, info, kind));
-					self.add_neighbor(index, pos, info, kind, 1.0);
+					self.add_neighbor(index, pos, info, kind, horizontal);
 				}
 			}
 			if self.options.diagonal {
@@ -1997,13 +2020,30 @@ pub(crate) mod tests {
 		let mut instance = world();
 		wall(&mut instance, 3, -40, 40, 5);
 		let goal = Vec3::new(3.5, 5.0, 0.5);
-		// A cave spider: a box of 1.4 (a spider) does not fit next to the wall on the block grid.
-		let spider = PathOptions::new(0.7, 0.5).with_max_distance(16.0);
-		assert!(!find_path(&instance, at(0, 0), goal, &spider).unwrap().reached_goal());
-		let path = find_path(&instance, at(0, 0), goal, &spider.with_wall_climbing(true)).unwrap();
-		assert!(path.reached_goal());
-		let climb = path.nodes().iter().find(|n| n.kind == NodeKind::Climb).expect("a climb");
-		assert_eq!((climb.pos.x, climb.floor), (3, 5.0));
+		// A cave spider (0.7) climbs from the column next to the wall. A spider (1.4) does not fit
+		// in that column, so it climbs from the column before it.
+		for (width, from_x) in [(0.7, 2), (1.4, 1)] {
+			let spider = PathOptions::new(width, 0.5).with_max_distance(16.0);
+			assert!(!find_path(&instance, at(0, 0), goal, &spider).unwrap().reached_goal());
+			let path = find_path(&instance, at(0, 0), goal, &spider.with_wall_climbing(true)).unwrap();
+			assert!(path.reached_goal(), "width {width}: {:?}", path.nodes());
+			let i = path.nodes().iter().position(|n| n.kind == NodeKind::Climb).expect("a climb");
+			let climb = path.nodes()[i];
+			assert_eq!((climb.pos.x, climb.floor), (3, 5.0));
+			assert_eq!(path.nodes()[i - 1].pos.x, from_x, "width {width}");
+		}
+		assert_eq!(wall_distance(0.6), 1);
+		assert_eq!(wall_distance(1.0), 1);
+		assert_eq!(wall_distance(1.4), 2);
+		assert_eq!(wall_distance(3.0), 2);
+		// An overhang on the wall is in the way of the box of the spider when it climbs.
+		let mut low = world();
+		wall(&mut low, 3, -40, 40, 5);
+		for z in -40..=40 {
+			low.set_block(BlockPos::new(2, 2, z), STONE);
+		}
+		let spider = PathOptions::new(1.4, 0.9).with_max_distance(16.0).with_wall_climbing(true);
+		assert!(!find_path(&low, at(0, 0), goal, &spider).unwrap().reached_goal());
 		assert!(PathOptions::for_type(EntityType::from_name("spider").unwrap()).climb_walls);
 		assert_eq!(PathOptions::for_type(EntityType::from_name("bee").unwrap()).mode, NavMode::Fly);
 		assert_eq!(PathOptions::for_type(EntityType::from_name("cod").unwrap()).mode, NavMode::Swim);

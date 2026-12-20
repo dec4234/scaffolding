@@ -398,6 +398,13 @@ pub(crate) fn collide(boxes: &[Aabb], aabb: &Aabb, movement: Vec3) -> Vec3 {
 	out
 }
 
+/// True if a block stopped a horizontal move: the move is different by more than 1e-5 (the
+/// vanilla `Mth.equal`). A very small move, such as the rounding error of a turn, is not a
+/// collision when the collision ignores it.
+fn blocked(moved: f64, movement: f64) -> bool {
+	(moved - movement).abs() > 1.0e-5
+}
+
 fn horizontal_sq(v: Vec3) -> f64 {
 	v.x * v.x + v.z * v.z
 }
@@ -406,8 +413,8 @@ fn horizontal_sq(v: Vec3) -> f64 {
 /// the move `step_height` higher, then go down again. Use the step if it goes farther.
 pub(crate) fn collide_with_step(boxes: &[Aabb], aabb: &Aabb, movement: Vec3, step_height: f64, on_ground: bool) -> Vec3 {
 	let moved = collide(boxes, aabb, movement);
-	let blocked_x = moved.x != movement.x;
-	let blocked_z = moved.z != movement.z;
+	let blocked_x = blocked(moved.x, movement.x);
+	let blocked_z = blocked(moved.z, movement.z);
 	let landed = moved.y != movement.y && movement.y < 0.0;
 	if step_height <= 0.0 || !(on_ground || landed) || !(blocked_x || blocked_z) {
 		return moved;
@@ -490,7 +497,7 @@ pub(crate) fn step(instance: &Instance, physics: &mut Physics, position: Vec3, v
 	let blocked_y = moved.y != movement.y;
 	let blocked_z = moved.z != movement.z;
 	let on_ground = blocked_y && movement.y < 0.0;
-	physics.horizontal_collision = blocked_x || blocked_z;
+	physics.horizontal_collision = blocked(moved.x, movement.x) || blocked(moved.z, movement.z);
 	if blocked_x {
 		velocity.x = 0.0;
 	}
@@ -732,6 +739,23 @@ mod tests {
 
 	fn slab(x: i32, y: i32, z: i32) -> Aabb {
 		Aabb::new(Vec3::new(x as f64, y as f64, z as f64), Vec3::new(x as f64 + 1.0, y as f64 + 0.5, z as f64 + 1.0))
+	}
+
+	#[test]
+	fn a_very_small_move_is_not_a_collision() {
+		use crate::instance::dimension::DimensionType;
+		use crate::instance::generator::{FlatGenerator, FlatLayer};
+		use sandstone::protocol::game::world::block_states::STONE;
+		let dim = DimensionType::OVERWORLD;
+		let mut instance = Instance::new(dim, FlatGenerator::new(&dim, &[FlatLayer::new(STONE, 64)], "minecraft:plains"));
+		instance.load_chunk(ChunkPos::new(0, 0));
+		let mut physics = Physics::new(0.6, 1.95);
+		let mut boxes = Vec::new();
+		// A walk on X with the rounding error of a turn on Z (cos of -90 degrees).
+		let velocity = Vec3::new(0.1, -0.08, 2.8e-19);
+		let step = step(&instance, &mut physics, Vec3::new(8.5, 0.0, 8.5), velocity, true, &mut boxes).unwrap();
+		assert!(!physics.collided_horizontally(), "no wall: {step:?}");
+		assert!((step.position.x - 8.6).abs() < 1e-9);
 	}
 
 	#[test]

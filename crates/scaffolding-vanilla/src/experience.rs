@@ -11,10 +11,19 @@
 //!
 //! `MobsPlugin` drops the orbs of mobs that a player killed, and `DeathPlugin` drops the orbs of
 //! a dead player (7 for each level, at most 100) when it does not keep its inventory.
+//!
+//! `enable` (`MobsPlugin` and `DeathPlugin` call it) saves the experience with the player data
+//! (the attachment `EXPERIENCE_KEY`; `LevelPlugin` also writes the vanilla tags `XpLevel`, `XpP`
+//! and `XpTotal`), and sends the bar again when a player joins and after a respawn: the client
+//! makes a new player with no experience, and a player that kept its inventory keeps its
+//! experience too.
 
+use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use scaffolding_core::entity::meta::MetadataValue;
 use scaffolding_core::entity::physics::Aabb;
+use scaffolding_core::event::{PlayerJoin, PlayerRespawn};
 use scaffolding_core::player::gamemode::GameMode;
+use scaffolding_core::player::store::SavedAttachment;
 use scaffolding_core::sandstone::protocol::packets::{Packet, PickupItemPacket, SetExperiencePacket};
 use scaffolding_core::sandstone::protocol_types::datatypes::var_types::VarInt;
 use scaffolding_core::ui::sound::Sound;
@@ -58,6 +67,61 @@ impl Experience {
 
 	fn packet(&self) -> Packet {
 		Packet::SetExperience(SetExperiencePacket::new(self.progress(), VarInt(self.level), VarInt(self.total)))
+	}
+}
+
+/// The key of the saved experience in the player data.
+pub const EXPERIENCE_KEY: &str = "scaffolding:experience";
+
+impl SavedAttachment for Experience {
+	const KEY: &'static str = EXPERIENCE_KEY;
+
+	fn to_nbt(&self) -> NbtTag {
+		let mut nbt = NbtCompound::new_no_name();
+		nbt.add("level", self.level);
+		nbt.add("points", self.points);
+		nbt.add("total", self.total);
+		NbtTag::Compound(nbt)
+	}
+
+	fn from_nbt(tag: &NbtTag) -> anyhow::Result<Self> {
+		let NbtTag::Compound(nbt) = tag else { anyhow::bail!("the experience is not a compound") };
+		let int = |name: &str| match nbt.get(name) {
+			Some(NbtTag::Int(v)) => Ok(*v),
+			_ => Err(anyhow::anyhow!("the experience has no int {name}")),
+		};
+		let level = int("level")?.max(0);
+		let points = int("points")?.clamp(0, (points_for_level(level) - 1).max(0));
+		let total = int("total")?.max(0);
+		Ok(Self {
+			level,
+			points,
+			total,
+		})
+	}
+}
+
+/// Save the experience with the player data, and send the bar when a player joins and after a
+/// respawn (see the module documentation). It does this one time; a second call does nothing.
+pub fn enable(ctx: &mut GameContext) {
+	struct Enabled;
+	if ctx.resources.get::<Enabled>().is_some() {
+		return;
+	}
+	ctx.resources.insert(Enabled);
+	ctx.saved_attachments.register::<Experience>();
+	ctx.events.on(|ctx: &mut GameContext, e: &mut PlayerJoin| send_bar(ctx, e.player));
+	// The client gets Respawn after the event, so send the bar in the next tick.
+	ctx.events.on(|ctx: &mut GameContext, e: &mut PlayerRespawn| {
+		let player = e.player;
+		ctx.scheduler.run_later(1, move |ctx| send_bar(ctx, player));
+	});
+}
+
+/// Send the experience bar of a player to its client.
+pub fn send_bar(ctx: &GameContext, player: PlayerId) {
+	if let Some(p) = ctx.players.get(player) {
+		p.connection.send(experience(ctx, player).packet());
 	}
 }
 

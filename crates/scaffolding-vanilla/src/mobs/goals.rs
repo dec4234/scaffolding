@@ -17,8 +17,15 @@
 //! | `SpiderAttack` | move, look | `MobMelee` that forgets the target in the light. |
 //! | `WhenDark` | (inner) | Runs a goal only in the dark (the spider targets). |
 //! | `FleeSun` | move | A mob burning from sunlight walks to shade, even during combat. |
+//! | `GoToWater` | move | A drowned walks into water in the day. |
+//! | `DrownedAttack` | move, look | `MobMelee` only for a target in water or at night. |
+//! | `TridentAttack` | move, look | A drowned with a trident throws it (`RangedAttack`). |
+//! | `PotionAttack` | move, look | A witch throws splash potions (`RangedAttack`), but not while it drinks. |
 
-use super::{AGGRESSIVE, BREED_COOLDOWN, CREEPER_FUSE, MobKind, MobRules, MobState, brightness, create_baby, difficulty, index, is_day, light_level, mob_state};
+use super::{
+	AGGRESSIVE, BREED_COOLDOWN, CREEPER_FUSE, DROWNED_CONVERSION_TICKS, DROWNING_TICKS, MobKind, MobRules, MobState, brightness, create_baby, difficulty, index, is_day, light_level, mob_state,
+};
+use crate::effects::{EffectType, add_effect, has_effect};
 use crate::survival::Difficulty;
 use crate::survival::environment::{env_state, is_water, set_fire_ticks};
 use scaffolding_core::entity::EquipmentSlot;
@@ -34,7 +41,7 @@ use scaffolding_core::sandstone::protocol::packets::packet_parts::entity::Entity
 use scaffolding_core::sandstone::protocol::packets::{Packet, SetBlockDestroyStagePacket, WorldEventPacket};
 use scaffolding_core::sandstone::protocol_types::datatypes::game_types::{Position, WorldEventType};
 use scaffolding_core::sandstone::protocol_types::datatypes::var_types::VarInt;
-use scaffolding_core::{BlockPos, EntityId, EntityRef, PlayerId, Vec3};
+use scaffolding_core::{BlockPos, EntityId, EntityRef, GameContext, PlayerId, Vec3};
 
 fn block_pos(p: Vec3) -> BlockPos {
 	BlockPos::new(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32)
@@ -177,9 +184,159 @@ impl Goal for MobTick {
 			MobKind::Chicken => tick_chicken(ai, &s),
 			MobKind::Spider => tick_spider(ai),
 			MobKind::Creeper => tick_creeper(ai, &s),
+			MobKind::ZombieVillager => tick_cure(ai, &s),
+			MobKind::Zombie | MobKind::Husk => tick_drowning(ai, &s),
+			MobKind::Drowned => tick_drowned(ai),
+			MobKind::Witch => tick_witch(ai, &s),
 			_ => {}
 		}
 	}
+}
+
+/// The cure of a zombie villager (vanilla `ZombieVillager.tick`): the conversion goes down by 1
+/// in each tick. With a chance of 1 % in each tick, it looks at up to 14 iron bars and beds in 4
+/// blocks, and each one takes 1 more tick off with a chance of 30 %.
+fn tick_cure(ai: &mut Ai, s: &MobState) {
+	if s.conversion <= 0 {
+		return;
+	}
+	let mut progress = 1;
+	if ai.random().float() < 0.01 {
+		let at = block_pos(ai.position());
+		let mut found = 0;
+		'search: for x in at.x - 4..at.x + 4 {
+			for y in at.y - 4..at.y + 4 {
+				for z in at.z - 4..at.z + 4 {
+					if found >= 14 {
+						break 'search;
+					}
+					let helps = block_at(ai, BlockPos::new(x, y, z))
+						.and_then(block_name)
+						.is_some_and(|n| n == "minecraft:iron_bars" || n.ends_with("_bed"));
+					if helps {
+						if ai.random().float() < 0.3 {
+							progress += 1;
+						}
+						found += 1;
+					}
+				}
+			}
+		}
+	}
+	let left = s.conversion - progress;
+	if let Some(st) = state_mut(ai) {
+		st.conversion = left.max(0);
+	}
+	if left <= 0 {
+		super::finish_cure(ai.ctx, ai.entity);
+	}
+}
+
+/// A zombie (or a husk) with its eyes in water for `DROWNING_TICKS` ticks starts a conversion of
+/// `DROWNED_CONVERSION_TICKS` ticks (it shakes); then a zombie becomes a drowned and a husk
+/// becomes a zombie (vanilla `Zombie.tick`).
+fn tick_drowning(ai: &mut Ai, s: &MobState) {
+	if s.conversion > 0 {
+		let left = s.conversion - 1;
+		if let Some(st) = state_mut(ai) {
+			st.conversion = left;
+		}
+		if left <= 0 {
+			let (to, event) = if s.kind == MobKind::Husk {
+				("zombie", WorldEventType::HuskConvertsToZombie)
+			} else {
+				("drowned", WorldEventType::ZombieConvertsToDrowned)
+			};
+			let (instance, at) = (ai.instance(), ai.position());
+			if super::convert(ai.ctx, ai.entity, to).is_some() {
+				super::world_event(ai.ctx, instance, at, event);
+			}
+		}
+		return;
+	}
+	let eyes_in_water = block_at(ai, block_pos(ai.eye_position())).is_some_and(is_water);
+	let water_ticks = if eyes_in_water {
+		s.water_ticks + 1
+	} else {
+		0
+	};
+	if let Some(st) = state_mut(ai) {
+		st.water_ticks = water_ticks;
+		if water_ticks >= DROWNING_TICKS {
+			st.conversion = DROWNED_CONVERSION_TICKS;
+		}
+	}
+	if water_ticks >= DROWNING_TICKS {
+		set_meta(ai, index::ZOMBIE_DROWNED_CONVERSION, MetadataValue::Boolean(true));
+	}
+}
+
+/// A drowned in water swims up to a target that is higher (vanilla `DrownedMoveControl`).
+fn tick_drowned(ai: &mut Ai) {
+	let Some(target) = ai.target() else { return };
+	let Some((_, t)) = ai.ctx.position_of(target) else { return };
+	let Some(e) = ai.ctx.entities.get_mut(ai.entity) else { return };
+	if e.physics().is_some_and(|p| p.in_water()) && t.y > e.position().y + 0.5 {
+		let v = e.velocity();
+		e.set_velocity(Vec3::new(v.x, v.y.max(0.0) + 0.04, v.z));
+	}
+}
+
+/// The ticks that a witch drinks a potion (the use time of a potion).
+pub const WITCH_DRINK_TICKS: i32 = 32;
+
+/// A witch drinks potions (vanilla `Witch.aiStep`): while it drinks, it stands; at the end it
+/// gets the effects of the potion. When it does not drink, it starts to drink water breathing
+/// (15 % in each tick under water), fire resistance (15 % while it burns), healing (5 % when it
+/// is hurt) or swiftness (50 % when its target is more than 11 blocks away).
+fn tick_witch(ai: &mut Ai, s: &MobState) {
+	if s.drink_ticks > 0 {
+		ai.stop_walking();
+		let left = s.drink_ticks - 1;
+		if let Some(st) = state_mut(ai) {
+			st.drink_ticks = left;
+		}
+		if left > 0 {
+			return;
+		}
+		let potion = ai.ctx.entities.get_mut(ai.entity).and_then(|e| {
+			let item = e.equipment().get(EquipmentSlot::MainHand).cloned();
+			e.set_equipment(EquipmentSlot::MainHand, None);
+			e.metadata_mut().set(index::WITCH_USING_ITEM, MetadataValue::Boolean(false));
+			item
+		});
+		if let Some(potion) = potion {
+			for effect in crate::potion::effects_of(&potion) {
+				add_effect(ai.ctx, ai.entity, effect);
+			}
+		}
+		return;
+	}
+	let me = EntityRef::Entity(ai.entity);
+	let eyes_in_water = block_at(ai, block_pos(ai.eye_position())).is_some_and(is_water);
+	let burning = env_state(ai.ctx, ai.entity).fire_ticks > 0;
+	let hurt = ai.ctx.health(ai.entity).is_some_and(|h| h.current() < h.max());
+	let far_target = ai.target().and_then(|t| ai.distance_sq(t)).is_some_and(|d| d > 121.0);
+	let potion = if ai.random().float() < 0.15 && eyes_in_water && !has_effect(ai.ctx, me, EffectType::WATER_BREATHING) {
+		Some("water_breathing")
+	} else if ai.random().float() < 0.15 && burning && !has_effect(ai.ctx, me, EffectType::FIRE_RESISTANCE) {
+		Some("fire_resistance")
+	} else if ai.random().float() < 0.05 && hurt {
+		Some("healing")
+	} else if ai.random().float() < 0.5 && far_target && !has_effect(ai.ctx, me, EffectType::SPEED) {
+		Some("swiftness")
+	} else {
+		None
+	};
+	let Some(item) = potion.and_then(|name| crate::potion::potion_item("potion", name)) else { return };
+	if let Some(st) = state_mut(ai) {
+		st.drink_ticks = WITCH_DRINK_TICKS;
+	}
+	if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
+		e.set_equipment(EquipmentSlot::MainHand, Some(item));
+		e.metadata_mut().set(index::WITCH_USING_ITEM, MetadataValue::Boolean(true));
+	}
+	ai.stop_walking();
 }
 
 fn tick_animal(ai: &mut Ai, s: &MobState) {
@@ -1029,6 +1186,296 @@ impl Goal for FleeSun {
 	}
 }
 
+/// True if a drowned attacks this target (vanilla `Drowned.okTarget`): at night, or when the
+/// target is in water.
+pub fn drowned_target_ok(ctx: &GameContext, target: EntityRef) -> bool {
+	let Some((instance, p)) = ctx.position_of(target) else { return false };
+	if !is_day(ctx, instance) {
+		return true;
+	}
+	let Some(world) = ctx.instances.get(instance) else { return false };
+	let water = |y: f64| world.get_block(block_pos(Vec3::new(p.x, y, p.z))).is_some_and(is_water);
+	match target {
+		EntityRef::Player(_) => water(p.y) || water(p.y + 1.62),
+		EntityRef::Entity(id) => ctx.entities.get(id).and_then(|e| e.physics()).is_some_and(|ph| ph.in_water()) || water(p.y),
+	}
+}
+
+/// The drowned melee attack (vanilla `DrownedAttackGoal`): `MobMelee` that runs only while the
+/// target is in water or it is night (`drowned_target_ok`).
+#[derive(Debug, Clone)]
+pub struct DrownedAttack(pub MobMelee);
+
+impl DrownedAttack {
+	fn ok(ai: &Ai) -> bool {
+		ai.target().is_some_and(|t| drowned_target_ok(ai.ctx, t))
+	}
+}
+
+impl Goal for DrownedAttack {
+	fn flags(&self) -> GoalFlags {
+		self.0.flags()
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		Self::ok(ai) && self.0.can_start(ai)
+	}
+
+	fn can_continue(&mut self, ai: &mut Ai) -> bool {
+		Self::ok(ai) && self.0.can_continue(ai)
+	}
+
+	fn start(&mut self, ai: &mut Ai) {
+		self.0.start(ai);
+	}
+
+	fn tick(&mut self, ai: &mut Ai) {
+		self.0.tick(ai);
+	}
+
+	fn stop(&mut self, ai: &mut Ai) {
+		self.0.stop(ai);
+	}
+}
+
+/// A drowned walks into water in the day when it is not in water (vanilla
+/// `DrownedGoToWaterGoal`): to a water block at most 10 blocks away on X and Z and 2 on Y.
+#[derive(Debug, Clone)]
+pub struct GoToWater {
+	pub speed: f64,
+	point: Option<Vec3>,
+}
+
+impl GoToWater {
+	pub fn new(speed: f64) -> Self {
+		Self {
+			speed,
+			point: None,
+		}
+	}
+}
+
+impl GoToWater {
+	fn in_water(ai: &Ai) -> bool {
+		ai.ctx.entities.get(ai.entity).and_then(|e| e.physics()).is_some_and(|p| p.in_water()) || in_water(ai, 0.0)
+	}
+}
+
+impl Goal for GoToWater {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::MOVE
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		if !is_day(ai.ctx, ai.instance()) || Self::in_water(ai) {
+			return false;
+		}
+		let at = block_pos(ai.position());
+		self.point = None;
+		for _ in 0..10 {
+			let (dx, dy, dz) = (ai.random().spread(10), ai.random().spread(2), ai.random().spread(10));
+			let pos = BlockPos::new(at.x + dx, at.y + dy, at.z + dz);
+			if block_at(ai, pos).is_some_and(is_water) {
+				self.point = Some(Vec3::new(pos.x as f64 + 0.5, pos.y as f64, pos.z as f64 + 0.5));
+				break;
+			}
+		}
+		self.point.is_some()
+	}
+
+	fn can_continue(&mut self, ai: &mut Ai) -> bool {
+		!Self::in_water(ai) && !ai.mob.navigator.is_done()
+	}
+
+	fn start(&mut self, ai: &mut Ai) {
+		if let Some(point) = self.point {
+			ai.walk_to_new(point, self.speed);
+		}
+	}
+
+	fn stop(&mut self, ai: &mut Ai) {
+		ai.stop_walking();
+	}
+}
+
+/// The velocity of a projectile from the eyes of the mob to a third of the height of the target,
+/// a bit higher for a target that is far, with the vanilla inaccuracy of the difficulty
+/// (`14 - 4 * difficulty`). Returns the start and the velocity.
+fn aim(ai: &mut Ai, target: EntityRef, speed: f64) -> Option<(Vec3, Vec3)> {
+	let eye = eye_position(ai.ctx, ai.entity.into())?;
+	let b = scaffolding_core::entity::ai::bounding_box(ai.ctx, target)?;
+	let from = Vec3::new(eye.x, eye.y - 0.1, eye.z);
+	let to = Vec3::new((b.min.x + b.max.x) / 2.0, b.min.y + (b.max.y - b.min.y) / 3.0, (b.min.z + b.max.z) / 2.0);
+	let (dx, dz) = (to.x - from.x, to.z - from.z);
+	let horizontal = (dx * dx + dz * dz).sqrt();
+	let dy = to.y - from.y + horizontal * 0.2;
+	let inaccuracy = 14.0 - difficulty_level(difficulty(ai.ctx)) * 4.0;
+	Some((from, spread(ai, Vec3::new(dx, dy, dz), speed, inaccuracy)))
+}
+
+/// The vanilla difficulty ID: 0 (peaceful) to 3 (hard).
+fn difficulty_level(difficulty: Difficulty) -> f64 {
+	match difficulty {
+		Difficulty::Peaceful => 0.0,
+		Difficulty::Easy => 1.0,
+		Difficulty::Normal => 2.0,
+		Difficulty::Hard => 3.0,
+	}
+}
+
+/// The vanilla `Projectile.shoot`: the direction, normalized, with a random spread of
+/// `inaccuracy`, times the speed.
+fn spread(ai: &mut Ai, direction: Vec3, speed: f64, inaccuracy: f64) -> Vec3 {
+	let length = (direction.x * direction.x + direction.y * direction.y + direction.z * direction.z).sqrt().max(1.0e-6);
+	let mut d = [direction.x / length, direction.y / length, direction.z / length];
+	for v in &mut d {
+		// A rough normal distribution: the sum of three uniform values.
+		let g = (ai.random().float() + ai.random().float() + ai.random().float() - 1.5) * 2.0;
+		*v += g * 0.0075 * inaccuracy;
+	}
+	Vec3::new(d[0] * speed, d[1] * speed, d[2] * speed)
+}
+
+/// The drowned trident attack (vanilla `DrownedTridentAttackGoal`): `RangedAttack` with
+/// `throw_trident`, an attack each 40 ticks in 10 blocks, only while the drowned holds a
+/// trident.
+pub struct TridentAttack(pub RangedAttack);
+
+impl std::fmt::Debug for TridentAttack {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_tuple("TridentAttack").field(&self.0).finish()
+	}
+}
+
+pub fn trident_attack() -> TridentAttack {
+	TridentAttack(RangedAttack::new(1.0, 40, 10.0, throw_trident))
+}
+
+fn holds_trident(ai: &Ai) -> bool {
+	ai.ctx
+		.entities
+		.get(ai.entity)
+		.and_then(|e| e.equipment().get(EquipmentSlot::MainHand))
+		.is_some_and(|i| i.name() == "minecraft:trident")
+}
+
+impl Goal for TridentAttack {
+	fn flags(&self) -> GoalFlags {
+		self.0.flags()
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		holds_trident(ai) && self.0.can_start(ai)
+	}
+
+	fn can_continue(&mut self, ai: &mut Ai) -> bool {
+		holds_trident(ai) && self.0.can_continue(ai)
+	}
+
+	fn start(&mut self, ai: &mut Ai) {
+		self.0.start(ai);
+	}
+
+	fn tick(&mut self, ai: &mut Ai) {
+		self.0.tick(ai);
+	}
+
+	fn stop(&mut self, ai: &mut Ai) {
+		self.0.stop(ai);
+	}
+}
+
+/// The vanilla damage of a thrown trident.
+pub const TRIDENT_DAMAGE: f32 = 8.0;
+
+/// Throw a trident at the target like a vanilla drowned: at a speed of 1.6 with the inaccuracy
+/// of the difficulty. The drowned keeps its trident.
+pub fn throw_trident(ai: &mut Ai, target: EntityRef, _power: f32) {
+	let Some((from, velocity)) = aim(ai, target, 1.6) else { return };
+	crate::pvp::projectile::throw_trident(ai.ctx, ai.entity, from, velocity, TRIDENT_DAMAGE);
+}
+
+/// The witch potion attack (vanilla `RangedAttackGoal` of the witch): `RangedAttack` with
+/// `throw_potion`, a potion each 60 ticks in 10 blocks. It does not run while the witch drinks.
+pub struct PotionAttack(pub RangedAttack);
+
+impl std::fmt::Debug for PotionAttack {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_tuple("PotionAttack").field(&self.0).finish()
+	}
+}
+
+pub fn potion_attack() -> PotionAttack {
+	PotionAttack(RangedAttack::new(1.0, 60, 10.0, throw_potion))
+}
+
+fn drinking(ai: &Ai) -> bool {
+	mob_state(ai.ctx, ai.entity).is_some_and(|s| s.drink_ticks > 0)
+}
+
+impl Goal for PotionAttack {
+	fn flags(&self) -> GoalFlags {
+		self.0.flags()
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		!drinking(ai) && self.0.can_start(ai)
+	}
+
+	fn can_continue(&mut self, ai: &mut Ai) -> bool {
+		!drinking(ai) && self.0.can_continue(ai)
+	}
+
+	fn start(&mut self, ai: &mut Ai) {
+		self.0.start(ai);
+	}
+
+	fn tick(&mut self, ai: &mut Ai) {
+		self.0.tick(ai);
+	}
+
+	fn stop(&mut self, ai: &mut Ai) {
+		self.0.stop(ai);
+	}
+}
+
+/// The splash potion that a witch throws at a target (vanilla `Witch.performRangedAttack`):
+/// slowness for a target 8 blocks away or more with no slowness; else poison for a target with 8
+/// health or more and no poison; else weakness (25 %) for a target 3 blocks away or less with no
+/// weakness; else harming.
+pub fn witch_potion(ctx: &GameContext, target: EntityRef, distance: f64, random: f64) -> &'static str {
+	let health = ctx.health(target).map_or(0.0, |h| h.current());
+	if distance >= 8.0 && !has_effect(ctx, target, EffectType::SLOWNESS) {
+		"slowness"
+	} else if health >= 8.0 && !has_effect(ctx, target, EffectType::POISON) {
+		"poison"
+	} else if distance <= 3.0 && !has_effect(ctx, target, EffectType::WEAKNESS) && random < 0.25 {
+		"weakness"
+	} else {
+		"harming"
+	}
+}
+
+/// Throw a splash potion at the target like a vanilla witch (see `witch_potion`): from the eyes,
+/// to the eyes of the target, a bit higher for a target that is far, at a speed of 0.75.
+pub fn throw_potion(ai: &mut Ai, target: EntityRef, _power: f32) {
+	if drinking(ai) {
+		return;
+	}
+	let (Some(eye), Some(target_eye)) = (eye_position(ai.ctx, ai.entity.into()), eye_position(ai.ctx, target)) else {
+		return;
+	};
+	let p = ai.position();
+	let (dx, dy, dz) = (target_eye.x - p.x, target_eye.y - 1.1 - p.y, target_eye.z - p.z);
+	let distance = (dx * dx + dz * dz).sqrt();
+	let r = ai.random().float();
+	let name = witch_potion(ai.ctx, target, distance, r);
+	let Some(item) = crate::potion::potion_item("splash_potion", name) else { return };
+	let velocity = spread(ai, Vec3::new(dx, dy + distance * 0.2, dz), 0.75, 8.0);
+	let from = Vec3::new(p.x, eye.y - 0.1, p.z);
+	crate::pvp::projectile::throw_potion(ai.ctx, ai.entity, from, velocity, item);
+}
+
 /// The skeleton bow attack (`RangedAttack` with `shoot_bow`): an arrow each 40 ticks (20 in hard
 /// difficulty, the vanilla intervals), in 15 blocks.
 pub struct BowAttack(pub RangedAttack);
@@ -1080,32 +1527,8 @@ impl Goal for BowAttack {
 /// of the target, a bit higher for a target that is far, at a speed of 1.6 with the inaccuracy of
 /// the difficulty.
 pub fn shoot_bow(ai: &mut Ai, target: EntityRef, _power: f32) {
-	let (Some(eye), Some(b)) = (eye_position(ai.ctx, ai.entity.into()), scaffolding_core::entity::ai::bounding_box(ai.ctx, target)) else {
-		return;
-	};
-	let from = Vec3::new(eye.x, eye.y - 0.1, eye.z);
-	let to = Vec3::new((b.min.x + b.max.x) / 2.0, b.min.y + (b.max.y - b.min.y) / 3.0, (b.min.z + b.max.z) / 2.0);
-	let (dx, dz) = (to.x - from.x, to.z - from.z);
-	let horizontal = (dx * dx + dz * dz).sqrt();
-	let dy = to.y - from.y + horizontal * 0.2;
-	let length = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0e-6);
-	let diff = difficulty(ai.ctx);
-	let level = match diff {
-		Difficulty::Peaceful => 0.0,
-		Difficulty::Easy => 1.0,
-		Difficulty::Normal => 2.0,
-		Difficulty::Hard => 3.0,
-	};
-	let inaccuracy = (14.0 - level * 4.0) * 0.0075;
-	let mut d = [dx / length, dy / length, dz / length];
-	for v in &mut d {
-		// A rough normal distribution: the sum of three uniform values.
-		let g = (ai.random().float() + ai.random().float() + ai.random().float() - 1.5) * 2.0;
-		*v += g * inaccuracy;
-	}
-	let speed = 1.6;
-	let velocity = Vec3::new(d[0] * speed, d[1] * speed, d[2] * speed);
-	let damage = 2.0 + level as f32 * 0.11;
+	let Some((from, velocity)) = aim(ai, target, 1.6) else { return };
+	let damage = 2.0 + difficulty_level(difficulty(ai.ctx)) as f32 * 0.11;
 	crate::pvp::projectile::shoot_arrow(ai.ctx, ai.entity, from, velocity, damage);
 }
 

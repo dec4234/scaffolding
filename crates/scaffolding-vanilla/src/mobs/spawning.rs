@@ -1,6 +1,7 @@
 //! Vanilla natural spawning and despawning of the mobs in `mobs`.
 //!
-//! In each tick (monsters) and each 400 ticks (creatures), for each instance with players:
+//! In each tick (monsters, squid and fish) and each 400 ticks (creatures), for each instance with
+//! players:
 //!
 //! 1. The chunks for spawning are the loaded chunks at most 8 chunks from a player (not a
 //!    spectator). The mob cap of a category is `cap * chunks / 289` (vanilla: 70 monsters and 10
@@ -8,15 +9,22 @@
 //! 2. While the number of mobs of the category in the instance is less than the cap, each chunk
 //!    gets one try: a random column, a random height from the bottom to the top block plus one,
 //!    then 3 groups of up to 4 mobs near that point (each step moves up to 5 blocks on X and Z).
+//!    The caps of squid (5) and fish (20) work the same way.
 //! 3. A position is good when it is at least 24 and at most 128 blocks from the nearest player,
 //!    the block below has a full top, the feet and head blocks have no collision and no liquid,
 //!    the biome has the mob (`spawn_entries`), and the light is right: for monsters, no block
 //!    light, a sky light test, and a light level (with the sky darken value of the instance, see
 //!    `MobRules::sky_darkness_in`) of at most a random 0 to 7; for creatures, a grass block below and a raw light of more than 8.
+//! 4. The mobs that spawn in water (`MobKind::spawns_in_water`) need water at the feet and no
+//!    full block above, not a floor. Squid and fish spawn from 13 blocks under the sea level up
+//!    to the sea level, with water below and above. A drowned needs the monster light, and then
+//!    a chance of 1 in 15 in a river, or 1 in 40 at 5 blocks or more under the sea level in
+//!    other biomes.
 //!
-//! Monsters that are not persistent despawn: at once more than 128 blocks from all players, and
-//! with a chance of 1 in 800 in each tick more than 32 blocks away. In peaceful difficulty all
-//! monsters of this module go away and no monsters spawn.
+//! Mobs that are not persistent despawn (`MobCategory::despawn_distances`): monsters and squid
+//! at once more than 128 blocks from all players, fish more than 64 blocks; and with a chance
+//! of 1 in 800 in each tick more than 32 blocks away. In peaceful difficulty all monsters of
+//! this module go away and no monsters spawn.
 
 use super::{MobCategory, MobKind, MobRules, MobState, create, difficulty};
 use crate::survival::Difficulty;
@@ -46,6 +54,7 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 		(MobKind::ZombieVillager, 5),
 		(MobKind::Skeleton, 100),
 		(MobKind::Creeper, 100),
+		(MobKind::Witch, 5),
 	];
 	// The husk and the stray take most of the zombie and skeleton weight in these biomes.
 	const DESERT: &[(MobKind, u32)] = &[
@@ -55,6 +64,7 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 		(MobKind::Husk, 80),
 		(MobKind::Skeleton, 100),
 		(MobKind::Creeper, 100),
+		(MobKind::Witch, 5),
 	];
 	const FROZEN: &[(MobKind, u32)] = &[
 		(MobKind::Spider, 100),
@@ -63,6 +73,26 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 		(MobKind::Skeleton, 20),
 		(MobKind::Stray, 80),
 		(MobKind::Creeper, 100),
+		(MobKind::Witch, 5),
+	];
+	// The ocean and river monsters: the common monsters (they need land) and the drowned.
+	const OCEAN: &[(MobKind, u32)] = &[
+		(MobKind::Spider, 100),
+		(MobKind::Zombie, 95),
+		(MobKind::ZombieVillager, 5),
+		(MobKind::Skeleton, 100),
+		(MobKind::Creeper, 100),
+		(MobKind::Witch, 5),
+		(MobKind::Drowned, 5),
+	];
+	const RIVER: &[(MobKind, u32)] = &[
+		(MobKind::Spider, 100),
+		(MobKind::Zombie, 95),
+		(MobKind::ZombieVillager, 5),
+		(MobKind::Skeleton, 100),
+		(MobKind::Creeper, 100),
+		(MobKind::Witch, 5),
+		(MobKind::Drowned, 100),
 	];
 	const CREATURES: &[(MobKind, u32)] = &[(MobKind::Sheep, 12), (MobKind::Pig, 10), (MobKind::Chicken, 10), (MobKind::Cow, 8)];
 	const MEADOW: &[(MobKind, u32)] = &[(MobKind::Sheep, 2)];
@@ -73,9 +103,28 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 	if nether || end || matches!(b, "deep_dark" | "mushroom_fields") {
 		return &[];
 	}
+	let river = b == "river" || b == "frozen_river";
+	let ocean = b.contains("ocean");
 	match category {
 		MobCategory::Misc => &[],
+		MobCategory::WaterCreature => match b {
+			_ if river => &[(MobKind::Squid, 2)],
+			"ocean" | "deep_ocean" | "frozen_ocean" | "deep_frozen_ocean" => &[(MobKind::Squid, 1)],
+			"cold_ocean" | "deep_cold_ocean" => &[(MobKind::Squid, 3)],
+			_ if ocean => &[(MobKind::Squid, 10)],
+			_ => &[],
+		},
+		MobCategory::WaterAmbient => match b {
+			_ if river => &[(MobKind::Salmon, 5)],
+			"ocean" | "deep_ocean" => &[(MobKind::Cod, 10)],
+			"cold_ocean" | "deep_cold_ocean" => &[(MobKind::Cod, 15), (MobKind::Salmon, 15)],
+			"frozen_ocean" | "deep_frozen_ocean" => &[(MobKind::Salmon, 15)],
+			"lukewarm_ocean" | "deep_lukewarm_ocean" => &[(MobKind::Cod, 15)],
+			_ => &[],
+		},
 		MobCategory::Monster => match b {
+			_ if river => RIVER,
+			_ if ocean => OCEAN,
 			"desert" => DESERT,
 			"snowy_plains" | "ice_spikes" | "frozen_river" | "snowy_slopes" | "frozen_peaks" | "jagged_peaks" => FROZEN,
 			_ => MONSTERS,
@@ -103,6 +152,8 @@ pub(crate) fn tick(ctx: &mut GameContext, tick: u64) {
 		if !peaceful {
 			spawn_category(ctx, instance, MobCategory::Monster, &rules);
 		}
+		spawn_category(ctx, instance, MobCategory::WaterCreature, &rules);
+		spawn_category(ctx, instance, MobCategory::WaterAmbient, &rules);
 		if tick.is_multiple_of(CREATURE_INTERVAL) {
 			spawn_category(ctx, instance, MobCategory::Creature, &rules);
 		}
@@ -126,28 +177,31 @@ fn nearest_sq(players: &[Vec3], p: Vec3) -> f64 {
 	players.iter().map(|q| (q.x - p.x).powi(2) + (q.y - p.y).powi(2) + (q.z - p.z).powi(2)).fold(f64::INFINITY, f64::min)
 }
 
-/// Remove the monsters that despawn (see the module documentation).
+/// Remove the mobs that despawn (see the module documentation).
 fn despawn(ctx: &mut GameContext, peaceful: bool) {
 	let mut remove = Vec::new();
 	let mut checks = Vec::new();
 	for (id, e) in ctx.entities.iter() {
 		let Some(s) = e.get::<MobState>() else { continue };
-		if s.kind.category() != MobCategory::Monster || e.is_dead() {
+		if e.is_dead() {
 			continue;
 		}
-		if peaceful {
+		let category = s.kind.category();
+		if peaceful && category == MobCategory::Monster {
 			remove.push(id);
-		} else if !s.persistent {
-			checks.push((id, e.instance(), e.position()));
+		} else if !s.persistent
+			&& let Some(distances) = category.despawn_distances()
+		{
+			checks.push((id, e.instance(), e.position(), distances));
 		}
 	}
-	for (id, instance, position) in checks {
+	for (id, instance, position, (far, near_limit)) in checks {
 		let near = players(ctx, instance);
 		if near.is_empty() {
 			continue;
 		}
 		let d = nearest_sq(&near, position);
-		if d > 128.0 * 128.0 || (d > 32.0 * 32.0 && random(ctx).below(800) == 0) {
+		if d > far * far || (d > near_limit * near_limit && random(ctx).below(800) == 0) {
 			remove.push(id);
 		}
 	}
@@ -181,12 +235,7 @@ fn spawn_category(ctx: &mut GameContext, instance: InstanceId, category: MobCate
 	}
 	let Some(world) = ctx.instances.get(instance) else { return };
 	let mut chunks = spawn_chunks(world, &near);
-	let cap = match category {
-		MobCategory::Monster => rules.monster_cap,
-		MobCategory::Creature => rules.creature_cap,
-		MobCategory::Misc => 0,
-	} * chunks.len() as u32
-		/ CAP_CHUNKS;
+	let cap = rules.cap(category) * chunks.len() as u32 / CAP_CHUNKS;
 	let mut current = count(ctx, instance, category);
 	// A random order, so that no chunk is always first.
 	for i in (1..chunks.len()).rev() {
@@ -278,6 +327,8 @@ fn spawn_in_chunk(ctx: &mut GameContext, instance: InstanceId, chunk: ChunkPos, 
 			};
 			let level = difficulty(ctx);
 			super::equip_randomly(&mut entity, k, level, random(ctx));
+			let mut door_random = Random::new(random(ctx).next_u64());
+			super::roll_door_breaking(ctx, instance, &mut entity, &mut door_random);
 			if let Some(s) = entity.get_mut::<MobState>() {
 				s.persistent = category == MobCategory::Creature;
 			}
@@ -304,6 +355,9 @@ fn is_free(state: i32) -> bool {
 
 /// The spawn rules of one position for a mob (see the module documentation).
 pub fn can_spawn_at(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, kind: MobKind, rules: &MobRules) -> bool {
+	if kind.spawns_in_water() {
+		return can_spawn_in_water(ctx, instance, pos, kind, rules);
+	}
 	let Some(world) = ctx.instances.get(instance) else { return false };
 	let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
 	let head = BlockPos::new(pos.x, pos.y + 1, pos.z);
@@ -316,14 +370,46 @@ pub fn can_spawn_at(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, 
 	}
 	let (Some(sky), Some(block)) = (world.sky_light(pos), world.block_light(pos)) else { return false };
 	match kind.category() {
-		MobCategory::Monster => {
-			if sky as u32 > random(ctx).below(32) || block > 0 {
-				return false;
-			}
-			let level = sky.saturating_sub(rules.sky_darkness_in(ctx, instance)).max(block);
-			level as u32 <= random(ctx).below(8)
-		}
+		MobCategory::Monster => dark_enough(ctx, instance, sky, block, rules),
 		MobCategory::Creature => block_name(floor) == Some("minecraft:grass_block") && sky.max(block) > 8,
-		MobCategory::Misc => false,
+		MobCategory::WaterCreature | MobCategory::WaterAmbient | MobCategory::Misc => false,
+	}
+}
+
+/// The vanilla monster light rule (`Monster.isDarkEnoughToSpawn`): no block light, a sky light
+/// test, and a light level of at most a random 0 to 7.
+fn dark_enough(ctx: &mut GameContext, instance: InstanceId, sky: u8, block: u8, rules: &MobRules) -> bool {
+	if sky as u32 > random(ctx).below(32) || block > 0 {
+		return false;
+	}
+	let level = sky.saturating_sub(rules.sky_darkness_in(ctx, instance)).max(block);
+	level as u32 <= random(ctx).below(8)
+}
+
+/// The spawn rules of the mobs that spawn in water (see the module documentation).
+fn can_spawn_in_water(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, kind: MobKind, rules: &MobRules) -> bool {
+	let Some(world) = ctx.instances.get(instance) else { return false };
+	let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+	let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+	let (Some(floor), Some(feet), Some(top)) = (world.get_block(below), world.get_block(pos), world.get_block(above)) else {
+		return false;
+	};
+	if !is_water(feet) || is_full(top) {
+		return false;
+	}
+	let sea = world.dimension_type.sea_level;
+	if kind != MobKind::Drowned {
+		// Vanilla `WaterAnimal.checkSurfaceWaterAnimalSpawnRules`.
+		return (sea - 13..=sea).contains(&pos.y) && is_water(floor) && is_water(top);
+	}
+	let river = world.biome(pos).and_then(biome_name).is_some_and(|b| b.ends_with("river"));
+	let (Some(sky), Some(block)) = (world.sky_light(pos), world.block_light(pos)) else { return false };
+	if !dark_enough(ctx, instance, sky, block, rules) {
+		return false;
+	}
+	if river {
+		random(ctx).below(15) == 0
+	} else {
+		random(ctx).below(40) == 0 && pos.y < sea - 5
 	}
 }

@@ -29,6 +29,15 @@
 
 ## Completed milestones
 
+### Mob follow-ups (15)
+- Wall climbing for mobs wider than one block (spiders climb from the column before the wall).
+- Horizontal collisions ignore very small moves (the vanilla `Mth.equal`), so a mob in water does not jump out for no reason.
+- Door breaking for a part of the zombies only, from the vanilla regional difficulty (`door_breaker_chance`).
+- Zombie villager cures with a golden apple; zombies become drowned in water, and husks become zombies.
+- Witches (potion attacks, drinking, magic resistance, loot), drowned (water-only attacks in the day, tridents, `GoToWater`), squid, cod, and salmon.
+- Spawning in water with the water mob caps, and despawning of water mobs.
+- Player experience in the player data (also the vanilla `XpLevel`, `XpP`, and `XpTotal` tags), sent again on join and after a respawn.
+
 ### World generation (16)
 - Java seed handling and random sources, checked against vanilla 26.3 vectors.
 - `worldgen_reference` testbed: vanilla reference worlds and stage-by-stage reports.

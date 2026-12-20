@@ -13,13 +13,6 @@ Rules for all milestones:
 Order: 24 (tests and CI) and 25 (persistence) first. Then 21 (minigames) and 29 (lobbies), which
 show the purpose of Scaffolding. The other milestones can go in any order.
 
-## 15: Mob follow-ups
-
-- Wall climbing for wide mobs (spiders).
-- Door breaking for a random part of zombies only.
-- Cure zombie villagers. Witch goals. Drowned and aquatic spawning.
-- Save player experience. Send it again after a respawn that keeps the inventory.
-
 ## 16: World generation follow-ups
 
 - Make feature output the same for all request orders and worker counts.
@@ -74,6 +67,12 @@ Done when: CI runs from a clean checkout and reports the scenario that failed.
 
 Done when: an Anvil world with full containers, dropped items, and mobs survives a restart, and an
 arena reset restores the template for connected players.
+
+## 15. Follow-up passive entity AI
+- Fish do not suffocate on land.
+- Tropical fish, pufferfish, dolphins and glow squid are not in this milestone.
+- The drowned does not go to the beach at night.
+- Squid seem to not swim normally like in vanilla minecraft. They are also way too active.
 
 ## 26: Survival progression
 
@@ -133,7 +132,7 @@ Done when: a minigame keeps player stats across restarts with no storage code of
 
 - Use the reach, attack-rate, and movement samples that exist now.
 - Checks for speed, fly, no-fall, and fast break, with violation levels and events.
-- Plugins set the action: log, set back, kick.
+- Plugins set the action: log, cancel, kick.
 
 Done when: the headless harness (24) triggers each check, and normal play triggers none.
 

@@ -1,23 +1,33 @@
-//! Manual test for the vanilla mobs (milestone 15.4): the goal sets of the zombie, skeleton,
-//! creeper, spider, cow, pig, sheep and chicken, their drops, and natural spawning. It uses
-//! `MobsPlugin`, `SurvivalPlugin`, `PvpPlugin` and `DeathPlugin` from `scaffolding-vanilla`.
+//! Manual test for the vanilla mobs (milestones 15.4 and 15): the goal sets of the zombie,
+//! skeleton, creeper, spider, cow, pig, sheep, chicken, witch, drowned, squid and fish, their
+//! drops, and natural spawning. It uses `MobsPlugin`, `SurvivalPlugin`, `PvpPlugin` and
+//! `DeathPlugin` from `scaffolding-vanilla`.
 //!
 //! Usage: `cargo run -p scaffolding-testbeds --bin mobs`, then in the game (survival mode):
 //! - `/zombie`, `/skeleton`, `/creeper`, `/spider`, `/cow`, `/pig`, `/sheep`, `/chicken`,
 //!   `/husk`, `/stray`, `/zombie_villager`, `/villager`, each with an optional count: the mobs 6
 //!   blocks away. Zombies, skeletons and strays burn in the sun (use `/night`); husks do not, and
 //!   their hits give hunger. Stray arrows give slowness. A spider attacks only in the dark, and
-//!   climbs the wall of the shelter. Villagers run from zombies; in normal or hard difficulty a
-//!   zombie that kills a villager makes a zombie villager.
-//! - `/door`: a wall with an oak door 4 blocks east of you. In hard difficulty (`/difficulty`), a
-//!   zombie that wants you on the other side breaks the door (cracks, then the door goes). A
-//!   villager opens the door and closes it after it.
+//!   climbs the wall of the shelter (also to get to you on the roof). Villagers run from
+//!   zombies; in normal or hard difficulty a zombie that kills a villager makes a zombie
+//!   villager.
+//! - `/witch`: it throws potions at you (poison, then harming; slowness from far away, weakness
+//!   from near), and drinks healing when it is hurt. `/drowned`: it attacks you in the day only
+//!   in water (the pool north of the spawn), and at night on land too. `/squid`, `/cod`,
+//!   `/salmon`: put them in the pool. A zombie in the pool becomes a drowned after 45 seconds.
+//! - `/door`: a wall with an oak door 4 blocks east of you. `/breaker`: a zombie that can break
+//!   doors (only some natural zombies can). In hard difficulty (`/difficulty`), it breaks the
+//!   door to get to you (cracks, then the door goes). A villager opens the door and closes it
+//!   after it.
+//! - `/cure`: a zombie villager with weakness. Right-click it with the golden apple of `/kit`: it
+//!   shakes, and a few minutes later it is a villager and you get nausea.
 //! - `/lightning`: a strike 4 blocks in front of you (5 damage and fire; a creeper there becomes
 //!   charged, a villager a witch). `/charged`: a charged creeper. Its explosion drops the head of
 //!   the first zombie, skeleton or creeper that it kills.
 //! - Mobs that you kill drop experience orbs that fly to you; `/xp` shows your level. Explosions
 //!   drop some of the blocks that they break.
-//! - `/kit`: wheat, carrots, seeds, shears, a bucket, flint and steel, a sword, a bow and arrows.
+//! - `/kit`: wheat, carrots, seeds, shears, a bucket, flint and steel, a sword, a bow and arrows,
+//!   golden apples.
 //!   Hold the food: the animals follow you. Right-click two adults of one kind with their food:
 //!   hearts, then a baby. Shear a sheep, milk a cow, ignite a creeper.
 //! - `/babies`: two babies of each animal. They follow the adults and grow up in 20 minutes.
@@ -36,9 +46,10 @@ use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding::player::gamemode::GameMode;
 use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_DOOR, STONE_BRICKS, WATER};
+use scaffolding::vanilla::effects::{Effect, EffectType, add_effect};
 use scaffolding::vanilla::lightning::{LightningOptions, strike};
 use scaffolding::vanilla::mobs::spawning::count;
-use scaffolding::vanilla::mobs::{MobCategory, MobKind, MobRules, MobState, charge_creeper, create_baby, spawn};
+use scaffolding::vanilla::mobs::{MobCategory, MobKind, MobRules, MobState, charge_creeper, create_baby, mob_state_mut, spawn};
 use scaffolding::vanilla::survival::{Difficulty, SurvivalRules};
 use scaffolding::vanilla::{BlocksPlugin, DeathPlugin, MobsPlugin, PvpPlugin, SurvivalPlugin};
 use scaffolding::{BlockPos, EntityId, GameContext, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
@@ -131,6 +142,18 @@ impl Plugin for MobsTestbed {
 			world.set_block(BlockPos::new(x, TOP + 1, z), with_property(door, "half", "upper").ok_or("No door state")?);
 			tell(ctx, cmd, "A wall with a door. Stand on one side and spawn a zombie or a villager on the other.")
 		}));
+		ctx.commands.register(literal("breaker").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let id = spawn(ctx, instance, MobKind::Zombie, Vec3::new(position.x + 8.0, TOP as f64, position.z)).ok_or("No spawn")?;
+			mob_state_mut(ctx, id).ok_or("No mob state")?.can_break_doors = true;
+			tell(ctx, cmd, "A zombie that can break doors, 8 blocks east of you.")
+		}));
+		ctx.commands.register(literal("cure").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let id = spawn(ctx, instance, MobKind::ZombieVillager, Vec3::new(position.x + 3.0, TOP as f64, position.z)).ok_or("No spawn")?;
+			add_effect(ctx, id, Effect::new(EffectType::WEAKNESS, 1800, 0));
+			tell(ctx, cmd, "A zombie villager with weakness. Use a golden apple on it.")
+		}));
 		ctx.commands.register(literal("lightning").executes(|ctx, cmd| {
 			let (instance, position) = player_position(ctx, cmd)?;
 			let yaw = ctx.players.get(cmd.player()?).ok_or("You are not online")?.yaw as f64;
@@ -170,6 +193,7 @@ impl Plugin for MobsTestbed {
 				("iron_sword", 1),
 				("bow", 1),
 				("arrow", 64),
+				("golden_apple", 16),
 			];
 			for (i, (name, n)) in items.into_iter().enumerate() {
 				p.inventory_mut().set(36 + i, ItemStack::of(name).map(|s| s.with_count(n)));
@@ -229,14 +253,11 @@ impl Plugin for MobsTestbed {
 				}
 			}
 			let rules = MobRules::get(ctx);
-			let text = format!(
-				"Monsters {} (cap {} for 289 chunks), creatures {} (cap {}). {:?}. Mean tick {mean:?}, longest {max:?}.",
-				count(ctx, instance, MobCategory::Monster),
-				rules.monster_cap,
-				count(ctx, instance, MobCategory::Creature),
-				rules.creature_cap,
-				kinds
-			);
+			let caps: Vec<String> = [MobCategory::Monster, MobCategory::Creature, MobCategory::WaterCreature, MobCategory::WaterAmbient]
+				.into_iter()
+				.map(|c| format!("{c:?} {} (cap {})", count(ctx, instance, c), rules.cap(c)))
+				.collect();
+			let text = format!("{} for 289 chunks. {:?}. Mean tick {mean:?}, longest {max:?}.", caps.join(", "), kinds);
 			tell(ctx, cmd, text)
 		}));
 		ctx.commands.register(literal("clearmobs").executes(|ctx, cmd| {
@@ -256,7 +277,7 @@ impl Plugin for MobsTestbed {
 			if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(
 					TextComponent::new(
-						"Mobs: /zombie /skeleton /creeper /spider /cow /pig /sheep /chicken /husk /stray /zombie_villager /villager [count], /door, /lightning, /charged, /xp, /kit, /babies, /night, /day, /spawning, /difficulty, /mode, /heal, /count, /clearmobs.",
+						"Mobs: /zombie /skeleton /creeper /spider /cow /pig /sheep /chicken /husk /stray /zombie_villager /villager /witch /drowned /squid /cod /salmon [count], /door, /breaker, /cure, /lightning, /charged, /xp, /kit, /babies, /night, /day, /spawning, /difficulty, /mode, /heal, /count, /clearmobs.",
 					)
 					.color(TextColor::Aqua),
 				);

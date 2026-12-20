@@ -3,6 +3,7 @@
 use super::spawning::{self, spawn_entries};
 use super::*;
 use crate::survival::SurvivalPlugin;
+use scaffolding_core::entity::ai::Random;
 use scaffolding_core::entity::damage::{DamageSource, DamageType};
 use scaffolding_core::entity::meta::EntityFlag;
 use scaffolding_core::instance::dimension::DimensionType;
@@ -18,7 +19,7 @@ struct World {
 	ctx: GameContext,
 	instance: InstanceId,
 	player: PlayerId,
-	_client: TestClient,
+	client: TestClient,
 }
 
 impl World {
@@ -52,7 +53,7 @@ impl World {
 			ctx,
 			instance,
 			player,
-			_client: client,
+			client,
 		};
 		world.ticks(1);
 		world
@@ -545,6 +546,7 @@ fn a_zombie_breaks_a_door_only_in_hard_difficulty() {
 		w.ctx.players.get_mut(w.player).unwrap().teleport(Vec3::new(9.5, FLOOR, 0.5), 0.0, 0.0);
 		testing::confirm_teleport(&mut w.ctx, w.player);
 		let zombie = w.spawn(MobKind::Zombie, 1.5, 0.5);
+		mob_state_mut(&mut w.ctx, zombie).unwrap().can_break_doors = true;
 		let player = w.player;
 		w.ctx.entities.get_mut(zombie).unwrap().ai_mut().unwrap().mob.set_target(Some(player.into()));
 		w.ticks(400);
@@ -684,4 +686,332 @@ fn new_kinds_spawn_in_their_biomes() {
 	assert!(spawn_entries("minecraft:plains", MobCategory::Monster).iter().any(|e| e.0 == MobKind::ZombieVillager));
 	assert!(spawn_entries("minecraft:plains", MobCategory::Misc).is_empty());
 	assert_eq!(MobKind::from_name("minecraft:zombie_villager"), Some(MobKind::ZombieVillager));
+}
+
+#[test]
+fn only_some_zombies_can_break_doors() {
+	// The vanilla regional difficulty: a new world in hard difficulty is 2.25; the most is 6.75.
+	assert_eq!(regional_difficulty(Difficulty::Hard, 0, 0, 1.0), 2.25);
+	assert_eq!(regional_difficulty(Difficulty::Hard, 2_000_000, 4_000_000, 1.0), 6.75);
+	assert_eq!(regional_difficulty(Difficulty::Peaceful, 2_000_000, 0, 1.0), 0.0);
+	assert_eq!(special_multiplier(2.25), 0.125);
+	assert_eq!(moon_brightness(0), 1.0);
+	assert_eq!(moon_brightness(12), 0.0);
+
+	let mut w = World::new();
+	assert_eq!(door_breaker_chance(&w.ctx, w.instance), 0.0, "none in normal difficulty");
+	set_difficulty(&mut w, Difficulty::Hard);
+	let chance = door_breaker_chance(&w.ctx, w.instance);
+	assert!((chance - 0.0125).abs() < 1e-6, "{chance}");
+	let mut random = Random::new(3);
+	let breakers = (0..4000)
+		.filter(|_| {
+			let mut e = create(MobKind::Zombie, Vec3::default());
+			roll_door_breaking(&w.ctx, w.instance, &mut e, &mut random);
+			e.get::<MobState>().unwrap().can_break_doors
+		})
+		.count();
+	assert!((20..100).contains(&breakers), "about 1.25 % of 4000: {breakers}");
+	// A drowned never gets the skill.
+	let mut drowned = create(MobKind::Drowned, Vec3::default());
+	for _ in 0..1000 {
+		roll_door_breaking(&w.ctx, w.instance, &mut drowned, &mut random);
+		assert!(!drowned.get::<MobState>().unwrap().can_break_doors);
+	}
+
+	// A zombie with no skill does not break the door in hard difficulty.
+	let door = door_wall(&mut w);
+	w.ctx.players.get_mut(w.player).unwrap().teleport(Vec3::new(9.5, FLOOR, 0.5), 0.0, 0.0);
+	testing::confirm_teleport(&mut w.ctx, w.player);
+	let zombie = w.spawn(MobKind::Zombie, 1.5, 0.5);
+	mob_state_mut(&mut w.ctx, zombie).unwrap().can_break_doors = false;
+	let player = w.player;
+	w.ctx.entities.get_mut(zombie).unwrap().ai_mut().unwrap().mob.set_target(Some(player.into()));
+	w.ticks(400);
+	assert_ne!(w.ctx.instances.get(w.instance).unwrap().get_block(door), Some(0));
+}
+
+#[test]
+fn a_spider_finds_a_path_up_a_wall() {
+	// At night, so that the spider attacks.
+	let mut w = World::with(MobsPlugin::new().natural_spawning(false).sky_darkness(11));
+	let world = w.ctx.instances.get_mut(w.instance).unwrap();
+	for z in -40..=40 {
+		for y in FLOOR as i32..FLOOR as i32 + 4 {
+			world.set_block(BlockPos::new(14, y, z), STONE);
+		}
+	}
+	w.ctx.players.get_mut(w.player).unwrap().teleport(Vec3::new(14.5, FLOOR + 4.0, 0.5), 0.0, 0.0);
+	testing::confirm_teleport(&mut w.ctx, w.player);
+	let spider = w.spawn(MobKind::Spider, 6.5, 0.5);
+	let player = w.player;
+	w.ctx.entities.get_mut(spider).unwrap().ai_mut().unwrap().mob.set_target(Some(player.into()));
+	let mut top = false;
+	for _ in 0..300 {
+		w.ticks(1);
+		let p = w.ctx.entities.get(spider).unwrap().position();
+		if p.y >= FLOOR + 4.0 - 0.01 && p.x > 13.0 {
+			top = true;
+			break;
+		}
+	}
+	assert!(top, "the spider (1.4 wide) climbed the wall: {:?}", w.ctx.entities.get(spider).unwrap().position());
+}
+
+#[test]
+fn a_golden_apple_cures_a_zombie_villager_with_weakness() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	let zombie = w.spawn(MobKind::ZombieVillager, 3.5, 0.5);
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Survival);
+	w.ctx.players.get_mut(w.player).unwrap().inventory_mut().set(36, ItemStack::of("golden_apple").map(|i| i.with_count(2)));
+	// No weakness: nothing happens.
+	start_cure(&mut w.ctx, zombie, w.player, Hand::Main);
+	assert_eq!(mob_state(&w.ctx, zombie).unwrap().conversion, 0);
+	assert_eq!(w.ctx.players.get(w.player).unwrap().inventory().get(36).map(|i| i.count()), Some(2));
+
+	add_effect(&mut w.ctx, zombie, Effect::new(EffectType::WEAKNESS, 1800, 0));
+	start_cure(&mut w.ctx, zombie, w.player, Hand::Main);
+	let state = mob_state(&w.ctx, zombie).unwrap();
+	assert!((3600..=6000).contains(&state.conversion), "{}", state.conversion);
+	assert!(state.persistent);
+	assert_eq!(w.ctx.players.get(w.player).unwrap().inventory().get(36).map(|i| i.count()), Some(1), "the apple is eaten");
+	assert!(!crate::effects::has_effect(&w.ctx, zombie, EffectType::WEAKNESS));
+	assert!(crate::effects::has_effect(&w.ctx, zombie, EffectType::STRENGTH));
+	assert_eq!(
+		w.ctx.entities.get(zombie).unwrap().metadata().get(index::ZOMBIE_VILLAGER_CONVERTING),
+		Some(&MetadataValue::Boolean(true))
+	);
+
+	// Make the cure short, then wait for the end.
+	mob_state_mut(&mut w.ctx, zombie).unwrap().conversion = 5;
+	w.ticks(10);
+	assert!(w.ctx.entities.get(zombie).is_none());
+	assert_eq!(w.mobs(MobKind::Villager).len(), 1, "a villager now");
+	assert!(crate::effects::has_effect(&w.ctx, w.player, EffectType::NAUSEA), "the player gets nausea");
+}
+
+#[test]
+fn a_witch_throws_poison_and_resists_magic() {
+	let mut w = World::new();
+	let witch = w.spawn(MobKind::Witch, 6.5, 0.5);
+	let mut poisoned = false;
+	for _ in 0..300 {
+		w.ticks(1);
+		if crate::effects::has_effect(&w.ctx, w.player, EffectType::POISON) {
+			poisoned = true;
+			break;
+		}
+	}
+	assert!(poisoned, "a healthy player 6 blocks away gets poison");
+	// The choice of the potion.
+	let player = EntityRef::Player(w.player);
+	assert_eq!(goals::witch_potion(&w.ctx, player, 9.0, 0.9), "slowness");
+	assert_eq!(goals::witch_potion(&w.ctx, player, 5.0, 0.9), "harming", "the player has poison now");
+
+	// 15 % of magic damage.
+	let before = w.ctx.health(witch).unwrap().current();
+	w.ctx.damage(witch, 10.0, DamageSource::new(DamageType::MAGIC));
+	let after = w.ctx.health(witch).unwrap().current();
+	assert!((before - after - 1.5).abs() < 1e-4, "{before} -> {after}");
+}
+
+#[test]
+fn a_hurt_witch_drinks_a_healing_potion() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	let witch = w.spawn(MobKind::Witch, 10.5, 10.5);
+	w.ctx.entities.get_mut(witch).unwrap().health_mut().unwrap().set(10.0);
+	let mut drank = false;
+	for _ in 0..400 {
+		w.ticks(1);
+		let e = w.ctx.entities.get(witch).unwrap();
+		drank |= e.metadata().get(index::WITCH_USING_ITEM) == Some(&MetadataValue::Boolean(true));
+		if e.health().unwrap().current() > 10.0 {
+			break;
+		}
+	}
+	assert!(drank, "the witch drank");
+	assert!(w.ctx.health(witch).unwrap().current() > 10.0, "the potion healed the witch");
+	let e = w.ctx.entities.get(witch).unwrap();
+	assert!(e.equipment().get(EquipmentSlot::MainHand).is_none(), "the bottle is gone");
+
+	w.ctx.kill(witch, DamageSource::player_attack(w.player));
+	w.ticks(1);
+	let allowed = ["glowstone_dust", "sugar", "spider_eye", "glass_bottle", "gunpowder", "stick", "redstone"];
+	assert!(w.items().iter().all(|i| allowed.iter().any(|a| i == &format!("minecraft:{a}"))), "{:?}", w.items());
+}
+
+/// Stone walls around a pool of water: x 7 to 15, z -4 to 4, 5 blocks of water from the floor.
+fn pool(w: &mut World) {
+	use scaffolding_core::sandstone::protocol::game::world::block_states::WATER;
+	let world = w.ctx.instances.get_mut(w.instance).unwrap();
+	for x in 6..=16 {
+		for z in -5..=5 {
+			for y in FLOOR as i32..FLOOR as i32 + 6 {
+				let wall = x == 6 || x == 16 || z == -5 || z == 5;
+				let state = if wall {
+					STONE
+				} else if y < FLOOR as i32 + 5 {
+					WATER
+				} else {
+					0
+				};
+				world.set_block(BlockPos::new(x, y, z), state);
+			}
+		}
+	}
+}
+
+#[test]
+fn a_zombie_in_water_becomes_a_drowned() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	pool(&mut w);
+	let zombie = w.spawn(MobKind::Zombie, 11.5, 0.5);
+	w.ticks(5);
+	assert!(mob_state(&w.ctx, zombie).unwrap().water_ticks > 0, "the eyes are in the water");
+	mob_state_mut(&mut w.ctx, zombie).unwrap().water_ticks = DROWNING_TICKS - 3;
+	w.ticks(5);
+	let state = mob_state(&w.ctx, zombie).unwrap();
+	assert!(state.conversion > DROWNED_CONVERSION_TICKS - 5, "{}", state.conversion);
+	assert_eq!(
+		w.ctx.entities.get(zombie).unwrap().metadata().get(index::ZOMBIE_DROWNED_CONVERSION),
+		Some(&MetadataValue::Boolean(true))
+	);
+	w.ticks(DROWNED_CONVERSION_TICKS as u32);
+	assert!(w.ctx.entities.get(zombie).is_none());
+	assert_eq!(w.mobs(MobKind::Drowned).len(), 1);
+}
+
+#[test]
+fn a_drowned_attacks_in_the_day_only_in_water() {
+	use scaffolding_core::entity::EquipmentSlot;
+
+	let mut w = World::new();
+	let player = EntityRef::Player(w.player);
+	assert!(!goals::drowned_target_ok(&w.ctx, player), "a player on land in the day");
+	pool(&mut w);
+	w.ctx.players.get_mut(w.player).unwrap().teleport(Vec3::new(11.5, FLOOR, 0.5), 0.0, 0.0);
+	testing::confirm_teleport(&mut w.ctx, w.player);
+	assert!(goals::drowned_target_ok(&w.ctx, player), "a player in water");
+	let drowned = w.spawn(MobKind::Drowned, 8.5, 0.5);
+	w.ctx.entities.get_mut(drowned).unwrap().set_equipment(EquipmentSlot::Head, ItemStack::of("iron_helmet"));
+	w.ticks(200);
+	assert!(w.health() < 20.0, "the drowned hit the player in the water: health {}", w.health());
+
+	let night = World::with(MobsPlugin::new().natural_spawning(false).sky_darkness(11));
+	assert!(goals::drowned_target_ok(&night.ctx, EntityRef::Player(night.player)), "a player on land at night");
+}
+
+#[test]
+fn a_drowned_throws_its_trident() {
+	use scaffolding_core::entity::EquipmentSlot;
+
+	let mut w = World::with(MobsPlugin::new().natural_spawning(false).sky_darkness(11));
+	let drowned = w.spawn(MobKind::Drowned, 8.5, 0.5);
+	w.ctx.entities.get_mut(drowned).unwrap().set_equipment(EquipmentSlot::MainHand, ItemStack::of("trident"));
+	let mut hit = false;
+	for _ in 0..200 {
+		w.ticks(1);
+		if w.ctx.players.get(w.player).unwrap().health().last_damage().is_some_and(|d| d.source.damage_type == DamageType::TRIDENT) {
+			hit = true;
+			break;
+		}
+	}
+	assert!(hit, "a trident hit the player");
+	assert!(w.items().is_empty(), "the trident of a mob does not drop");
+	let held = w.ctx.entities.get(drowned).unwrap().equipment().get(EquipmentSlot::MainHand).map(|i| i.name().to_string());
+	assert_eq!(held.as_deref(), Some("minecraft:trident"), "the drowned keeps its trident");
+}
+
+#[test]
+fn water_mob_spawn_rules() {
+	use scaffolding_core::sandstone::protocol::game::world::block_states::WATER;
+
+	assert!(spawn_entries("minecraft:ocean", MobCategory::WaterAmbient).iter().any(|e| e.0 == MobKind::Cod));
+	assert!(spawn_entries("minecraft:river", MobCategory::WaterAmbient).iter().any(|e| e.0 == MobKind::Salmon));
+	assert!(spawn_entries("minecraft:deep_ocean", MobCategory::WaterCreature).iter().any(|e| e.0 == MobKind::Squid));
+	assert!(spawn_entries("minecraft:river", MobCategory::Monster).iter().any(|e| e.0 == MobKind::Drowned));
+	assert!(spawn_entries("minecraft:plains", MobCategory::WaterAmbient).is_empty());
+	assert!(spawn_entries("minecraft:plains", MobCategory::Monster).iter().any(|e| e.0 == MobKind::Witch));
+
+	let mut w = World::new();
+	let rules = MobRules::default();
+	let world = w.ctx.instances.get_mut(w.instance).unwrap();
+	for y in 40..=63 {
+		world.set_block(BlockPos::new(30, y, 30), WATER);
+	}
+	assert!(spawning::can_spawn_at(&mut w.ctx, w.instance, BlockPos::new(30, 57, 30), MobKind::Squid, &rules));
+	assert!(spawning::can_spawn_at(&mut w.ctx, w.instance, BlockPos::new(30, 57, 30), MobKind::Cod, &rules));
+	assert!(!spawning::can_spawn_at(&mut w.ctx, w.instance, BlockPos::new(30, 45, 30), MobKind::Cod, &rules), "too deep");
+	assert!(!spawning::can_spawn_at(&mut w.ctx, w.instance, BlockPos::new(30, 63, 30), MobKind::Cod, &rules), "no water above");
+	assert!(
+		!spawning::can_spawn_at(&mut w.ctx, w.instance, BlockPos::new(31, FLOOR as i32, 30), MobKind::Cod, &rules),
+		"not on land"
+	);
+	assert!(
+		!spawning::can_spawn_at(&mut w.ctx, w.instance, BlockPos::new(31, FLOOR as i32, 30), MobKind::Drowned, &rules),
+		"not on land"
+	);
+	assert!(!spawning::can_spawn_at(&mut w.ctx, w.instance, BlockPos::new(30, 57, 30), MobKind::Zombie, &rules), "not in water");
+}
+
+#[test]
+fn fish_and_squid_spawn_in_an_ocean() {
+	use scaffolding_core::sandstone::protocol::game::world::block_states::WATER;
+
+	let mut ctx = testing::context();
+	let ty = DimensionType::OVERWORLD;
+	// The sea floor at y 40, water up to the sea level (63).
+	let layers = [FlatLayer::new(BEDROCK, 1), FlatLayer::new(STONE, 103), FlatLayer::new(WATER, 24)];
+	let mut instance = Instance::new(ty, FlatGenerator::new(&ty, &layers, "minecraft:ocean")).with_lighting(Lighting::FullBright);
+	for x in -4..=4 {
+		for z in -4..=4 {
+			instance.load_chunk(ChunkPos::new(x, z));
+		}
+	}
+	let instance = ctx.instances.add(instance);
+	let (_player, _client) = testing::add_player(&mut ctx, "Steve", instance, Vec3::new(0.5, 64.0, 0.5), GameMode::Creative);
+	SurvivalPlugin::new().on_enable(&mut ctx);
+	MobsPlugin::new().on_enable(&mut ctx);
+	for _ in 0..200 {
+		testing::tick(&mut ctx);
+	}
+	let water = spawning::count(&ctx, instance, MobCategory::WaterAmbient) + spawning::count(&ctx, instance, MobCategory::WaterCreature);
+	assert!(water > 0, "fish or squid spawned");
+	assert_eq!(spawning::count(&ctx, instance, MobCategory::Monster), 0, "no drowned in the day");
+	for (_, e) in ctx.entities.iter() {
+		let Some(s) = e.get::<MobState>() else { continue };
+		assert!(s.kind.spawns_in_water(), "{:?}", s.kind);
+		assert!(!s.persistent, "natural water mobs despawn");
+		let world = ctx.instances.get(instance).unwrap();
+		let p = e.position();
+		let at = BlockPos::new(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+		assert!(world.get_block(at).is_some_and(crate::survival::environment::is_water), "{:?} at {p:?}", s.kind);
+	}
+}
+
+#[test]
+fn experience_is_saved_and_sent_again_after_a_respawn() {
+	use scaffolding_core::SavedPlayer;
+	use scaffolding_core::sandstone::protocol::packets::Packet;
+
+	let mut w = World::new();
+	crate::experience::give_experience(&mut w.ctx, w.player, 50);
+	let p = w.ctx.players.get(w.player).unwrap();
+	let saved = SavedPlayer::of(p, &w.ctx.instances, &w.ctx.saved_attachments);
+	assert!(saved.attachments.get(crate::experience::EXPERIENCE_KEY).is_some(), "the experience is saved");
+
+	w.ctx.kill(w.player, DamageSource::generic());
+	w.ticks(1);
+	w.client.packets();
+	w.ctx.respawn(w.player);
+	w.ticks(3);
+	let packets = w.client.packets();
+	let respawn = packets.iter().position(|p| matches!(p, Packet::Respawn(_))).expect("a respawn");
+	let level = crate::experience::experience(&w.ctx, w.player).level;
+	assert!(level > 0);
+	let bar = packets[respawn..].iter().any(|p| matches!(p, Packet::SetExperience(x) if x.level.0 == level));
+	assert!(bar, "the client gets the bar after the respawn");
 }

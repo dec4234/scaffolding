@@ -9,5 +9,7 @@
 - ui
   - menu inventories
   - inside player inventory menu? hotbar menu?
+- world
+  - world border
 - anti-cheat
 - misc

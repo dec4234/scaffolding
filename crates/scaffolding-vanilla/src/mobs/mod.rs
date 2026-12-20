@@ -20,11 +20,22 @@
 //! | Stray | the skeleton goals; its arrows give slowness; spawns in snowy biomes |
 //! | Zombie villager | the zombie goals; a zombie that kills a villager makes one (normal: 50 %, hard: always) |
 //! | Villager | float, flee zombies, open and close doors, stroll, look; lightning makes it a witch |
+//! | Witch | float, throw potions (harming, slowness, poison, weakness), stroll, look; drinks potions (water breathing, fire resistance, healing, swiftness); takes 15 % of magic damage; targets: last attacker, players |
+//! | Drowned | the zombie goals, but it attacks only a target in water or at night; throws its trident; goes to water in the day; swims up to its target; spawns in water |
+//! | Squid | panic, swim around; spawns in oceans and rivers |
+//! | Cod, salmon | panic, flee players, swim around; spawn in oceans and rivers |
 //!
-//! Zombies (and husks and zombie villagers) break wooden doors in hard difficulty (`BreakDoor`).
-//! Natural monsters get random armor and zombies a random iron sword or shovel, more often in hard
-//! difficulty (`equip_randomly`); a mob killed by a player drops each piece with a chance of
-//! 8.5 %. A creeper that lightning hits (`lightning::strike`, or `charge_creeper`) is charged:
+//! Some zombies (and husks and zombie villagers) break wooden doors in hard difficulty
+//! (`BreakDoor`): `spawn` and natural spawning give the skill to a zombie with the vanilla chance
+//! of `door_breaker_chance` (`MobState::can_break_doors`). A zombie with its head in water for
+//! 600 ticks becomes a drowned 300 ticks later, and a husk becomes a zombie.
+//!
+//! A golden apple cures a zombie villager that has weakness: the conversion takes 3600 to 6000
+//! ticks (less near iron bars and beds), then it becomes a villager, and the player gets nausea.
+//!
+//! Natural zombies and skeletons get random armor and zombies a random iron sword or shovel, more
+//! often in hard difficulty; a drowned can get a trident or a fishing rod (`equip_randomly`); a
+//! mob killed by a player drops each piece with a chance of 8.5 %. A creeper that lightning hits (`lightning::strike`, or `charge_creeper`) is charged:
 //! its explosion has a power of 6, and the first zombie, skeleton or creeper that it kills drops
 //! its head. A mob that a player killed (or hit in the last 100 ticks) drops experience orbs
 //! (`experience::mob_experience`).
@@ -41,7 +52,10 @@ mod tests;
 
 use crate::effects::{Effect, EffectType, add_effect};
 use crate::survival::{Difficulty, SurvivalRules};
-use goals::{BreakDoor, Breed, ChaseTarget, EatGrass, FleeSun, Float, FollowParent, LeapAtTarget, MobTick, Panic, SpiderAttack, Swell, Tempt, WhenDark, bow_attack, zombie_attack};
+use goals::{
+	BreakDoor, Breed, ChaseTarget, DrownedAttack, EatGrass, FleeSun, Float, FollowParent, GoToWater, LeapAtTarget, MobTick, Panic, SpiderAttack, Swell, Tempt, WhenDark, bow_attack, potion_attack,
+	trident_attack, zombie_attack,
+};
 use scaffolding_core::entity::EquipmentSlot;
 use scaffolding_core::entity::ai::{AiBehavior, CloseDoors, Flee, HurtByTarget, LookAtPlayer, NearestAttackableTarget, Random, RandomLookAround, RandomStroll, TargetFilter};
 use scaffolding_core::entity::damage::DamageType;
@@ -61,6 +75,12 @@ pub mod index {
 	pub const MOB_FLAGS: u8 = 15;
 	/// Boolean (`AgeableMob` and `Zombie`): a baby.
 	pub const BABY: u8 = 16;
+	/// Boolean (`Zombie`): the zombie becomes a drowned (it shakes).
+	pub const ZOMBIE_DROWNED_CONVERSION: u8 = 18;
+	/// Boolean (`ZombieVillager`): the zombie villager becomes a villager (it shakes).
+	pub const ZOMBIE_VILLAGER_CONVERTING: u8 = 19;
+	/// Boolean (`Witch`): the witch drinks a potion.
+	pub const WITCH_USING_ITEM: u8 = 17;
 	/// VarInt (`Creeper`): -1 idle, 1 the fuse burns.
 	pub const CREEPER_STATE: u8 = 16;
 	/// Boolean (`Creeper`): charged by lightning.
@@ -84,6 +104,10 @@ pub const BREED_COOLDOWN: i32 = 6000;
 pub const LOVE_TICKS: i32 = 600;
 /// The creeper fuse: 30 ticks.
 pub const CREEPER_FUSE: i32 = 30;
+/// The ticks with the head in water before a zombie starts to become a drowned.
+pub const DROWNING_TICKS: i32 = 600;
+/// The ticks of the conversion of a zombie to a drowned (and of a husk to a zombie).
+pub const DROWNED_CONVERSION_TICKS: i32 = 300;
 
 /// The mobs of this module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -100,6 +124,11 @@ pub enum MobKind {
 	Stray,
 	ZombieVillager,
 	Villager,
+	Witch,
+	Drowned,
+	Squid,
+	Cod,
+	Salmon,
 }
 
 /// The vanilla spawn category of a mob (each has its own mob cap).
@@ -107,12 +136,29 @@ pub enum MobKind {
 pub enum MobCategory {
 	Monster,
 	Creature,
+	/// Squid (vanilla mob cap 5).
+	WaterCreature,
+	/// Fish (vanilla mob cap 20).
+	WaterAmbient,
 	/// No natural spawning and no mob cap (a villager).
 	Misc,
 }
 
+impl MobCategory {
+	/// The vanilla despawn distances of the mobs that are not persistent: a mob despawns at once
+	/// farther than the first value from all players, and with a chance of 1 in 800 in each tick
+	/// farther than the second value. `None` for a category with no despawn.
+	pub fn despawn_distances(self) -> Option<(f64, f64)> {
+		match self {
+			MobCategory::Monster | MobCategory::WaterCreature => Some((128.0, 32.0)),
+			MobCategory::WaterAmbient => Some((64.0, 32.0)),
+			MobCategory::Creature | MobCategory::Misc => None,
+		}
+	}
+}
+
 impl MobKind {
-	pub const ALL: [MobKind; 12] = [
+	pub const ALL: [MobKind; 17] = [
 		MobKind::Zombie,
 		MobKind::Skeleton,
 		MobKind::Creeper,
@@ -125,6 +171,11 @@ impl MobKind {
 		MobKind::Stray,
 		MobKind::ZombieVillager,
 		MobKind::Villager,
+		MobKind::Witch,
+		MobKind::Drowned,
+		MobKind::Squid,
+		MobKind::Cod,
+		MobKind::Salmon,
 	];
 
 	/// The vanilla entity type name, for example `"zombie"`.
@@ -142,6 +193,11 @@ impl MobKind {
 			MobKind::Stray => "stray",
 			MobKind::ZombieVillager => "zombie_villager",
 			MobKind::Villager => "villager",
+			MobKind::Witch => "witch",
+			MobKind::Drowned => "drowned",
+			MobKind::Squid => "squid",
+			MobKind::Cod => "cod",
+			MobKind::Salmon => "salmon",
 		}
 	}
 
@@ -156,15 +212,29 @@ impl MobKind {
 
 	pub fn category(self) -> MobCategory {
 		match self {
-			MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Husk | MobKind::Stray | MobKind::ZombieVillager => MobCategory::Monster,
+			MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Husk | MobKind::Stray | MobKind::ZombieVillager | MobKind::Witch | MobKind::Drowned => {
+				MobCategory::Monster
+			}
+			MobKind::Squid => MobCategory::WaterCreature,
+			MobKind::Cod | MobKind::Salmon => MobCategory::WaterAmbient,
 			MobKind::Villager => MobCategory::Misc,
-			_ => MobCategory::Creature,
+			MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::Chicken => MobCategory::Creature,
 		}
 	}
 
-	/// True for the zombies: the zombie, the husk and the zombie villager.
+	/// True for the zombies: the zombie, the husk, the zombie villager and the drowned.
 	pub fn is_zombie(self) -> bool {
+		matches!(self, MobKind::Zombie | MobKind::Husk | MobKind::ZombieVillager | MobKind::Drowned)
+	}
+
+	/// True for the zombies that can get the door breaking skill (not the drowned).
+	pub fn can_break_doors(self) -> bool {
 		matches!(self, MobKind::Zombie | MobKind::Husk | MobKind::ZombieVillager)
+	}
+
+	/// True for the mobs that spawn in water: the drowned, the squid and the fish.
+	pub fn spawns_in_water(self) -> bool {
+		matches!(self, MobKind::Drowned | MobKind::Squid | MobKind::Cod | MobKind::Salmon)
 	}
 
 	/// True for the skeletons: the skeleton and the stray.
@@ -179,7 +249,7 @@ impl MobKind {
 
 	/// True for the undead mobs that burn in the sun.
 	pub fn burns_in_sun(self) -> bool {
-		matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Stray | MobKind::ZombieVillager)
+		matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Stray | MobKind::ZombieVillager | MobKind::Drowned)
 	}
 
 	/// The head that the mob drops when a charged creeper kills it.
@@ -238,10 +308,24 @@ pub struct MobState {
 	/// A mob that never despawns (a mob from breeding or from `spawn`). Natural monsters are not
 	/// persistent.
 	pub persistent: bool,
-	/// A zombie that breaks wooden doors in hard difficulty (`BreakDoor`). True for zombies.
+	/// A zombie that breaks wooden doors in hard difficulty (`BreakDoor`). False after `create`;
+	/// `spawn` and natural spawning set it with the chance of `door_breaker_chance`.
 	pub can_break_doors: bool,
 	/// A charged creeper that made a mob drop its head (one head for each explosion).
 	pub head_dropped: bool,
+	/// The ticks of a conversion that are left: a zombie villager that becomes a villager (a
+	/// cure), or a zombie that becomes a drowned. 0 is no conversion.
+	#[serde(default)]
+	pub conversion: i32,
+	/// The player that cured the zombie villager: it gets nausea at the end of the cure.
+	#[serde(skip)]
+	pub cured_by: Option<PlayerId>,
+	/// The ticks that a zombie has its head in water (for the conversion to a drowned).
+	#[serde(default)]
+	pub water_ticks: i32,
+	/// The ticks of the potion that a witch drinks that are left. 0 is no potion.
+	#[serde(default)]
+	pub drink_ticks: i32,
 }
 
 impl MobState {
@@ -260,8 +344,12 @@ impl MobState {
 			charged: false,
 			sun_fire: false,
 			persistent: true,
-			can_break_doors: kind.is_zombie(),
+			can_break_doors: false,
 			head_dropped: false,
+			conversion: 0,
+			cured_by: None,
+			water_ticks: 0,
+			drink_ticks: 0,
 		}
 	}
 
@@ -302,6 +390,9 @@ pub struct MobRules {
 	/// The mob cap of monsters (vanilla 70) and creatures (vanilla 10), for 289 chunks.
 	pub monster_cap: u32,
 	pub creature_cap: u32,
+	/// The mob cap of squid (vanilla 5) and fish (vanilla 20), for 289 chunks.
+	pub water_creature_cap: u32,
+	pub water_ambient_cap: u32,
 }
 
 impl Default for MobRules {
@@ -313,6 +404,8 @@ impl Default for MobRules {
 			natural_spawning: true,
 			monster_cap: 70,
 			creature_cap: 10,
+			water_creature_cap: 5,
+			water_ambient_cap: 20,
 		}
 	}
 }
@@ -339,6 +432,17 @@ impl MobRules {
 	pub fn is_day_in(&self, ctx: &GameContext, instance: InstanceId) -> bool {
 		self.sky_darkness_in(ctx, instance) < 4
 	}
+
+	/// The mob cap of a category, for 289 chunks.
+	pub fn cap(&self, category: MobCategory) -> u32 {
+		match category {
+			MobCategory::Monster => self.monster_cap,
+			MobCategory::Creature => self.creature_cap,
+			MobCategory::WaterCreature => self.water_creature_cap,
+			MobCategory::WaterAmbient => self.water_ambient_cap,
+			MobCategory::Misc => 0,
+		}
+	}
 }
 
 /// The sky darken value of an instance for the mob rules (see `MobRules::sky_darkness_in`).
@@ -354,6 +458,52 @@ pub fn is_day(ctx: &GameContext, instance: InstanceId) -> bool {
 /// The difficulty of `SurvivalPlugin`, or normal.
 pub fn difficulty(ctx: &GameContext) -> Difficulty {
 	SurvivalRules::get(ctx).map(|r| r.difficulty).unwrap_or_default()
+}
+
+/// The vanilla regional difficulty (`DifficultyInstance`): from 0 (peaceful) to 6.75 (hard, an
+/// old world at full moon in a chunk where players stayed long). `game_time` is the age of the
+/// world in ticks, `inhabited` the ticks that players were in the chunk, and `moon` the moon
+/// brightness (1 at full moon, 0 at new moon).
+pub fn regional_difficulty(difficulty: Difficulty, game_time: i64, inhabited: i64, moon: f32) -> f32 {
+	let id = match difficulty {
+		Difficulty::Peaceful => return 0.0,
+		Difficulty::Easy => 1.0,
+		Difficulty::Normal => 2.0,
+		Difficulty::Hard => 3.0,
+	};
+	let g = ((game_time as f32 - 72000.0) / 1_440_000.0).clamp(0.0, 1.0) * 0.25;
+	let inhabited_part = if difficulty == Difficulty::Hard {
+		1.0
+	} else {
+		0.75
+	};
+	let mut h = (inhabited as f32 / 3_600_000.0).clamp(0.0, 1.0) * inhabited_part + (moon * 0.25).clamp(0.0, g);
+	if difficulty == Difficulty::Easy {
+		h *= 0.5;
+	}
+	id * (0.75 + g + h)
+}
+
+/// The vanilla "special multiplier" of a regional difficulty: 0 at 2 or less, 1 at 4 or more.
+pub fn special_multiplier(regional: f32) -> f32 {
+	((regional - 2.0) / 2.0).clamp(0.0, 1.0)
+}
+
+/// The vanilla moon brightness of a day: 1 at full moon (day 0), 0 at new moon (day 4).
+pub fn moon_brightness(day: i64) -> f32 {
+	const PHASES: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+	PHASES[day.rem_euclid(8) as usize]
+}
+
+/// The vanilla chance that a new zombie can break doors: 10 % of the special multiplier of the
+/// regional difficulty of the instance (with the world age and the moon of the instance; the
+/// time that players stayed in the chunk does not count). It is 0 in easy and normal
+/// difficulty, 1.25 % in a new world in hard difficulty, and at most 10 %.
+pub fn door_breaker_chance(ctx: &GameContext, instance: InstanceId) -> f64 {
+	let Some(world) = ctx.instances.get(instance) else { return 0.0 };
+	let time = world.time();
+	let regional = regional_difficulty(difficulty(ctx), time.age(), 0, moon_brightness(time.day()));
+	special_multiplier(regional) as f64 * 0.1
 }
 
 /// The vanilla light level for the mob rules at a block: the larger of the sky light minus the
@@ -429,11 +579,17 @@ fn mob_ai(state: &MobState) -> AiBehavior {
 		// Vanilla: a baby zombie is 50 % faster.
 		ai.mob.movement_speed *= 1.5;
 	}
+	if kind == MobKind::Drowned {
+		// A drowned walks on the floor under water as on land.
+		ai.mob.navigator.options.water_cost = 0.0;
+	}
 	if kind.is_animal() {
 		let food = kind.food();
 		ai.on_interact(move |ctx, entity, player, hand| interact(ctx, entity, player, hand, food))
 	} else if kind == MobKind::Creeper {
 		ai.on_interact(ignite_creeper)
+	} else if kind == MobKind::ZombieVillager {
+		ai.on_interact(start_cure)
 	} else {
 		ai
 	}
@@ -465,6 +621,33 @@ fn goal_set(kind: MobKind, ty: EntityType) -> AiBehavior {
 	let iron_golem = EntityType::from_name("iron_golem").expect("vanilla");
 	let types = |names: &[&str]| names.iter().filter_map(|n| EntityType::from_name(n)).collect::<Vec<_>>();
 	match kind {
+		MobKind::Drowned => ai
+			.goal(1, GoToWater::new(1.0))
+			.goal(2, trident_attack())
+			.goal(2, DrownedAttack(zombie_attack()))
+			.goal(7, RandomStroll::new(1.0))
+			.goal(8, LookAtPlayer::new(8.0))
+			.goal(8, RandomLookAround::new())
+			.target_goal(1, HurtByTarget::new().alerting_others())
+			.target_goal(2, NearestAttackableTarget::new(TargetFilter::players().with(goals::drowned_target_ok), 35.0))
+			.target_goal(
+				3,
+				NearestAttackableTarget::new(TargetFilter::types(["villager", "wandering_trader"].iter().filter_map(|n| EntityType::from_name(n))), 35.0).with_must_see(false),
+			)
+			.target_goal(3, NearestAttackableTarget::new(TargetFilter::types([iron_golem]), 35.0)),
+		MobKind::Witch => ai
+			.goal(1, Float)
+			.goal(2, potion_attack())
+			.goal(3, RandomStroll::new(1.0))
+			.goal(3, LookAtPlayer::new(8.0))
+			.goal(3, RandomLookAround::new())
+			.target_goal(1, HurtByTarget::new())
+			.target_goal(3, NearestAttackableTarget::players(16.0)),
+		MobKind::Squid => ai.goal(0, Panic::new(1.25)).goal(1, RandomStroll::new(1.0).with_interval(50)),
+		MobKind::Cod | MobKind::Salmon => ai
+			.goal(0, Panic::new(1.25))
+			.goal(2, Flee::new(TargetFilter::players(), 8.0, 1.6, 1.4))
+			.goal(4, RandomStroll::new(1.0).with_interval(40)),
 		MobKind::Zombie | MobKind::Husk | MobKind::ZombieVillager => ai
 			.goal(1, BreakDoor::new())
 			.goal(2, zombie_attack())
@@ -588,9 +771,21 @@ pub fn wool(color: u8) -> &'static str {
 	WOOL[(color & 15) as usize]
 }
 
-/// Make a mob with `create` and add it to an instance.
+/// Make a mob with `create` and add it to an instance. A zombie gets the door breaking skill
+/// with the chance of `door_breaker_chance`.
 pub fn spawn(ctx: &mut GameContext, instance: InstanceId, kind: MobKind, position: Vec3) -> Option<EntityId> {
-	ctx.spawn_entity(instance, create(kind, position))
+	let mut entity = create(kind, position);
+	roll_door_breaking(ctx, instance, &mut entity, &mut Random::from_counter());
+	ctx.spawn_entity(instance, entity)
+}
+
+/// Give a new zombie the door breaking skill with the chance of `door_breaker_chance` (vanilla
+/// `Zombie.finalizeSpawn`).
+pub fn roll_door_breaking(ctx: &GameContext, instance: InstanceId, entity: &mut Entity, random: &mut Random) {
+	let chance = door_breaker_chance(ctx, instance);
+	if let Some(state) = entity.get_mut::<MobState>().filter(|s| s.kind.can_break_doors()) {
+		state.can_break_doors = random.chance(chance);
+	}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -735,7 +930,33 @@ pub fn loot(state: &MobState, on_fire: bool, killed_by_player: bool) -> Vec<(&'s
 			v
 		}
 		MobKind::Chicken => vec![("feather", 0, 2), (meat("chicken", "cooked_chicken"), 1, 1)],
+		MobKind::Drowned => vec![("rotten_flesh", 0, 2)],
+		// The witch has its own loot (`witch_loot`).
+		MobKind::Witch => Vec::new(),
+		MobKind::Squid => vec![("ink_sac", 1, 3)],
+		MobKind::Cod => vec![(meat("cod", "cooked_cod"), 1, 1)],
+		MobKind::Salmon => vec![(meat("salmon", "cooked_salmon"), 1, 1)],
 	}
+}
+
+/// The vanilla loot that drops with a chance: `(item, chance)`. A drowned killed by a player
+/// drops a copper ingot (11 %), and a fish drops bone meal (5 %).
+pub fn rare_loot(state: &MobState, killed_by_player: bool) -> Vec<(&'static str, f64)> {
+	match state.kind {
+		MobKind::Drowned if killed_by_player => vec![("copper_ingot", 0.11)],
+		MobKind::Cod | MobKind::Salmon => vec![("bone_meal", 0.05)],
+		_ => Vec::new(),
+	}
+}
+
+/// The vanilla witch loot: 1 to 3 rolls; each roll gives 0 to 2 of glowstone dust, sugar, a
+/// spider eye, a glass bottle, gunpowder, a stick (two times the weight) or redstone.
+pub fn witch_loot(random: &mut Random) -> Vec<(&'static str, u32)> {
+	const ITEMS: [&str; 8] = ["glowstone_dust", "sugar", "spider_eye", "glass_bottle", "gunpowder", "stick", "stick", "redstone"];
+	(0..1 + random.below(3))
+		.map(|_| (ITEMS[random.below(ITEMS.len() as u32) as usize], random.below(3)))
+		.filter(|(_, n)| *n > 0)
+		.collect()
 }
 
 fn drop_loot(ctx: &mut GameContext, e: &mut EntityDeath) {
@@ -750,8 +971,12 @@ fn drop_loot(ctx: &mut GameContext, e: &mut EntityDeath) {
 	let by_player = matches!(e.source.attacker, Some(EntityRef::Player(_)));
 	let mut random = scaffolding_core::entity::ai::Random::new(ctx.tick ^ position.x.to_bits() ^ position.z.to_bits().rotate_left(13));
 	let mut items = Vec::new();
-	for (item, min, max) in loot(&state, on_fire, by_player) {
-		let count = min + random.below(max - min + 1);
+	let mut counts: Vec<(&str, u32)> = loot(&state, on_fire, by_player).into_iter().map(|(item, min, max)| (item, min + random.below(max - min + 1))).collect();
+	counts.extend(rare_loot(&state, by_player).into_iter().filter(|(_, chance)| random.chance(*chance)).map(|(item, _)| (item, 1)));
+	if state.kind == MobKind::Witch {
+		counts.extend(witch_loot(&mut random));
+	}
+	for (item, count) in counts {
 		if count == 0 {
 			continue;
 		}
@@ -834,6 +1059,13 @@ impl MobsPlugin {
 		self.rules.creature_cap = creatures;
 		self
 	}
+
+	/// The mob caps of squid (vanilla 5) and fish (vanilla 20).
+	pub fn water_mob_caps(mut self, water_creatures: u32, water_ambient: u32) -> Self {
+		self.rules.water_creature_cap = water_creatures;
+		self.rules.water_ambient_cap = water_ambient;
+		self
+	}
 }
 
 impl Plugin for MobsPlugin {
@@ -843,12 +1075,14 @@ impl Plugin for MobsPlugin {
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		ctx.resources.insert(self.rules.clone());
+		crate::experience::enable(ctx);
 		ctx.entity_persistence.register("scaffolding:mob", save_mob, load_mob);
 		crate::pvp::projectile::start_flights(ctx);
 		// LOW: before the drops, so that an infected villager drops nothing.
 		ctx.events.listen::<EntityDeath>().priority(Priority::LOW).ignore_cancelled().handle(infect_villager);
 		ctx.events.listen::<EntityDeath>().ignore_cancelled().handle(drop_loot);
 		ctx.events.listen::<EntityDamage>().priority(Priority::MONITOR).ignore_cancelled().handle(hit_effects);
+		ctx.events.listen::<EntityDamage>().ignore_cancelled().handle(witch_magic_resistance);
 		ctx.events.on(|ctx, e: &mut ServerTick| spawning::tick(ctx, e.tick));
 	}
 }
@@ -948,6 +1182,69 @@ fn world_event(ctx: &GameContext, instance: InstanceId, at: Vec3, event: WorldEv
 	}
 }
 
+/// A witch takes 15 % of magic damage (vanilla `Witch.getDamageAfterMagicAbsorb`), but not of
+/// its own potions.
+fn witch_magic_resistance(ctx: &mut GameContext, e: &mut EntityDamage) {
+	let EntityRef::Entity(target) = e.target else { return };
+	if mob_state(ctx, target).is_none_or(|s| s.kind != MobKind::Witch) {
+		return;
+	}
+	let magic = e.source.damage_type == DamageType::MAGIC || e.source.damage_type == DamageType::INDIRECT_MAGIC;
+	if magic && e.source.attacker != Some(e.target) {
+		e.amount *= 0.15;
+	}
+}
+
+/// A golden apple starts the cure of a zombie villager with weakness (vanilla
+/// `ZombieVillager.mobInteract`): see `start_conversion`.
+fn start_cure(ctx: &mut GameContext, entity: EntityId, player: PlayerId, hand: Hand) {
+	if ctx.players.get(player).and_then(|p| p.item_in_hand(hand)).is_none_or(|i| i.name() != "minecraft:golden_apple") {
+		return;
+	}
+	if !crate::effects::has_effect(ctx, entity, EffectType::WEAKNESS) || mob_state(ctx, entity).is_none_or(|s| s.conversion > 0) {
+		return;
+	}
+	use_hand_item(ctx, player, hand, None);
+	if let Some(p) = ctx.players.get_mut(player) {
+		p.swing(hand);
+	}
+	let ticks = 3600 + Random::new(ctx.tick ^ at_bits(ctx, entity)).below(2401) as i32;
+	start_conversion(ctx, entity, Some(player), ticks);
+}
+
+/// Start the cure of a zombie villager: it becomes a villager in `ticks` ticks (fewer near iron
+/// bars and beds). It loses weakness and gets strength, shakes, and does not despawn. `player`
+/// gets nausea at the end. Returns false if the entity is not a zombie villager of this module.
+pub fn start_conversion(ctx: &mut GameContext, entity: EntityId, player: Option<PlayerId>, ticks: i32) -> bool {
+	let Some(e) = ctx.entities.get_mut(entity) else { return false };
+	let Some(state) = e.get_mut::<MobState>().filter(|s| s.kind == MobKind::ZombieVillager) else {
+		return false;
+	};
+	state.conversion = ticks.max(1);
+	state.cured_by = player;
+	state.persistent = true;
+	e.metadata_mut().set(index::ZOMBIE_VILLAGER_CONVERTING, MetadataValue::Boolean(true));
+	e.send_status(EntityStatusEnum::ZombieVillager16);
+	crate::effects::remove_effect(ctx, entity, EffectType::WEAKNESS);
+	add_effect(ctx, entity, Effect::new(EffectType::STRENGTH, ticks.max(1), 0));
+	true
+}
+
+/// The end of a cure: the zombie villager becomes a villager, and the player that cured it gets
+/// nausea for 200 ticks.
+pub(crate) fn finish_cure(ctx: &mut GameContext, entity: EntityId) {
+	let Some(e) = ctx.entities.get(entity) else { return };
+	let (instance, at) = (e.instance(), e.position());
+	let player = e.get::<MobState>().and_then(|s| s.cured_by);
+	if convert(ctx, entity, "villager").is_none() {
+		return;
+	}
+	if let Some(player) = player.filter(|p| ctx.players.get(*p).is_some_and(|p| p.instance() == instance)) {
+		add_effect(ctx, player, Effect::new(EffectType::NAUSEA, 200, 0));
+	}
+	world_event(ctx, instance, at, WorldEventType::ZombieVillagerConverted);
+}
+
 /// The effects of a hit: a husk gives hunger (7 seconds, more in hard difficulty), and a stray
 /// arrow gives slowness (30 seconds).
 fn hit_effects(ctx: &mut GameContext, e: &mut EntityDamage) {
@@ -968,12 +1265,28 @@ fn hit_effects(ctx: &mut GameContext, e: &mut EntityDamage) {
 	}
 }
 
-/// Random armor and weapons of a natural monster (vanilla `populateDefaultEquipmentSlots`): armor
+/// Random armor and weapons of a natural zombie or skeleton (vanilla `populateDefaultEquipmentSlots`): armor
 /// with a chance of `0.15 * multiplier` (the multiplier is 0 in easy, 0.5 in normal and 1 in
 /// hard difficulty), from the feet up, in leather, gold, chain, iron or diamond; and an iron
 /// sword or shovel for a zombie (1 % of zombies, 5 % in hard difficulty).
 pub fn equip_randomly(entity: &mut Entity, kind: MobKind, difficulty: Difficulty, random: &mut Random) {
-	if kind.category() != MobCategory::Monster {
+	if kind == MobKind::Drowned {
+		// Vanilla `Drowned.populateDefaultEquipmentSlots`: no armor; 10 % get a trident (10 in
+		// 16) or a fishing rod, and 3 % a nautilus shell in the off hand.
+		if random.float() > 0.9 {
+			let item = if random.below(16) < 10 {
+				"trident"
+			} else {
+				"fishing_rod"
+			};
+			entity.set_equipment(EquipmentSlot::MainHand, ItemStack::of(item));
+		}
+		if random.float() < 0.03 {
+			entity.set_equipment(EquipmentSlot::OffHand, ItemStack::of("nautilus_shell"));
+		}
+		return;
+	}
+	if !kind.is_zombie() && !kind.is_skeleton() {
 		return;
 	}
 	let multiplier = match difficulty {
@@ -1030,8 +1343,8 @@ pub fn equip_randomly(entity: &mut Entity, kind: MobKind, difficulty: Difficulty
 pub const EQUIPMENT_DROP_CHANCE: f64 = 0.085;
 
 /// The vanilla experience of a mob kill: 5 for a monster (2.5 times for a baby zombie) and 1 to 3
-/// more for each piece of equipment, 1 to 3 for an adult animal, and 0 for a baby animal or a
-/// villager.
+/// more for each piece of equipment, 1 to 3 for an adult animal, a squid or a fish, and 0 for a
+/// baby animal or a villager.
 pub fn mob_experience(state: &MobState, equipment: usize, random: &mut Random) -> i32 {
 	match state.kind.category() {
 		MobCategory::Monster => {
@@ -1045,6 +1358,7 @@ pub fn mob_experience(state: &MobState, equipment: usize, random: &mut Random) -
 			xp
 		}
 		MobCategory::Creature if !state.is_baby() => 1 + random.below(3) as i32,
+		MobCategory::WaterCreature | MobCategory::WaterAmbient => 1 + random.below(3) as i32,
 		_ => 0,
 	}
 }
