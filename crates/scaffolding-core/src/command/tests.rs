@@ -281,6 +281,31 @@ fn permission_hides_and_blocks_commands() {
 }
 
 #[test]
+fn permission_nodes_hide_commands_and_changes_resend_them() {
+	use crate::permission::TomlPermissions;
+
+	let mut ctx = context();
+	ctx.commands.register(literal("fly").requires_permission("test.fly").executes(|_, _| Ok(())));
+	ctx.sync_commands();
+	let (user, mut rx) = join(&mut ctx, "User", 0);
+	let has_fly = |ctx: &GameContext| {
+		let graph = <CommandGraph>::from_packet(&ctx.commands.packet_for(ctx, CommandSender::Player(user))).unwrap();
+		graph.node(graph.root()).children.iter().any(|c| graph.node(*c).name() == Some("fly"))
+	};
+	assert!(!ctx.has_permission(user, "test.fly"));
+	assert!(CommandSender::Console.has_permission(&ctx, "test.fly"));
+	assert!(!has_fly(&ctx));
+
+	let toml = ctx.permissions.get_mut::<TomlPermissions>().unwrap();
+	toml.group_or_create("flyers").permissions.set("test.*", true).unwrap();
+	toml.add_player_group("user", "flyers");
+	ctx.sync_commands();
+	assert!(packets(&mut rx).iter().any(|p| matches!(p, Packet::CommandsGraph(_))));
+	assert!(ctx.has_permission(user, "test.fly"));
+	assert!(has_fly(&ctx));
+}
+
+#[test]
 fn graph_marks_server_suggestions_and_executable_nodes() {
 	let mut ctx = context();
 	register_go(&mut ctx);

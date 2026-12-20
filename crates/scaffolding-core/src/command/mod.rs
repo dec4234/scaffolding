@@ -164,6 +164,15 @@ impl CommandSender {
 		}
 	}
 
+	/// True if the sender has a permission node (see `permission`). The console and the remote
+	/// senders have all permissions. A player that is not online has none.
+	pub fn has_permission(&self, ctx: &GameContext, node: &str) -> bool {
+		match self {
+			CommandSender::Console | CommandSender::Remote(_) => true,
+			CommandSender::Player(id) => ctx.has_permission(*id, node),
+		}
+	}
+
 	/// The player name, `Server` for the console, or `Rcon` for a remote sender (the vanilla
 	/// names).
 	pub fn name(&self, ctx: &GameContext) -> String {
@@ -381,6 +390,13 @@ impl CommandNode {
 	/// level 4.
 	pub fn permission(self, level: u8) -> Self {
 		self.requires(move |ctx, sender| sender.permission_level(ctx) >= level)
+	}
+
+	/// Only senders with this permission node can use this node (see `permission`). The
+	/// console has all permissions. This replaces a `requires` check or a `permission` level.
+	pub fn requires_permission(self, node: impl Into<String>) -> Self {
+		let node = node.into();
+		self.requires(move |ctx, sender| sender.has_permission(ctx, &node))
 	}
 
 	/// Suggestions for an argument node. `f` gets the text that the player typed for the
@@ -688,9 +704,18 @@ impl GameContext {
 		p.connection.send(Packet::CommandSuggestionsResponse(suggestions.into_packet(transaction_id, text)));
 	}
 
-	/// Send the new commands to all players if the tree changed.
+	/// True if an online player has a permission node (see `permission`).
+	pub fn has_permission(&self, player: PlayerId, node: &str) -> bool {
+		self.players
+			.get(player)
+			.is_some_and(|p| self.permissions.check(&crate::permission::PermissionSubject::of(p), node).is_allowed())
+	}
+
+	/// Send the new commands to all players if the tree or the permissions changed.
 	pub(crate) fn sync_commands(&mut self) {
-		if !self.commands.take_dirty() {
+		let tree_changed = self.commands.take_dirty();
+		let permissions_changed = self.permissions.take_changed();
+		if !tree_changed && !permissions_changed {
 			return;
 		}
 		let players: Vec<PlayerId> = self.players.iter().map(|(id, _)| id).collect();

@@ -226,6 +226,10 @@ model from a required resource pack.
 2. A default provider: groups and players in a TOML file, op levels for the vanilla commands.
 3. A trait so that a plugin can replace the provider (for example, with a database or LuckPerms
    over a proxy).
+Items 1 to 3 are done: the `permission` module of the core, `TomlPermissions` (`permissions_file`
+in the config), and `PermissionProvider`. `CommandNode::requires_permission` exists, and a
+provider change sends the commands again, but no command uses a permission node yet.
+
 4. Use existing command requirements to enforce permission nodes and refresh the filtered
    command tree when group membership or grants change.
 

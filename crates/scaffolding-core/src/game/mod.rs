@@ -81,6 +81,8 @@ pub struct GameContext {
 	pub scheduler: Scheduler,
 	/// The command tree. Add commands with `ctx.commands.register`.
 	pub commands: Commands,
+	/// The permission provider. See `permission`.
+	pub permissions: crate::permission::Permissions,
 	/// Plugin data that is not on one player or one instance (one value for each type).
 	pub resources: Attachments,
 	/// The placement rules of blocks (walls, fences, stairs). The core has none.
@@ -146,6 +148,7 @@ impl GameContext {
 				crate::command::builtin::register(&mut commands);
 				commands
 			},
+			permissions: crate::permission::Permissions::default(),
 			resources: Attachments::new(),
 			placement_rules: PlacementRules::new(),
 			saved_attachments: SavedAttachments::new(),
@@ -557,6 +560,7 @@ impl Game {
 		// The connection tasks read the same hooks.
 		ctx.login = shared.login.clone();
 		ctx.damage_types = shared.damage_types.clone();
+		ctx.permissions = crate::permission::load_default(&ctx.config);
 		Self {
 			ctx,
 			shared,

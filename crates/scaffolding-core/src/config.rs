@@ -36,6 +36,9 @@ pub struct ServerConfig {
 	pub operators: Vec<String>,
 	/// The permission level of operators (1 to 4). The console has level 4.
 	pub op_permission_level: u8,
+	/// The file of the default permission provider (`permission::TomlPermissions`): groups and
+	/// players. Empty: the provider starts with no groups and does not read a file.
+	pub permissions_file: String,
 	/// If true, players that a Transfer packet sent from another server can join (vanilla:
 	/// `accepts-transfers`). If false, they get "Transfers are disabled".
 	pub accepts_transfers: bool,
@@ -344,6 +347,7 @@ impl Default for ServerConfig {
 			banned_players: Vec::new(),
 			operators: Vec::new(),
 			op_permission_level: 4,
+			permissions_file: "permissions.toml".to_string(),
 			accepts_transfers: false,
 			slow_tick_warning_ms: 0,
 			proxy: ProxyConfig::default(),

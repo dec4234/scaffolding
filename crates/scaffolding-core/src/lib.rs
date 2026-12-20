@@ -18,6 +18,7 @@ pub mod instance;
 pub mod inventory;
 pub mod item;
 pub mod network;
+pub mod permission;
 pub mod player;
 pub mod plugin;
 #[cfg(feature = "rcon")]
@@ -51,6 +52,7 @@ pub use item::ItemStack;
 pub use player::cookie::CookieError;
 pub use player::store::{PlayerStore, SavedAttachment, SavedPlayer};
 pub use player::{DeathLocation, Hand, Location, MovementSample, Player, PlayerId, Players, Vec3};
+pub use permission::{PermissionProvider, PermissionSet, PermissionSubject, PermissionValue, Permissions, TomlPermissions};
 pub use plugin::Plugin;
 pub use scheduler::{Scheduler, TaskId};
 pub use server::{Server, ServerBuilder};
