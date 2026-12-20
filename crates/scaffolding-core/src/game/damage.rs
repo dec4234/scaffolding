@@ -14,7 +14,7 @@ use sandstone::protocol::packets::packet_parts::AttributeProperty;
 use sandstone::protocol::packets::packet_parts::GameEventType;
 use sandstone::protocol::packets::packet_parts::WorldClock;
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
-use sandstone::protocol::packets::{DamageEventPacket, EntityEventPacket, GameEventPacket, HurtAnimationPacket, Packet, UpdateAttributesPacket, UpdateTimePacket};
+use sandstone::protocol::packets::{DamageEventPacket, EntityEventPacket, GameEventPacket, HurtAnimationPacket, InitializeWorldBorderPacket, Packet, UpdateAttributesPacket, UpdateTimePacket};
 use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
 use sandstone::protocol_types::datatypes::game_types::SourcePosition;
 use sandstone::protocol_types::datatypes::var_types::{VarInt, VarLong};
@@ -419,6 +419,33 @@ impl GameContext {
 				.into_iter()
 				.collect();
 			p.connection.send(Packet::UpdateTime(UpdateTimePacket::new(time.age(), PrefixedArray::new(clocks))));
+		}
+	}
+
+	/// Move the world border of each instance one tick, and send the border of the instance to
+	/// each player whose client has another border (after a join, a transfer, or a change). Like
+	/// vanilla, a moving border goes to the client once: the client moves it at the same speed.
+	pub(crate) fn sync_world_border(&mut self) {
+		for (_, instance) in self.instances.iter_mut() {
+			instance.world_border_mut().tick();
+		}
+		for (_, p) in self.players.iter_mut() {
+			let Some(instance) = self.instances.get(p.instance) else { continue };
+			let border = instance.world_border();
+			if p.client_border == Some(border.revision()) {
+				continue;
+			}
+			p.client_border = Some(border.revision());
+			p.connection.send(Packet::InitializeWorldBorder(InitializeWorldBorderPacket::new(
+				border.center_x(),
+				border.center_z(),
+				border.size(),
+				border.target_size(),
+				VarLong(border.remaining_ticks()),
+				VarInt(border.absolute_max_size()),
+				VarInt(border.warning_blocks()),
+				VarInt(border.warning_time()),
+			)));
 		}
 	}
 

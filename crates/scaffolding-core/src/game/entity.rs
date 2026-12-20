@@ -891,7 +891,12 @@ impl GameContext {
 	fn clicked_target(&self, player: PlayerId, network_id: i32) -> Option<EntityRef> {
 		let p = self.players.get(player)?;
 		let target = *p.visible.iter().find(|(_, id)| **id == network_id)?.0;
-		let (_, position) = self.position_of(target)?;
+		let (instance, position) = self.position_of(target)?;
+		// Like vanilla, an entity outside the world border cannot be clicked.
+		let block = crate::instance::block::BlockPos::containing(position.x, position.y, position.z);
+		if !self.instances.get(instance).is_some_and(|i| i.world_border().contains_block(block)) {
+			return None;
+		}
 		let eye = p.eye_position();
 		let (dx, dy, dz) = (position.x - eye.x, position.y - eye.y, position.z - eye.z);
 		(dx * dx + dy * dy + dz * dz <= MAX_INTERACT_DISTANCE * MAX_INTERACT_DISTANCE).then_some(target)

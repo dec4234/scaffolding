@@ -50,6 +50,10 @@ pub enum ArgumentType {
 	Position,
 	/// Three coordinates left unresolved so the handler can choose the command origin.
 	Coordinates,
+	/// Two coordinates, X and Z (`minecraft:vec2`). `~` is relative to the position of the
+	/// sender. Like vanilla, a whole number gets 0.5 more (the center of the block): `0 0` is
+	/// `0.5, 0.5`. The value is a `Vec2`.
+	Vec2,
 	/// One of a fixed list of words. Case is ignored, and the value is the word from the list.
 	Enum(Vec<String>),
 	/// An item ID, for example `diamond` or `minecraft:diamond` (`minecraft:item_stack`). The
@@ -129,6 +133,7 @@ impl ArgumentType {
 			ArgumentType::ResourceOrTagKey(registry) => Parser::MinecraftResourceOrTagKey(registry.clone()),
 			ArgumentType::ResourceOrTag(registry) => Parser::MinecraftResourceOrTag(registry.clone()),
 			ArgumentType::Position | ArgumentType::Coordinates => Parser::MinecraftVec3,
+			ArgumentType::Vec2 => Parser::MinecraftVec2,
 			ArgumentType::Item => Parser::MinecraftItemStack,
 			ArgumentType::ItemPredicate => Parser::MinecraftItemPredicate,
 			ArgumentType::Time {
@@ -151,6 +156,8 @@ pub enum ArgumentValue {
 	Rotation(String),
 	/// The absolute position (relative and local coordinates are already resolved).
 	Position(Vec3),
+	/// X and Z, with relative coordinates already resolved.
+	Vec2(f64, f64),
 	Coordinates(Coordinates),
 	/// The protocol ID of an item.
 	Item(i32),
@@ -267,6 +274,86 @@ impl sc::ArgumentType<SourceType> for PositionArgument {
 			return Err(ArgumentError::custom("The position is not a valid number"));
 		}
 		Ok((len, sc::ArgumentValue::Custom(CustomValue::new(Vec3::new(x, y, z)))))
+	}
+}
+
+/// `ArgumentType::Vec2`: two coordinates (X and Z), read as vanilla `Vec2Argument` does with
+/// `centerCorrect`, and resolved for the sender. The value is an `ArgumentValue::Vec2` in a
+/// `CustomValue`.
+pub(crate) struct Vec2Argument;
+
+impl Vec2Argument {
+	/// One coordinate: `~`, `~<offset>` or a number. Returns the length, true if relative, and
+	/// the value.
+	fn read_coordinate(rest: &str) -> Result<(usize, bool, f64), ArgumentError> {
+		if rest.starts_with('^') {
+			return Err(ArgumentError::translatable(
+				"argument.pos.mixed",
+				vec![],
+				"Cannot mix world & local coordinates (everything must either use ^ or not)",
+			));
+		}
+		let (relative, start) = match rest.strip_prefix('~') {
+			Some(_) => (true, 1),
+			None => (false, 0),
+		};
+		let number = &rest[start..];
+		let end = number.find(|c: char| !matches!(c, '0'..='9' | '.' | '-')).unwrap_or(number.len());
+		let text = &number[..end];
+		if text.is_empty() {
+			if relative {
+				return Ok((start, true, 0.0));
+			}
+			return Err(ArgumentError::translatable("argument.pos.missing.double", vec![], "Expected a coordinate"));
+		}
+		let mut value: f64 = text
+			.parse()
+			.map_err(|_| ArgumentError::translatable("parsing.double.invalid", vec![text.to_string()], format!("Invalid double '{text}'")).at(start))?;
+		if !value.is_finite() {
+			return Err(ArgumentError::translatable("parsing.double.invalid", vec![text.to_string()], format!("Invalid double '{text}'")).at(start));
+		}
+		if !relative && !text.contains('.') {
+			value += 0.5;
+		}
+		Ok((start + end, relative, value))
+	}
+}
+
+impl sc::ArgumentType<SourceType> for Vec2Argument {
+	fn parser(&self) -> Parser {
+		Parser::MinecraftVec2
+	}
+
+	fn read(&self, source: &Source, rest: &str) -> Result<(usize, sc::ArgumentValue), ArgumentError> {
+		let incomplete = || ArgumentError::translatable("argument.pos2d.incomplete", vec![], "Incomplete (expected 2 coordinates)");
+		if rest.is_empty() {
+			return Err(incomplete());
+		}
+		let (x_len, x_relative, x) = Self::read_coordinate(rest)?;
+		if rest.as_bytes().get(x_len) != Some(&b' ') {
+			return Err(incomplete());
+		}
+		let (z_len, z_relative, z) = Self::read_coordinate(&rest[x_len + 1..]).map_err(|e| e.shift(x_len + 1))?;
+		let origin = if x_relative || z_relative {
+			let player = source.sender.player().and_then(|id| source.ctx.players.get(id));
+			let Some(p) = player else {
+				return Err(ArgumentError::custom("Relative coordinates (~) need a player as the sender"));
+			};
+			(p.position.x, p.position.z)
+		} else {
+			(0.0, 0.0)
+		};
+		let x = if x_relative {
+			origin.0 + x
+		} else {
+			x
+		};
+		let z = if z_relative {
+			origin.1 + z
+		} else {
+			z
+		};
+		Ok((x_len + 1 + z_len, sc::ArgumentValue::Custom(CustomValue::new(ArgumentValue::Vec2(x, z)))))
 	}
 }
 

@@ -10,6 +10,7 @@
 //! the instance of each new player in a `PlayerPreJoin` listener.
 
 pub mod block;
+pub mod border;
 pub mod chunk;
 pub mod dimension;
 pub mod generator;
@@ -174,6 +175,8 @@ pub struct Instance {
 	weather: weather::Weather,
 	/// The world age and the clock of the sky. See `time`.
 	time: time::WorldTime,
+	/// The world border. See `border`.
+	world_border: border::WorldBorder,
 	generator: Arc<dyn ChunkGenerator>,
 	loader: Option<Arc<dyn ChunkLoader>>,
 	/// The map that this instance was made from. Its chunks come after the loader and before the
@@ -232,6 +235,7 @@ impl Instance {
 			merge_items: true,
 			weather: weather::Weather::default(),
 			time: time::WorldTime::default(),
+			world_border: border::WorldBorder::default(),
 			generator: Arc::new(generator),
 			loader: None,
 			template: None,
@@ -326,6 +330,29 @@ impl Instance {
 	/// Start at a time of day (see `time::NOON` and the other constants).
 	pub fn with_time_of_day(mut self, time_of_day: i64) -> Self {
 		self.time.set_time_of_day(time_of_day);
+		self
+	}
+
+	/// The world border.
+	pub fn world_border(&self) -> &border::WorldBorder {
+		&self.world_border
+	}
+
+	/// Change the world border. The players in the instance see the change.
+	pub fn world_border_mut(&mut self) -> &mut border::WorldBorder {
+		&mut self.world_border
+	}
+
+	/// Use another world border. The players in the instance see the change.
+	pub fn set_world_border(&mut self, world_border: border::WorldBorder) {
+		self.world_border = world_border;
+		// A border from another instance can have the revision that its players have.
+		self.world_border.changed();
+	}
+
+	/// Start with a world border.
+	pub fn with_world_border(mut self, world_border: border::WorldBorder) -> Self {
+		self.set_world_border(world_border);
 		self
 	}
 

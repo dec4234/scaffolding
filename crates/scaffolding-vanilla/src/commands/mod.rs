@@ -11,6 +11,7 @@
 //! | `/locate` | `locate` | 2 | Find a structure or a biome (the `world-generation` feature). |
 //! | `/say <message>` | `say` | 2 | Send `[name] message` to all players. |
 //! | `/time set\|add\|query` | `time` | 2 | Set, add to or show the clock of the sky (see `time`). |
+//! | `/worldborder add\|set\|center\|damage\|get\|warning` | `worldborder` | 2 | The world border of the instance of the sender (see `worldborder`). |
 //! | `/ban <targets> [<reason>]` | `ban` | 3 | Ban players (also a player who is not online, by name). |
 //! | `/ban-ip <target> [<reason>]` | `ban-ip` | 3 | Ban an address, or the address of an online player. |
 //! | `/pardon <targets>`, `/pardon-ip <target>` | `pardon`, `pardon-ip` | 3 | Remove a ban. |
@@ -38,6 +39,7 @@ mod say;
 mod target;
 mod teleport;
 pub mod time;
+pub mod worldborder;
 
 pub use clear::clear_items;
 pub use gamemode::game_mode_command;
@@ -58,8 +60,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 /// Register the commands that need no lists: `/tp`, `/teleport`, `/gamemode`, `/give`, `/clear`,
-/// `/say`, `/time` and `/locate`, with their permission nodes (default: level 2). `/locate` needs the
-/// `world-generation` feature.
+/// `/say`, `/time`, `/worldborder` and `/locate`, with their permission nodes (default: level 2).
+/// `/locate` needs the `world-generation` feature.
 pub fn register(commands: &mut Commands) {
 	teleport::register(commands);
 	gamemode::register(commands);
@@ -67,6 +69,7 @@ pub fn register(commands: &mut Commands) {
 	clear::register(commands);
 	say::register(commands);
 	time::register(commands);
+	worldborder::register(commands);
 	#[cfg(feature = "world-generation")]
 	commands.register(locate_command().requires_permission_or_level("scaffolding.command.locate", 2));
 }

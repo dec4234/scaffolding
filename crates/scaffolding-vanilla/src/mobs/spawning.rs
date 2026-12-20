@@ -218,13 +218,15 @@ pub fn count(ctx: &GameContext, instance: InstanceId, category: MobCategory) -> 
 		.count() as u32
 }
 
-/// The chunks for spawning: loaded, at most 8 chunks from a player.
+/// The chunks for spawning: loaded, at most 8 chunks from a player, and inside the world border
+/// (vanilla `canSpawnEntitiesInChunk`).
 fn spawn_chunks(world: &Instance, players: &[Vec3]) -> Vec<ChunkPos> {
 	let centers: Vec<ChunkPos> = players.iter().map(|p| ChunkPos::of_block(p.x.floor() as i32, p.z.floor() as i32)).collect();
 	world
 		.loaded_chunks()
 		.map(|c| c.pos())
 		.filter(|pos| centers.iter().any(|c| (c.x - pos.x).abs() <= SPAWN_RADIUS && (c.z - pos.z).abs() <= SPAWN_RADIUS))
+		.filter(|pos| world.world_border().contains_chunk(*pos))
 		.collect()
 }
 

@@ -93,7 +93,7 @@ removal.
 
 ## 28: World simulation and redstone
 
-- World borders in the core. Weather cycle in the vanilla plugin.
+- Weather cycle in the vanilla plugin. (World borders are done.)
 - Connect time and weather to mob spawning and light rules.
 - Fluid flow and bounded redstone: wires, torches, repeaters, pistons, and the controls of 23.
 

@@ -134,6 +134,9 @@ pub struct Player {
 	/// The time revision of the instance (`WorldTime::revision`) that the client has. `None`
 	/// after Login and Respawn. The sync pass sends the time when it is different.
 	pub(crate) client_time: Option<u64>,
+	/// The world border revision of the instance (`WorldBorder::revision`) that the client has.
+	/// `None` after Login and Respawn. The sync pass sends the border when it is different.
+	pub(crate) client_border: Option<u64>,
 	/// The place of the last death. See `last_death_location`.
 	pub(crate) last_death: Option<DeathLocation>,
 	/// The last accepted movements, oldest first. See `movement_samples`.
@@ -226,6 +229,7 @@ impl Player {
 			client_immediate_respawn: false,
 			client_weather: (false, 0.0, 0.0),
 			client_time: None,
+			client_border: None,
 			last_death: spawn.last_death.clone(),
 			movement_samples: VecDeque::with_capacity(MOVEMENT_SAMPLES),
 			moved_by_server: true,

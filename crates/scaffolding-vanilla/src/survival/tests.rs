@@ -253,6 +253,32 @@ fn suffocation_cactus_magma_and_the_void() {
 }
 
 #[test]
+fn players_outside_the_world_border_take_damage() {
+	use scaffolding_core::instance::border::WorldBorder;
+	let mut w = World::new(SurvivalPlugin::default().natural_regeneration(false));
+	// The edges are X and Z -5 and 5, with the vanilla safe zone of 5 blocks.
+	let mut border = WorldBorder::with_center_and_size(0.0, 0.0, 10.0);
+	border.set_damage_per_block(1.0);
+	w.ctx.instances.get_mut(w.instance).unwrap().set_world_border(border);
+	w.player_mut().position = Vec3::new(7.5, FLOOR, 0.5);
+	w.ticks(10);
+	assert_eq!(w.health(), 20.0, "in the safe zone");
+
+	// 10.5 blocks out: 5.5 blocks past the safe zone, 1 damage for each whole block.
+	w.player_mut().position = Vec3::new(15.5, FLOOR, 0.5);
+	w.ticks(1);
+	assert_eq!(w.health(), 15.0);
+	let last = w.ctx.players.get(w.player).unwrap().health().last_damage().unwrap().source.damage_type;
+	assert_eq!(last, DamageType::OUTSIDE_BORDER);
+
+	let mut w = World::new(SurvivalPlugin::default().natural_regeneration(false).border_damage(false));
+	w.ctx.instances.get_mut(w.instance).unwrap().set_world_border(WorldBorder::with_center_and_size(0.0, 0.0, 10.0));
+	w.player_mut().position = Vec3::new(15.5, FLOOR, 0.5);
+	w.ticks(10);
+	assert_eq!(w.health(), 20.0, "the rule is off");
+}
+
+#[test]
 fn mobs_with_physics_burn_in_lava() {
 	let mut w = World::new(SurvivalPlugin::default());
 	w.set_block(BlockPos::new(4, -60, 4), "lava");

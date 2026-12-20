@@ -485,6 +485,7 @@ pub(crate) fn step(instance: &Instance, physics: &mut Physics, position: Vec3, v
 		if !collect_boxes(instance, &area, boxes) {
 			return None;
 		}
+		instance.world_border().collision_boxes(position, &area, boxes);
 		collide_with_step(boxes, &aabb, movement, physics.step_height, on_ground)
 	} else {
 		if !instance.is_chunk_loaded(ChunkPos::new((position.x.floor() as i32) >> 4, (position.z.floor() as i32) >> 4)) {
@@ -756,6 +757,31 @@ mod tests {
 		let step = step(&instance, &mut physics, Vec3::new(8.5, 0.0, 8.5), velocity, true, &mut boxes).unwrap();
 		assert!(!physics.collided_horizontally(), "no wall: {step:?}");
 		assert!((step.position.x - 8.6).abs() < 1e-9);
+	}
+
+	#[test]
+	fn the_world_border_stops_an_entity_inside() {
+		use crate::instance::border::WorldBorder;
+		use crate::instance::dimension::DimensionType;
+		use crate::instance::generator::{FlatGenerator, FlatLayer};
+		use sandstone::protocol::game::world::block_states::STONE;
+		let dim = DimensionType::OVERWORLD;
+		let generator = FlatGenerator::new(&dim, &[FlatLayer::new(STONE, 64)], "minecraft:plains");
+		let mut instance = Instance::new(dim, generator).with_world_border(WorldBorder::with_center_and_size(0.0, 8.0, 20.0));
+		instance.load_chunk(ChunkPos::new(0, 0));
+		let mut physics = Physics::new(0.6, 1.95);
+		let mut boxes = Vec::new();
+		// The east edge is X 10.
+		let step = step(&instance, &mut physics, Vec3::new(9.5, 0.0, 8.5), Vec3::new(0.5, 0.0, 0.0), true, &mut boxes).unwrap();
+		assert!((step.position.x - 9.7).abs() < 1e-9, "{step:?}");
+		assert!(physics.collided_horizontally());
+		// An entity outside the border can move.
+		let step = step_outside(&instance, &mut physics, &mut boxes);
+		assert!((step.position.x - 12.0).abs() < 1e-9, "{step:?}");
+	}
+
+	fn step_outside(instance: &Instance, physics: &mut Physics, boxes: &mut Vec<Aabb>) -> Step {
+		step(instance, physics, Vec3::new(11.5, 0.0, 8.5), Vec3::new(0.5, 0.0, 0.0), true, boxes).unwrap()
 	}
 
 	#[test]

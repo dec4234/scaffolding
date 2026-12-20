@@ -882,6 +882,7 @@ impl GameContext {
 		ctx.timed("respawn screens", Self::sync_respawn_screens);
 		ctx.timed("weather", Self::sync_weather);
 		ctx.timed("time", Self::sync_time);
+		ctx.timed("world border", Self::sync_world_border);
 		ctx.timed("command tree", Self::sync_commands);
 		ctx.timed("block changes", Self::sync_blocks);
 		ctx.timed("chunk sending", Self::send_chunks);

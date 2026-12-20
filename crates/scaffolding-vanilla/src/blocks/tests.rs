@@ -706,8 +706,13 @@ mod item_frames {
 
 	/// The items on the ground, by name and count.
 	fn drops(w: &World) -> Vec<(&'static str, i32)> {
-		let mut drops: Vec<_> =
-			w.ctx.entities.in_instance(w.instance).filter_map(|(_, e)| e.dropped_item()).map(|d| (d.stack().name(), d.stack().count())).collect();
+		let mut drops: Vec<_> = w
+			.ctx
+			.entities
+			.in_instance(w.instance)
+			.filter_map(|(_, e)| e.dropped_item())
+			.map(|d| (d.stack().name(), d.stack().count()))
+			.collect();
 		drops.sort();
 		drops
 	}

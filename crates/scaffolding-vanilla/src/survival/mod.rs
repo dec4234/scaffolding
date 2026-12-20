@@ -1,5 +1,6 @@
 //! The vanilla survival rules: fall damage, hunger, eating, the damage of the world (drowning,
-//! fire, lava, suffocation, the void, cactus, sweet berry bushes, magma and campfires), the
+//! fire, lava, suffocation, the void, the world border, cactus, sweet berry bushes, magma and
+//! campfires), the
 //! hurt cooldown, and the status effects (see `effects`).
 //!
 //! `SurvivalPlugin` adds all of them. Each part has a flag, so a minigame can keep only the parts
@@ -46,6 +47,8 @@ pub enum Difficulty {
 /// - `suffocation`: damage in a solid block.
 /// - `void_damage`: damage below the world. Entities with no health fall out of the world and
 ///   are removed.
+/// - `border_damage`: damage to players outside the world border, past its safe zone (see
+///   `scaffolding_core::instance::border`).
 /// - `contact_damage`: cactus, sweet berry bushes, magma blocks and campfires.
 /// - `freezing`: powder snow freezes players and mobs (see `environment`).
 /// - `frost_walker`: Frost Walker boots freeze water into frosted ice, which melts later (see
@@ -64,6 +67,7 @@ pub struct SurvivalPlugin {
 	pub fire_damage: bool,
 	pub suffocation: bool,
 	pub void_damage: bool,
+	pub border_damage: bool,
 	pub contact_damage: bool,
 	pub freezing: bool,
 	pub frost_walker: bool,
@@ -83,6 +87,7 @@ impl Default for SurvivalPlugin {
 			fire_damage: true,
 			suffocation: true,
 			void_damage: true,
+			border_damage: true,
 			contact_damage: true,
 			freezing: true,
 			frost_walker: true,
@@ -109,6 +114,7 @@ impl SurvivalPlugin {
 			fire_damage: false,
 			suffocation: false,
 			void_damage: false,
+			border_damage: false,
 			contact_damage: false,
 			freezing: false,
 			frost_walker: false,
@@ -162,6 +168,11 @@ impl SurvivalPlugin {
 		self
 	}
 
+	pub fn border_damage(mut self, on: bool) -> Self {
+		self.border_damage = on;
+		self
+	}
+
 	pub fn contact_damage(mut self, on: bool) -> Self {
 		self.contact_damage = on;
 		self
@@ -188,7 +199,7 @@ impl SurvivalPlugin {
 	}
 
 	fn environment_on(&self) -> bool {
-		self.drowning || self.fire_damage || self.suffocation || self.void_damage || self.contact_damage || self.fall_damage || self.freezing
+		self.drowning || self.fire_damage || self.suffocation || self.void_damage || self.border_damage || self.contact_damage || self.fall_damage || self.freezing
 	}
 }
 

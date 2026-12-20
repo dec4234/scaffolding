@@ -7,11 +7,14 @@
 //!   dimensions/<namespace>/<path>/region/   the region files of each dimension (Anvil)
 //!   players/data/<uuid>.dat                 player data (gzip NBT)
 //!   data/minecraft/maps/<id>.dat            maps, and last_id.dat (see `crate::maps`)
+//!   dimensions/<namespace>/<path>/data/minecraft/world_border.dat
+//!                                           the world border of each dimension
 //! ```
 
 pub mod anvil;
 pub mod level_dat;
 pub mod player_data;
+pub mod world_border;
 
 use crate::storage::player_data::PlayerDataStorage;
 use flate2::Compression;

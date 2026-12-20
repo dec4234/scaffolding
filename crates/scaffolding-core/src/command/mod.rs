@@ -34,7 +34,7 @@ use crate::game::GameContext;
 use crate::item::ItemPredicate;
 use crate::player::{PlayerId, Vec3};
 use crate::text::{TextColor, TextComponent};
-use argument::{ItemArgument, PlayerArgument, PositionArgument, ResourceOrTagArgument, TimeArgument};
+use argument::{ItemArgument, PlayerArgument, PositionArgument, ResourceOrTagArgument, TimeArgument, Vec2Argument};
 use log::info;
 use sandstone::game::command::{CommandGraph, CommandSource, EnumArgument, NodeId, Suggestion, ask_server};
 use sandstone::protocol::packets::{CommandsGraphPacket, Packet, SystemChatMessagePacket};
@@ -295,6 +295,14 @@ impl Arguments {
 		}
 	}
 
+	/// The X and Z of a `Vec2` argument.
+	pub fn vec2(&self, name: &str) -> Option<(f64, f64)> {
+		match self.get(name)? {
+			ArgumentValue::Vec2(x, z) => Some((*x, *z)),
+			_ => None,
+		}
+	}
+
 	/// The protocol ID of an `Item` argument.
 	pub fn item(&self, name: &str) -> Option<i32> {
 		match self.get(name)? {
@@ -492,6 +500,7 @@ impl Commands {
 			} => match ty {
 				ArgumentType::Player => g.add_typed_argument(parent, name, PlayerArgument),
 				ArgumentType::Position => g.add_typed_argument(parent, name, PositionArgument),
+				ArgumentType::Vec2 => g.add_typed_argument(parent, name, Vec2Argument),
 				ArgumentType::Item => g.add_typed_argument(
 					parent,
 					name,

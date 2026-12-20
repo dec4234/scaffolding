@@ -52,18 +52,21 @@ pub use survival::SurvivalPlugin;
 use crate::storage::LevelStorage;
 use crate::storage::anvil::AnvilChunkLoader;
 use crate::storage::level_dat::{LevelData, SessionLock, WorldSpawn};
+use crate::storage::world_border;
 #[cfg(feature = "world-generation")]
 use crate::worldgen::structure::template::StructureTemplates;
 use log::{error, info, warn};
 use sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, END_STONE, GRASS_BLOCK, NETHERRACK};
 use scaffolding_core::event::{InstanceSave, PlayerPreJoin, PlayerRespawn};
 use scaffolding_core::instance::SpawnPoint;
+use scaffolding_core::instance::border::WorldBorder;
 use scaffolding_core::instance::dimension::{DimensionKey, DimensionType};
 #[cfg(feature = "world-generation")]
 use scaffolding_core::instance::generator::ChunkGenerator;
 use scaffolding_core::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding_core::{GameContext, Instance, InstanceId, Plugin, Priority, SavePolicy};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 #[cfg(feature = "world-generation")]
 use std::sync::Arc;
 
@@ -216,6 +219,7 @@ impl LevelPlugin {
 			None => LevelData::new(storage.root().file_name().and_then(|n| n.to_str()).unwrap_or("world")),
 		};
 
+		let mut loaded_borders = HashSet::new();
 		let instances = make_instances(level_data.seed)
 			.into_iter()
 			.map(|instance| {
@@ -235,6 +239,15 @@ impl LevelPlugin {
 						yaw: spawn.yaw,
 					};
 				}
+				let border_path = storage.world_border_path(&key);
+				match world_border::read(&border_path) {
+					Ok(Some(border)) => {
+						instance.set_world_border(border);
+						loaded_borders.insert(key);
+					}
+					Ok(None) => {}
+					Err(e) => error!("Cannot read {}, so the dimension has the default world border: {e:#}", border_path.display()),
+				}
 				instance
 			})
 			.collect();
@@ -247,6 +260,8 @@ impl LevelPlugin {
 				start_time: level_data.time,
 				level_data,
 				start_tick: 0,
+				loaded_borders,
+				saved_borders: HashMap::new(),
 				stopping: false,
 				_lock: lock,
 			}),
@@ -269,6 +284,10 @@ pub struct VanillaLevel {
 	/// The `Time` of `level.dat` and the server tick at the start.
 	start_time: i64,
 	start_tick: u64,
+	/// The dimensions whose world border came from a file.
+	loaded_borders: HashSet<DimensionKey>,
+	/// The revision of the world border of each instance in its file (`WorldBorder::revision`).
+	saved_borders: HashMap<InstanceId, u64>,
 	/// True after `on_disable`: the shutdown wrote `level.dat`, so a later save does not write it.
 	stopping: bool,
 	_lock: SessionLock,
@@ -311,6 +330,18 @@ impl VanillaLevel {
 		data
 	}
 
+	/// The world border file of a vanilla instance, and a copy of the border, if the file is
+	/// old: the border changed since the last save, or it moves (vanilla saves a moving border
+	/// with each save).
+	fn border_to_save(&self, ctx: &GameContext, instance: InstanceId) -> Option<(PathBuf, WorldBorder)> {
+		let (key, _) = self.dimensions.iter().find(|(_, id)| **id == instance)?;
+		let border = ctx.instances.get(instance)?.world_border();
+		if !border.is_moving() && self.saved_borders.get(&instance) == Some(&border.revision()) {
+			return None;
+		}
+		Some((self.storage.world_border_path(key), border.clone()))
+	}
+
 	/// Put a new player in the default instance. The core already used the saved data of a
 	/// player who was here before. Returns true if the player goes to the world spawn.
 	fn pre_join(&self, join: &mut PlayerPreJoin) -> bool {
@@ -347,7 +378,13 @@ impl Plugin for LevelPlugin {
 				warn!("Two vanilla instances have the dimension key {key}, so the second one is not used");
 				continue;
 			}
-			level.dimensions.insert(key, ctx.instances.add(instance));
+			let loaded = level.loaded_borders.contains(&key);
+			let revision = instance.world_border().revision();
+			let id = ctx.instances.add(instance);
+			if loaded {
+				level.saved_borders.insert(id, revision);
+			}
+			level.dimensions.insert(key, id);
 		}
 		level.default_instance = level.dimensions.get(&DimensionKey::overworld()).or(level.dimensions.values().next()).copied();
 		level.start_tick = ctx.tick;
@@ -395,12 +432,51 @@ impl Plugin for LevelPlugin {
 				},
 			);
 		});
+		// Write the world border of a dimension with each save of its instance, if the file is
+		// old.
+		ctx.events.on(|ctx: &mut GameContext, e: &mut InstanceSave| {
+			let Some(level) = ctx.resources.get::<VanillaLevel>() else { return };
+			if level.stopping {
+				return;
+			}
+			let instance = e.instance;
+			let Some((path, border)) = level.border_to_save(ctx, instance) else { return };
+			if let Some(level) = ctx.resources.get_mut::<VanillaLevel>() {
+				level.saved_borders.insert(instance, border.revision());
+			}
+			ctx.scheduler.spawn_async_then(
+				async move {
+					let shown = path.display().to_string();
+					let result = tokio::task::spawn_blocking(move || world_border::write(&path, &border).map_err(|e| format!("{e:#}"))).await;
+					(shown, result)
+				},
+				move |ctx, (path, result)| {
+					let error = match result {
+						Ok(Ok(())) => return,
+						Ok(Err(e)) => e,
+						Err(e) => e.to_string(),
+					};
+					error!("Cannot save {path}: {error}");
+					// The next save tries again.
+					if let Some(level) = ctx.resources.get_mut::<VanillaLevel>() {
+						level.saved_borders.remove(&instance);
+					}
+				},
+			);
+		});
 	}
 
 	fn on_disable(&mut self, ctx: &mut GameContext) {
 		let Some(level) = ctx.resources.get::<VanillaLevel>() else { return };
 		if let Err(e) = level.level_data(ctx).write(&level.storage.level_dat()) {
 			error!("Cannot save level.dat: {e:#}");
+		}
+		for &instance in level.dimensions.values() {
+			if let Some((path, border)) = level.border_to_save(ctx, instance)
+				&& let Err(e) = world_border::write(&path, &border)
+			{
+				error!("Cannot save {}: {e:#}", path.display());
+			}
 		}
 		if let Some(level) = ctx.resources.get_mut::<VanillaLevel>() {
 			level.stopping = true;

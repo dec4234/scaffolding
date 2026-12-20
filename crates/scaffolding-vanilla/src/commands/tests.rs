@@ -319,6 +319,62 @@ fn time_set_add_and_query() {
 }
 
 #[test]
+fn worldborder_changes_the_border_of_the_instance() {
+	let (mut ctx, players) = setup(&["Alex"]);
+	let alex = players[0].0;
+	let instance = ctx.players.get(alex).unwrap().instance();
+	let border = |ctx: &GameContext| ctx.instances.get(instance).unwrap().world_border().clone();
+	let run = |ctx: &mut GameContext, command: &str| ctx.execute_remote_command(command);
+
+	assert_eq!(run(&mut ctx, "worldborder get"), ["The world border is currently 59999968 block(s) wide"]);
+	assert_eq!(run(&mut ctx, "worldborder set 100"), ["Set the world border to 100.0 block(s) wide"]);
+	assert_eq!(run(&mut ctx, "worldborder set 100"), ["Nothing changed. The world border is already that size"]);
+	assert_eq!(run(&mut ctx, "worldborder set 0.5"), ["World border cannot be smaller than 1 block wide"]);
+	assert!(run(&mut ctx, "worldborder set 60000000")[0].contains("must not be more than"));
+	assert_eq!(run(&mut ctx, "worldborder add -50 10s"), ["Shrinking the world border to 50.0 block(s) wide over 10.00 second(s)"]);
+	assert_eq!((border(&ctx).target_size(), border(&ctx).remaining_ticks()), (50.0, 200));
+	// `add` with a time adds the time to the ticks that are left.
+	assert_eq!(run(&mut ctx, "worldborder add 10 100"), ["Growing the world border to 110.0 block(s) wide over 15.00 second(s)"]);
+	assert_eq!((border(&ctx).target_size(), border(&ctx).remaining_ticks()), (110.0, 300));
+	assert_eq!(run(&mut ctx, "worldborder add 5"), ["Set the world border to 105.0 block(s) wide"]);
+	assert!(!border(&ctx).is_moving());
+
+	// A whole number is the center of the block.
+	assert_eq!(run(&mut ctx, "worldborder center 10 -20"), ["Set the center of the world border to 10.50, -19.50"]);
+	assert_eq!(run(&mut ctx, "worldborder center 10.5 -19.5"), ["Nothing changed. The world border is already centered there"]);
+	assert_eq!(run(&mut ctx, "worldborder center 30000000 0"), ["World border cannot be further out than 2.9999984E7 blocks"]);
+	assert_eq!(run(&mut ctx, "worldborder center ~ ~")[0], "Relative coordinates (~) need a player as the sender");
+	assert_eq!(run(&mut ctx, "worldborder center 1")[0], "Incomplete (expected 2 coordinates)");
+	assert_eq!((border(&ctx).center_x(), border(&ctx).center_z()), (10.5, -19.5));
+
+	assert_eq!(run(&mut ctx, "worldborder damage amount 1"), ["Set the world border damage to 1.00 per block each second"]);
+	assert_eq!(run(&mut ctx, "worldborder damage amount 1"), ["Nothing changed. The world border damage is already that amount"]);
+	assert_eq!(run(&mut ctx, "worldborder damage buffer 2.5"), ["Set the world border damage buffer to 2.50 block(s)"]);
+	assert!(run(&mut ctx, "worldborder damage buffer -1")[0].contains("must not be less than"));
+	assert_eq!(run(&mut ctx, "worldborder warning distance 8"), ["Set the world border warning distance to 8 block(s)"]);
+	assert_eq!(run(&mut ctx, "worldborder warning time 10s"), ["Set the world border warning time to 10.00 second(s)"]);
+	assert_eq!(
+		run(&mut ctx, "worldborder warning time 200"),
+		["Nothing changed. The world border warning is already that amount of time"]
+	);
+	let b = border(&ctx);
+	assert_eq!((b.damage_per_block(), b.safe_zone(), b.warning_blocks(), b.warning_time()), (1.0, 2.5, 8, 200));
+}
+
+#[test]
+fn worldborder_center_is_relative_to_the_player() {
+	let (mut ctx, players) = setup(&["Alex"]);
+	let alex = players[0].0;
+	let instance = ctx.players.get(alex).unwrap().instance();
+	ctx.execute_command(CommandSender::Player(alex), "worldborder center 3 3");
+	assert_eq!(ctx.instances.get(instance).unwrap().world_border().center_x(), 0.0, "level 0 cannot use it");
+	ctx.set_permission_level(alex, 2);
+	ctx.execute_command(CommandSender::Player(alex), "worldborder center ~ ~5");
+	let border = ctx.instances.get(instance).unwrap().world_border();
+	assert_eq!((border.center_x(), border.center_z()), (0.5, 5.5));
+}
+
+#[test]
 fn time_needs_level_2() {
 	let (mut ctx, players) = setup(&["Alex"]);
 	let alex = players[0].0;

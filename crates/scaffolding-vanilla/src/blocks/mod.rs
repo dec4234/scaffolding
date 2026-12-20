@@ -212,7 +212,8 @@ pub fn register(rules: &mut PlacementRules) -> usize {
 						attached::HangingSignRule {
 							wall: wall.default_id,
 						},
-					) as usize + rules.register(&wall_name, attached::WallHangingSignRule) as usize
+					) as usize
+						+ rules.register(&wall_name, attached::WallHangingSignRule) as usize
 				}
 				None => 0,
 			}

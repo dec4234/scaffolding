@@ -111,7 +111,8 @@ impl GameContext {
 		let Some(player) = self.players.get(id) else { return };
 		let instance_id = player.instance;
 		let Some(block) = self.instances.get(instance_id).and_then(|i| i.get_block(pos)) else { return };
-		if is_air(block) || !within_reach(player, pos) || !player.chunks.has(ChunkPos::of_block(pos.x, pos.z)) {
+		let outside_border = self.instances.get(instance_id).is_some_and(|i| !i.world_border().contains_block(pos));
+		if is_air(block) || outside_border || !within_reach(player, pos) || !player.chunks.has(ChunkPos::of_block(pos.x, pos.z)) {
 			self.resend_blocks(id, &[pos]);
 			return;
 		}
@@ -153,6 +154,15 @@ impl GameContext {
 		let against = BlockPos::from_position(&p.location);
 		let target = against.relative(p.face);
 		let cursor = Vec3::new(p.cursor_position_x as f64, p.cursor_position_y as f64, p.cursor_position_z as f64);
+		// Vanilla `mayInteract`: no use of a block outside the world border.
+		if let Some(player) = self.players.get_mut(id)
+			&& self.instances.get(player.instance).is_some_and(|i| !i.world_border().contains_block(against))
+		{
+			let slot = player.hand_slot(hand);
+			player.resync_slot(slot);
+			self.resend_blocks(id, &[against, target]);
+			return;
+		}
 		if self.events.has_listeners::<PlayerInteractBlock>()
 			&& let Some(player) = self.players.get(id)
 			&& let Some(block) = self.instances.get(player.instance).and_then(|i| i.get_block(against))
@@ -267,7 +277,7 @@ impl GameContext {
 		} else {
 			against.relative(face)
 		};
-		if !within_reach(player, against) || !player.chunks.has(ChunkPos::of_block(target.x, target.z)) {
+		if !within_reach(player, against) || !player.chunks.has(ChunkPos::of_block(target.x, target.z)) || !instance.world_border().contains_block(target) {
 			return false;
 		}
 		if !replace_clicked && !instance.get_block(target).is_some_and(can_replace) && !rule_replaces(target, false) {
@@ -683,6 +693,71 @@ mod tests {
 		hold(&mut ctx, player, "minecraft:torch");
 		click(&mut ctx, player, BlockPos::new(0, -61, 0), BlockFace::Top, 2);
 		assert_eq!(ctx.instances.get(a).unwrap().get_block(feet), block_for_item(item_by_name("minecraft:torch").unwrap()));
+	}
+
+	#[test]
+	fn players_change_no_blocks_outside_the_world_border() {
+		use crate::instance::border::WorldBorder;
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		// The edges are X and Z -2 and 2: the blocks from X 2 are outside.
+		ctx.instances.get_mut(a).unwrap().set_world_border(WorldBorder::with_center_and_size(0.0, 0.0, 4.0));
+		let block = |ctx: &GameContext, pos: BlockPos| ctx.instances.get(a).unwrap().get_block(pos);
+
+		let outside = BlockPos::new(2, -61, 0);
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, outside, 1);
+		assert_eq!(block(&ctx, outside), Some(STONE));
+		ctx.sync_blocks();
+		let sent = packets(&mut rx);
+		assert_eq!(block_updates(&sent), [(outside, STONE)], "the client gets the block again");
+		assert_eq!(ack(&sent), Some(1));
+
+		hold(&mut ctx, player, "minecraft:stone");
+		click(&mut ctx, player, outside, BlockFace::Top, 2);
+		assert_eq!(block(&ctx, BlockPos::new(2, -60, 0)), Some(AIR), "the clicked block is outside");
+		let inside = BlockPos::new(1, -60, 0);
+		click(&mut ctx, player, BlockPos::new(1, -61, 0), BlockFace::Top, 3);
+		assert_eq!(block(&ctx, inside), Some(STONE));
+		click(&mut ctx, player, inside, BlockFace::East, 4);
+		assert_eq!(block(&ctx, BlockPos::new(2, -60, 0)), Some(AIR), "the new block is outside");
+
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, inside, 5);
+		assert_eq!(block(&ctx, inside), Some(AIR));
+	}
+
+	#[test]
+	fn the_world_border_goes_to_the_client_after_a_change() {
+		use crate::instance::border::WorldBorder;
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		let borders = |sent: Vec<Packet>| -> Vec<(f64, f64, i64, i32)> {
+			sent.into_iter()
+				.filter_map(|p| match p {
+					Packet::InitializeWorldBorder(p) => Some((p.old_diameter, p.new_diameter, p.speed.0, p.warning_time.0)),
+					_ => None,
+				})
+				.collect()
+		};
+		ctx.sync_world_border();
+		assert_eq!(
+			borders(packets(&mut rx)),
+			[(crate::instance::border::MAX_SIZE, crate::instance::border::MAX_SIZE, 0, 300)],
+			"the first border"
+		);
+		ctx.sync_world_border();
+		assert!(borders(packets(&mut rx)).is_empty(), "no change");
+
+		let mut border = WorldBorder::with_center_and_size(5.0, 5.0, 100.0);
+		border.lerp_size_to(50.0, 10);
+		ctx.instances.get_mut(a).unwrap().set_world_border(border);
+		ctx.sync_world_border();
+		// The border moved one tick before the sync.
+		assert_eq!(borders(packets(&mut rx)), [(95.0, 50.0, 9, 300)]);
+		for _ in 0..3 {
+			ctx.sync_world_border();
+		}
+		assert!(borders(packets(&mut rx)).is_empty(), "the client moves the border itself");
+		assert_eq!(ctx.instances.get(a).unwrap().world_border().size(), 80.0);
 	}
 
 	#[test]

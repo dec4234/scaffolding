@@ -1,5 +1,5 @@
-//! The damage of the world: drowning, fire and lava, suffocation, the void, cactus, sweet berry
-//! bushes, magma blocks, campfires and powder snow. It also stops the fall distance in water, in
+//! The damage of the world: drowning, fire and lava, suffocation, the void, the world border,
+//! cactus, sweet berry bushes, magma blocks, campfires and powder snow. It also stops the fall distance in water, in
 //! powder snow, on ladders and in cobwebs.
 //!
 //! - Respiration on the helmet makes the air last longer (vanilla: each level is a chance that
@@ -437,6 +437,17 @@ fn alive(ctx: &GameContext, target: EntityRef) -> bool {
 	ctx.health(target).is_some_and(|h| !h.is_dead())
 }
 
+/// The damage of the world border to a target, or `None` in the border or in the safe zone.
+fn border_damage(world: &Instance, t: &Target) -> Option<f32> {
+	let border = world.world_border();
+	if border.contains_box(&Aabb::of_entity(t.position, t.width, t.height)) {
+		return None;
+	}
+	let past_safe_zone = border.distance_to_border(t.position.x, t.position.z) + border.safe_zone();
+	let per_block = border.damage_per_block();
+	(past_safe_zone < 0.0 && per_block > 0.0).then(|| ((-past_safe_zone * per_block).floor() as i32).max(1) as f32)
+}
+
 fn tick_target(ctx: &mut GameContext, rules: &SurvivalPlugin, t: &Target) {
 	let target = t.target;
 	let mut state = attachments(ctx, target).and_then(|a| a.get::<EnvState>()).copied().unwrap_or_default();
@@ -523,6 +534,17 @@ fn tick_target(ctx: &mut GameContext, rules: &SurvivalPlugin, t: &Target) {
 
 	if rules.suffocation && c.suffocating && alive(ctx, target) {
 		damage(ctx, target, 1.0, DamageType::IN_WALL);
+	}
+
+	// Vanilla `LivingEntity.baseTick`: a player who is not in a wall and is outside the world
+	// border takes damage for each block past the safe zone (at least 1).
+	if rules.border_damage
+		&& t.player
+		&& t.takes_damage
+		&& !c.suffocating
+		&& let Some(amount) = ctx.instances.get(t.instance).and_then(|world| border_damage(world, t))
+	{
+		damage(ctx, target, amount, DamageType::OUTSIDE_BORDER);
 	}
 
 	if rules.contact_damage {

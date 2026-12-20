@@ -283,12 +283,16 @@ pub fn is_top_face_full(state: i32) -> bool {
 /// The position for a player at the world spawn of an instance. Vanilla
 /// (`PlayerSpawnFinder.getOverworldRespawnPos`) does not use the Y of the world spawn in a
 /// dimension with no ceiling: the player stands on the highest block with a full top face in the
-/// spawn column. This loads the spawn chunk.
+/// spawn column. This loads the spawn chunk. A spawn outside the world border moves to the
+/// nearest block inside it.
 ///
 /// The result is the spawn point itself in the nether, and when the column has a liquid above
 /// the highest full block or has no full block.
 pub fn world_spawn_position(world: &mut Instance) -> Vec3 {
-	let spawn = world.spawn;
+	let mut spawn = world.spawn;
+	// Vanilla `getWorldBorderAdjustedRespawnData`: the spawn is inside the world border.
+	let inside = world.world_border().clamp_block(BlockPos::new(spawn.x, spawn.y, spawn.z));
+	(spawn.x, spawn.z) = (inside.x, inside.z);
 	if world.dimension_type.name == DimensionType::THE_NETHER.name {
 		return spawn.position();
 	}
