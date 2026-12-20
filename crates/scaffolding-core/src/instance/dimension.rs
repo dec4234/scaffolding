@@ -67,6 +67,10 @@ impl Display for DimensionKey {
 
 /// The rules of a dimension. These values must match the `minecraft:dimension_type` registry entry
 /// that the client has, or the client reads the chunk data wrong.
+///
+/// Use the vanilla constants, or add a custom type with `ctx.registries.register_dimension_type`
+/// (see `registry::CustomDimensionType`). Do not change the fields of a type: the client has the
+/// registry values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DimensionType {
 	/// The entry in the `minecraft:dimension_type` registry.
@@ -77,6 +81,10 @@ pub struct DimensionType {
 	pub height: i32,
 	pub sea_level: i32,
 	pub has_skylight: bool,
+	/// The protocol ID in the `minecraft:dimension_type` registry.
+	registry_id: i32,
+	/// The entry in the `minecraft:world_clock` registry, or `None` for a fixed time.
+	clock: Option<&'static str>,
 }
 
 impl DimensionType {
@@ -86,6 +94,8 @@ impl DimensionType {
 		height: 384,
 		sea_level: 63,
 		has_skylight: true,
+		registry_id: 0,
+		clock: Some(DimensionKey::OVERWORLD),
 	};
 	pub const THE_NETHER: Self = Self {
 		name: "minecraft:the_nether",
@@ -93,6 +103,8 @@ impl DimensionType {
 		height: 256,
 		sea_level: 32,
 		has_skylight: false,
+		registry_id: 3,
+		clock: None,
 	};
 	pub const THE_END: Self = Self {
 		name: "minecraft:the_end",
@@ -100,35 +112,43 @@ impl DimensionType {
 		height: 256,
 		sea_level: 0,
 		has_skylight: false,
+		registry_id: 2,
+		clock: Some(DimensionKey::THE_END),
 	};
+
+	/// A custom type from `Registries::register_dimension_type`.
+	pub(crate) fn custom(name: &'static str, registry_id: i32, min_y: i32, height: i32, sea_level: i32, has_skylight: bool, clock: Option<&'static str>) -> Self {
+		Self {
+			name,
+			min_y,
+			height,
+			sea_level,
+			has_skylight,
+			registry_id,
+			clock,
+		}
+	}
 
 	/// The number of 16 block chunk sections from the bottom to the top.
 	pub fn section_count(&self) -> usize {
 		(self.height / 16) as usize
 	}
 
-	/// The index of this type in the vanilla `minecraft:dimension_type` registry. The login handler
-	/// sends that registry when the client has the `minecraft:core` pack.
+	/// The protocol ID of this type in the `minecraft:dimension_type` registry: the vanilla index
+	/// (the login handler sends that registry when the client has the `minecraft:core` pack), or
+	/// the ID of a custom type.
 	///
 	/// TODO: the fallback registry (`registry_generator::default()`) has only one dimension type.
 	/// A client without the core pack gets index 0 for every dimension.
 	pub fn registry_id(&self) -> i32 {
-		SYNCED_REGISTRIES
-			.iter()
-			.find(|(registry, _)| *registry == "minecraft:dimension_type")
-			.and_then(|(_, entries)| entries.iter().position(|e| *e == self.name))
-			.unwrap_or(0) as i32
+		self.registry_id
 	}
 
 	/// The index of the clock of this type in the vanilla `minecraft:world_clock` registry, or
 	/// `None` for a type with no clock (the nether has a fixed time). The end has its own clock,
-	/// and the other types use the overworld clock.
+	/// and the overworld uses the overworld clock.
 	pub fn clock_id(&self) -> Option<i32> {
-		let clock = match self.name {
-			DimensionKey::THE_NETHER => return None,
-			DimensionKey::THE_END => DimensionKey::THE_END,
-			_ => DimensionKey::OVERWORLD,
-		};
+		let clock = self.clock?;
 		SYNCED_REGISTRIES
 			.iter()
 			.find(|(registry, _)| *registry == "minecraft:world_clock")
@@ -152,9 +172,16 @@ mod tests {
 
 	#[test]
 	fn vanilla_registry_ids() {
-		assert_eq!(DimensionType::OVERWORLD.registry_id(), 0);
-		assert_eq!(DimensionType::THE_END.registry_id(), 2);
-		assert_eq!(DimensionType::THE_NETHER.registry_id(), 3);
+		let vanilla = |name: &str| {
+			SYNCED_REGISTRIES
+				.iter()
+				.find(|(registry, _)| *registry == "minecraft:dimension_type")
+				.and_then(|(_, entries)| entries.iter().position(|e| *e == name))
+				.unwrap() as i32
+		};
+		for t in [DimensionType::OVERWORLD, DimensionType::THE_NETHER, DimensionType::THE_END] {
+			assert_eq!(t.registry_id(), vanilla(t.name), "{}", t.name);
+		}
 	}
 
 	#[test]

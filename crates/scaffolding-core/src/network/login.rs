@@ -12,8 +12,11 @@
 //! are not valid, banned players, players not on the whitelist, duplicate logins, logins when the
 //! server is full and logins that a `LoginCheck` refuses, with a Login Disconnect packet.
 //!
-//! Sandstone handles the CONFIGURATION state. Scaffolding passes the initial Client Information
-//! to the game loop as a PLAY packet.
+//! The CONFIGURATION state uses the steps of sandstone: the brand and the known packs, then the
+//! registries with the custom entries (`ctx.damage_types`, `ctx.registries`). Scaffolding then
+//! sends the server links and the resource packs (`ctx.resource_packs`). `finish_configuration`
+//! waits until the client loaded the packs, and then finishes the configuration. Scaffolding
+//! passes the Client Information and the pack answers to the game loop as PLAY packets.
 
 use crate::config::{ForwardingMode, ServerConfig};
 use crate::network::ConnectionId;
@@ -28,7 +31,12 @@ use sandstone::network::server::server_login_impl::{DefaultServerLoginHandler, L
 #[cfg(feature = "velocity")]
 use sandstone::protocol::packets::LoginPluginRequestPacket;
 use sandstone::protocol::packets::packet_parts::ProtocolPropertyElement;
-use sandstone::protocol::packets::{ClientInformationPlayPacket, EncryptionRequestPacket, LoginDisconnectPacket, Packet};
+use crate::resource_pack::{PackStatus, ResourcePack, required_pack_kick_message};
+use sandstone::protocol::packets::{
+	AddResourcePackPacket, ClientInformationPacket, ClientInformationPlayPacket, ConfigDisconnectPacket, ConfigServerLinksPacket, EncryptionRequestPacket, KeepAlivePacket, LoginDisconnectPacket, Packet,
+	ResourcePackResponsePacket,
+};
+use std::time::Duration;
 use sandstone::protocol_types::datatypes::chat::TextComponent;
 #[cfg(feature = "velocity")]
 use sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -137,17 +145,32 @@ pub struct Handshake {
 
 /// The result of a login.
 pub enum LoginResult {
-	/// The player is in the PLAY state. Keep the guard until the connection closes.
-	/// `client_information` is the Client Information of the CONFIGURATION state, as a PLAY packet.
-	/// `address` is the address of the player: the forwarded address behind a proxy.
+	/// The player is in the CONFIGURATION state, and has the registries. Keep the guard until the
+	/// connection closes. Call `finish_configuration` with `configuration` to get to the PLAY
+	/// state. `address` is the address of the player: the forwarded address behind a proxy.
 	Accepted {
 		profile: GameProfile,
 		guard: SessionGuard,
-		client_information: Option<Box<Packet>>,
+		configuration: Box<Configuration>,
 		address: SocketAddr,
 	},
 	/// The server sent a Login Disconnect packet. The log has the reason.
 	Refused,
+}
+
+/// The rest of the CONFIGURATION state: the packs to wait for.
+pub struct Configuration {
+	handler: DefaultServerLoginHandler,
+	client_information: Option<ClientInformationPacket>,
+	packs: Vec<ResourcePack>,
+}
+
+/// The end of the configuration: the packets for the game loop, as PLAY packets.
+pub struct Configured {
+	/// The latest Client Information.
+	pub client_information: Option<Box<Packet>>,
+	/// The answers of the client to the resource packs.
+	pub pack_responses: Vec<Packet>,
 }
 
 /// Check the profile against the bans, the whitelist, the login checks of the plugins, the open
@@ -197,11 +220,13 @@ async fn refuse(conn: &mut CraftConnection, id: ConnectionId, reason: impl Into<
 /// game loop sends Login (play) and the rest of the join packets (see `game::join`).
 pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<SharedState>, handshake: &Handshake) -> Result<LoginResult, NetworkError> {
 	let config = &shared.config;
+	let mut extra_registry_entries = shared.damage_types.registry_entries();
+	extra_registry_entries.extend(shared.registries.registry_entries());
 	let handler = DefaultServerLoginHandler {
 		should_authenticate_with_mojang: false,
 		compression_threshold: config.compression_threshold,
-		server_brand: "scaffolding".into(),
-		extra_registry_entries: shared.damage_types.registry_entries(),
+		server_brand: config.server_brand.clone(),
+		extra_registry_entries,
 		..Default::default()
 	};
 
@@ -257,7 +282,79 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 	handler.finish_login(conn, &to_login_profile(&profile)).await?;
 	debug!("Connection {id} is in the configuration state");
 
-	let client_information = handler.handle_configuration(conn).await?.map(|packet| {
+	let start = handler.start_configuration(conn).await?;
+	handler.send_registries(conn, start.client_has_core_pack).await?;
+	let links = shared.server_links.list();
+	if !links.is_empty() {
+		conn.send_packet(ConfigServerLinksPacket::new(crate::links::to_protocol(&links))).await?;
+	}
+	let packs = shared.resource_packs.list();
+	for pack in &packs {
+		conn.send_packet(AddResourcePackPacket::new(pack.spec())).await?;
+	}
+
+	Ok(LoginResult::Accepted {
+		profile,
+		guard,
+		configuration: Box::new(Configuration {
+			handler,
+			client_information: start.client_information,
+			packs,
+		}),
+		address,
+	})
+}
+
+/// The time between two keep-alives while the client loads the packs. The client disconnects
+/// after 15 seconds with no packet from the server.
+const PACK_KEEP_ALIVE: Duration = Duration::from_secs(5);
+
+/// Wait until the client loaded each resource pack of the login, then finish the configuration.
+/// `None` if a required pack failed: the client got a Disconnect.
+///
+/// The caller limits the time (`[resource_packs] timeout_secs` of the config).
+pub async fn finish_configuration(conn: &mut CraftConnection, id: ConnectionId, configuration: Box<Configuration>) -> Result<Option<Configured>, NetworkError> {
+	let Configuration {
+		handler,
+		mut client_information,
+		packs,
+	} = *configuration;
+	let mut pending: Vec<&ResourcePack> = packs.iter().collect();
+	let mut pack_responses = Vec::new();
+	let mut keep_alive = tokio::time::interval(PACK_KEEP_ALIVE);
+	keep_alive.tick().await;
+	let mut keep_alive_id = 0i64;
+	while !pending.is_empty() {
+		let packet = tokio::select! {
+			packet = conn.receive_packet() => packet?,
+			_ = keep_alive.tick() => {
+				keep_alive_id += 1;
+				conn.send_packet(Packet::KeepAlive(KeepAlivePacket::new(keep_alive_id))).await?;
+				continue;
+			}
+		};
+		match packet {
+			Packet::ConfigResourcePackResponse(response) => {
+				pack_responses.push(Packet::ResourcePackResponse(ResourcePackResponsePacket::new(response.uuid, response.result)));
+				let Some(status) = PackStatus::from_id(response.result.0) else { continue };
+				let Some(index) = pending.iter().position(|p| p.id == response.uuid) else { continue };
+				if !status.is_final() {
+					continue;
+				}
+				let pack = pending.remove(index);
+				if pack.required && status.is_failure() {
+					info!("Refused login on connection {id} ({}): no required resource pack {} ({status:?})", conn.socket_addr, pack.url);
+					conn.send_packet(ConfigDisconnectPacket::new(required_pack_kick_message())).await?;
+					return Ok(None);
+				}
+			}
+			Packet::ClientInformation(packet) => client_information = Some(packet),
+			Packet::ServerboundPluginMessage(_) | Packet::ServerboundKeepAliveConfig(_) | Packet::ConfigPong(_) | Packet::CookieResponse(_) => {}
+			other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected resource pack response packet, got {other:?}"))),
+		}
+	}
+
+	let client_information = handler.finish_configuration(conn, client_information).await?.map(|packet| {
 		Box::new(Packet::ClientInformationPlay(ClientInformationPlayPacket::new(
 			packet.locale,
 			packet.view_distance,
@@ -270,13 +367,10 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 			packet.particle_status,
 		)))
 	});
-
-	Ok(LoginResult::Accepted {
-		profile,
-		guard,
+	Ok(Some(Configured {
 		client_information,
-		address,
-	})
+		pack_responses,
+	}))
 }
 
 /// Receive Login Start and give the name in it.

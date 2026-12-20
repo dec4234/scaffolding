@@ -206,7 +206,7 @@ RCON and query are in the `rcon` feature of `scaffolding` (see PLAN.md).
 1. Optional: a small HTTP admin API (JSON) as an alternative to RCON, for web panels. Do this
    only if a user asks for it. `GameContext::execute_remote_command` gives the output.
 
-## Milestone 19: Custom content and registries
+## Milestone 19: Custom content and registries (done)
 
 1. Extend configuration-phase registration beyond custom damage types to dimension types,
    biomes, chat types, enchantments, painting variants, wolf and cat variants, and trim materials
@@ -220,7 +220,36 @@ RCON and query are in the `rcon` feature of `scaffolding` (see PLAN.md).
 Done when: a plugin adds a custom biome with a custom sky color and a custom item with its own
 model from a required resource pack.
 
-## Milestone 20: Permissions
+All items are done:
+1. The `registry` module of the core: `ctx.registries` (`Registries`) with typed builders
+   (`CustomBiome`, `CustomDimensionType`, `CustomChatType`, `CustomPaintingVariant`) and
+   `register_*` methods for enchantments, wolf and cat variants, and trim materials and
+   patterns. A custom dimension type gives a `DimensionType` with its own registry ID and clock.
+   The registry is frozen after `Plugin::enable`, as for the damage types.
+2. The `resource_pack` module: `ResourcePack`, `ctx.resource_packs` (sent in the configuration
+   state; the login waits until the client loaded them, with keep-alives and
+   `[resource_packs] timeout_secs`), `Player::send_resource_pack`, the `ResourcePackStatus`
+   event, and a kick for a required pack that failed. The `pack-server` feature adds
+   `ResourcePacks::host_folder` and the pack web server (`[resource_packs] port`).
+3. `item::custom`: `CustomItem`, `ctx.custom_items`, `ItemStack::custom_item_id` and
+   `ctx.on_custom_item_use`.
+4. `server_brand` and `[[server_links]]` in the config, `ctx.set_server_links` and
+   `Player::send_server_links`.
+
+The `custom_content` example meets the done condition. It was checked with a 26.3 client: the
+prompt, the kick after a decline, the pink sky, the biome name, the ruby model, the item use,
+the brand and the links. Sandstone changes: `AddResourcePackSpec` has public fields and a text
+component prompt (the two add resource pack packets are `boxed`), and `handle_configuration` is
+split into `start_configuration`, `send_registries` and `finish_configuration`.
+
+Follow-ups:
+- Custom entries assume the `minecraft:core` pack on the client (every vanilla client has it).
+  A client without it gets the minimal registries, where the custom IDs are wrong.
+- The map file (`instance::map`) and the Anvil storage keep biomes by vanilla name, so a custom
+  biome is saved as plains.
+- At most 63 custom biomes: the direct biome palette of the chunk packets has 7 bits.
+
+## Milestone 20: Permissions (done)
 
 1. A small permission API in the core: `sender.has_permission("node")`, with wildcards.
 2. A default provider: groups and players in a TOML file, op levels for the vanilla commands.

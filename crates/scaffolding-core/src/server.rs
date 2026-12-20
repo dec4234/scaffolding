@@ -71,6 +71,10 @@ impl Server {
 		if !self.config.timings.port.trim().is_empty() {
 			warn!("The timings port is set in the config, but Scaffolding was built without the `timings` feature");
 		}
+		#[cfg(feature = "pack-server")]
+		let pack_web = crate::resource_pack::start_web_server(&shared.resource_packs, &self.config.resource_packs).await?;
+		#[cfg(not(feature = "pack-server"))]
+		crate::resource_pack::warn_no_web_server(&self.config.resource_packs);
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
 		let mut game = Game::new(self.config, shared.clone(), self.plugins);
@@ -118,6 +122,8 @@ impl Server {
 		drop(remote);
 		#[cfg(feature = "timings")]
 		drop(timings_web);
+		#[cfg(feature = "pack-server")]
+		drop(pack_web);
 
 		// Give the connections time to send the kick message.
 		let closed = tokio::time::timeout(CONNECTION_CLOSE_TIMEOUT, async { while connections.join_next().await.is_some() {} }).await;

@@ -12,7 +12,7 @@ log.workspace = true
 serde.workspace = true
 toml.workspace = true
 anyhow.workspace = true
-uuid = { workspace = true, features = ["v4"] }
+uuid = { workspace = true, features = ["v3", "v4"] }
 slotmap.workspace = true
 flate2.workspace = true
 serde_json.workspace = true
@@ -24,6 +24,9 @@ sysinfo = { workspace = true, optional = true }
 # For the map pictures.
 image = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
+# For the pack web server.
+zip = { workspace = true, optional = true }
+sha1 = { workspace = true, optional = true }
 
 [features]
 default = ["velocity", "timings"]
@@ -40,5 +43,8 @@ timings = ["dep:sysinfo"]
 # Map pictures (`ui::MapPicture`): decode PNG, JPEG, GIF, WebP and BMP images, and download them
 # over HTTP or HTTPS. It adds the image and reqwest crates.
 images = ["dep:image", "dep:reqwest"]
+# The pack web server: `ResourcePacks::host_folder` zips a resource pack folder, and the server
+# hosts it on `[resource_packs] port` of the config. It adds the zip and sha1 crates.
+pack-server = ["dep:zip", "dep:sha1"]
 # `testing`: a game context, test players and one tick, for the tests of plugins.
 testing = []

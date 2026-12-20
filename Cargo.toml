@@ -19,7 +19,7 @@ license = "MIT"
 # The features of the core engine, and the bundled plugins that are on by default.
 default = ["velocity", "timings", "debug"]
 # All features, for development and for the examples.
-full = ["velocity", "rcon", "timings", "images", "debug", "admin", "online", "skins", "daylight", "pictures", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
+full = ["velocity", "rcon", "timings", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
 
 # Core engine features (`scaffolding-core`).
 # Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
@@ -32,6 +32,9 @@ rcon = ["scaffolding-core/rcon"]
 timings = ["scaffolding-core/timings"]
 # `ui::MapPicture`: images (PNG, JPEG, GIF, WebP, BMP) from bytes, files or URLs as walls of maps.
 images = ["scaffolding-core/images"]
+# `ResourcePacks::host_folder`: zip a resource pack folder and host it on the pack web server
+# (`[resource_packs] port` of the config).
+pack-server = ["scaffolding-core/pack-server"]
 # `scaffolding::testing`: a game context, test players and one tick, for the tests of plugins.
 testing = ["scaffolding-core/testing"]
 

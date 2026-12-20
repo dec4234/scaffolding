@@ -4,7 +4,7 @@ use crate::config::ServerConfig;
 use crate::entity::damage::DamageTypes;
 use crate::network::auth::LoginHooks;
 use crate::network::guard::{PacketGuard, Verdict};
-use crate::network::login::{Handshake, LoginResult, login};
+use crate::network::login::{Configuration, Handshake, LoginResult, finish_configuration, login};
 use crate::network::stats::{BatchTypes, ConnectionStats};
 use crate::network::{ConnectionHandle, ConnectionId, Frame, Inbound, Outbound};
 use log::{debug, error, info};
@@ -14,7 +14,7 @@ use sandstone::network::server::server_handler_impl::{DefaultServerPingHandler, 
 use sandstone::network::server::server_handler_trait::ServerStatusHandler;
 use sandstone::protocol::packets::packet_definer::PacketState;
 use sandstone::protocol::packets::packet_parts::status::StatusResponseSpec;
-use sandstone::protocol::packets::{DisconnectPlayPacket, Packet, StatusResponsePacket};
+use sandstone::protocol::packets::{ConfigDisconnectPacket, DisconnectPlayPacket, Packet, StatusResponsePacket};
 use sandstone::protocol::serialization::serializer_error::SerializingErr;
 use sandstone::protocol_types::datatypes::chat::TextComponent;
 use sandstone::protocol_types::protocol_verison::ProtocolVerison;
@@ -39,6 +39,14 @@ pub struct SharedState {
 	/// The damage types. The configuration phase sends the custom types. The game loop has the
 	/// same registry in `ctx.damage_types`.
 	pub damage_types: DamageTypes,
+	/// The custom registry entries. The configuration phase sends them. The game loop has the
+	/// same registries in `ctx.registries`.
+	pub registries: crate::registry::Registries,
+	/// The resource packs of the server. The configuration phase sends them. The game loop has
+	/// the same list in `ctx.resource_packs`.
+	pub resource_packs: crate::resource_pack::ResourcePacks,
+	/// The links in the pause menu. The game loop has the same list.
+	pub(crate) server_links: crate::links::ServerLinks,
 	/// The network counters and the numbers of the last tick. The game loop and the timings have
 	/// the same counters.
 	pub stats: Arc<crate::game::metrics::ServerStats>,
@@ -50,6 +58,9 @@ pub struct SharedState {
 impl SharedState {
 	pub fn new(config: ServerConfig) -> Self {
 		Self {
+			registries: Default::default(),
+			resource_packs: crate::resource_pack::ResourcePacks::new(&config),
+			server_links: crate::links::ServerLinks::new(&config.server_links),
 			config,
 			online_players: AtomicUsize::new(0),
 			sessions: Mutex::new(HashSet::new()),
@@ -62,11 +73,11 @@ impl SharedState {
 	}
 }
 
-/// A logged-in client, ready for the PLAY state.
+/// A logged-in client in the CONFIGURATION state.
 struct Accepted {
 	profile: crate::network::login::GameProfile,
 	guard: crate::network::login::SessionGuard,
-	client_information: Option<Box<Packet>>,
+	configuration: Box<Configuration>,
 	address: SocketAddr,
 	transferred: bool,
 }
@@ -87,12 +98,38 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 	let Some(Accepted {
 		profile,
 		guard: _guard,
-		client_information,
+		configuration,
 		address,
 		transferred,
 	}) = accepted
 	else {
 		return Ok(());
+	};
+
+	// The resource packs can take long to download, so they have their own time limit.
+	let timeout = shared.resource_packs.timeout();
+	let configured = match tokio::time::timeout(timeout, finish_configuration(&mut conn, id, configuration)).await {
+		Ok(Ok(Some(configured))) => configured,
+		Ok(Ok(None)) => {
+			conn.close().await;
+			return Ok(());
+		}
+		// The client closed the connection, for example after a decline of a required pack.
+		Ok(Err(NetworkError::NoDataReceived)) => {
+			debug!("Connection {id} ({address}) closed while it loaded the resource packs");
+			return Ok(());
+		}
+		Ok(Err(NetworkError::IOError(e))) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+			debug!("Connection {id} ({address}) closed while it loaded the resource packs");
+			return Ok(());
+		}
+		Ok(Err(e)) => return Err(e),
+		Err(_) => {
+			info!("Connection {id} ({address}) did not load the resource packs in {timeout:?}");
+			let _ = conn.send_packet(ConfigDisconnectPacket::new(TextComponent::new("Timed out while loading the resource packs"))).await;
+			conn.close().await;
+			return Ok(());
+		}
 	};
 	info!("Connection {id} ({address}) logged in as {} ({})", profile.name, profile.uuid);
 
@@ -114,11 +151,12 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 		conn.close().await;
 		return Ok(());
 	}
-	if let Some(packet) = client_information {
+	let packets = configured.client_information.map(|p| *p).into_iter().chain(configured.pack_responses);
+	for packet in packets {
 		stats.count_in();
 		let _ = game_tx.send(Inbound::Packet {
 			id,
-			packet: *packet,
+			packet,
 		});
 	}
 
@@ -150,12 +188,12 @@ async fn before_play(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<
 		LoginResult::Accepted {
 			profile,
 			guard,
-			client_information,
+			configuration,
 			address,
 		} => Ok(Some(Accepted {
 			profile,
 			guard,
-			client_information,
+			configuration,
 			address,
 			transferred: handshake.transfer,
 		})),

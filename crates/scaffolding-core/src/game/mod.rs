@@ -97,6 +97,15 @@ pub struct GameContext {
 	/// The damage types: the vanilla types and the custom types of the plugins. Add custom types
 	/// in `Plugin::enable`.
 	pub damage_types: DamageTypes,
+	/// The custom registry entries: biomes, dimension types, chat types, enchantments and more.
+	/// Add them in `Plugin::enable`. See `registry`.
+	pub registries: crate::registry::Registries,
+	/// The resource packs that each player gets in the login. See `resource_pack`.
+	pub resource_packs: crate::resource_pack::ResourcePacks,
+	/// The custom items. See `item::custom`.
+	pub custom_items: crate::item::CustomItems,
+	/// The links in the pause menu. Use `server_links` and `set_server_links`.
+	pub(crate) server_links: crate::links::ServerLinks,
 	/// The queued path searches. Use `find_path` and `poll_path`.
 	pub paths: Pathfinder,
 	/// The objectives in the tab list and below the names. For the sidebar, see
@@ -133,6 +142,8 @@ pub struct GameContext {
 impl GameContext {
 	pub(crate) fn new(config: ServerConfig) -> Self {
 		let server_stats = Arc::new(crate::game::metrics::ServerStats::default());
+		let resource_packs = crate::resource_pack::ResourcePacks::new(&config);
+		let server_links = crate::links::ServerLinks::new(&config.server_links);
 		Self {
 			#[cfg(feature = "timings")]
 			timings: Timings::new(&config.timings, server_stats.clone()),
@@ -155,6 +166,10 @@ impl GameContext {
 			entity_persistence: Default::default(),
 			login: LoginHooks::default(),
 			damage_types: DamageTypes::default(),
+			registries: Default::default(),
+			resource_packs,
+			custom_items: Default::default(),
+			server_links,
 			paths: Pathfinder::default(),
 			scoreboard: Scoreboard::default(),
 			teams: Teams::default(),
@@ -429,6 +444,7 @@ impl GameContext {
 				}
 			}
 			Packet::CustomClickAction(p) => self.handle_custom_click(id, instance, p.id.to_string(), p.payload),
+			Packet::ResourcePackResponse(p) => self.handle_resource_pack_response(id, instance, p.uuid, p.result.0),
 			Packet::AcknowledgeMessage(_) | Packet::PlayerSession(_) => {}
 			Packet::ClientTickEnd(_) => {}
 			other => debug!("Unhandled packet from {}: {other:?}", player.name),
@@ -562,6 +578,9 @@ impl Game {
 		// The connection tasks read the same hooks.
 		ctx.login = shared.login.clone();
 		ctx.damage_types = shared.damage_types.clone();
+		ctx.registries = shared.registries.clone();
+		ctx.resource_packs = shared.resource_packs.clone();
+		ctx.server_links = shared.server_links.clone();
 		ctx.permissions = crate::permission::load_default(&ctx.config);
 		Self {
 			ctx,
@@ -583,6 +602,7 @@ impl Game {
 		self.ctx.timings.set_plugins(self.plugins.names().map(str::to_string).collect());
 		// The clients get the registries once, so the types cannot change after this.
 		self.ctx.damage_types.freeze();
+		self.ctx.registries.freeze();
 	}
 
 	/// Run until `shutdown` fires or all connection senders are gone. Then disable the plugins

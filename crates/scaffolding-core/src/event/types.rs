@@ -1360,6 +1360,38 @@ impl Event for CookieReceived {
 	}
 }
 
+/// A client sent the status of a resource pack: accepted, declined, downloaded, loaded or failed.
+/// See `resource_pack`.
+///
+/// For the packs of the login, the event fires just after the join, once for each status that the
+/// client sent in the login. (A player who declined a required pack of the login did not join.)
+/// `kick` is false for these: the login checked them.
+///
+/// For a required pack that a plugin sent while the player plays, `kick` is true after a decline
+/// or a failure, and the core kicks the player after the event. A listener can set it to false.
+#[derive(Debug, Clone)]
+pub struct ResourcePackStatus {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	/// The ID of the pack (`ResourcePack::id`).
+	pub pack: uuid::Uuid,
+	pub status: crate::resource_pack::PackStatus,
+	/// True if the pack is required (the server sent it as required).
+	pub required: bool,
+	/// Kick the player after the event, with the vanilla text for a required pack.
+	pub kick: bool,
+}
+
+impl Event for ResourcePackStatus {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
 /// A client sent a `minecraft:custom` click: a click on a text component with a custom click
 /// event, or on a dialog button with a custom action. The `on_click` buttons of
 /// `GameContext::show_dialog` send one too; their handler runs after this event, if no listener

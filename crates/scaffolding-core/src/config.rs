@@ -62,6 +62,116 @@ pub struct ServerConfig {
 	/// The timings and their HTML reports (`[timings]`). It needs the `timings` feature of the
 	/// crate.
 	pub timings: TimingsConfig,
+	/// The server brand that the client shows in the debug screen (F3).
+	pub server_brand: String,
+	/// The links in the pause menu (`[[server_links]]`). Plugins can change them with
+	/// `ctx.server_links`.
+	pub server_links: Vec<ServerLinkConfig>,
+	/// The resource packs of the server and the pack web server (`[resource_packs]`).
+	pub resource_packs: ResourcePackConfig,
+}
+
+/// One link in the pause menu.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerLinkConfig {
+	/// A vanilla label (the client translates it): `bug_report`, `community_guidelines`,
+	/// `support`, `status`, `feedback`, `community`, `website`, `forums`, `news` or
+	/// `announcements`. Any other text is the label itself.
+	pub label: String,
+	pub url: String,
+}
+
+/// A resource pack that each player gets in the login.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerPackConfig {
+	pub url: String,
+	/// The SHA-1 hash of the zip file (40 hex characters), or empty. With a hash, the client keeps
+	/// the pack in its cache.
+	pub sha1: String,
+	/// If true, a player who declines the pack or cannot load it is disconnected (vanilla:
+	/// `require-resource-pack`).
+	pub required: bool,
+	/// The text on the prompt screen. Empty: the vanilla text.
+	pub prompt: String,
+}
+
+/// The resource packs of the server, and a small web server that hosts packs from the plugins
+/// (`ResourcePacks::host_folder`, with the `pack-server` feature of the crate).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResourcePackConfig {
+	/// The packs that each player gets in the login (`[[resource_packs.packs]]`).
+	pub packs: Vec<ServerPackConfig>,
+	/// The time for a client to download and load the packs in the login, in seconds. A client
+	/// that is slower is disconnected.
+	pub timeout_secs: u64,
+	/// The TCP port of the pack web server. Empty (the default): no web server.
+	pub port: String,
+	/// The address that the web server binds to. The default is all addresses.
+	pub bind_host: String,
+	/// The host name or address in the pack URLs. The clients download the packs from it, so set
+	/// it to the address that players use. Empty: `bind_host`, or `localhost` if `bind_host` is
+	/// all addresses.
+	pub public_host: String,
+}
+
+impl Default for ResourcePackConfig {
+	fn default() -> Self {
+		Self {
+			packs: Vec::new(),
+			timeout_secs: 300,
+			port: String::new(),
+			bind_host: "0.0.0.0".to_string(),
+			public_host: String::new(),
+		}
+	}
+}
+
+impl ResourcePackConfig {
+	/// The port of the pack web server, or `None` if `port` is empty.
+	///
+	/// # Errors
+	/// If `port` is not a port number from 1 to 65535.
+	pub fn web_port(&self) -> anyhow::Result<Option<u16>> {
+		parse_port("resource_packs.port", &self.port)
+	}
+
+	/// The URL of a file on the pack web server, or `None` if there is no web server.
+	pub fn url(&self, path: &str) -> Option<String> {
+		let port = self.web_port().ok()??;
+		Some(http_url(&self.bind_host, &self.public_host, port, path))
+	}
+}
+
+/// A port from the config: `None` if the text is empty.
+fn parse_port(name: &str, port: &str) -> anyhow::Result<Option<u16>> {
+	let port = port.trim();
+	if port.is_empty() {
+		return Ok(None);
+	}
+	match port.parse::<u16>() {
+		Ok(0) | Err(_) => anyhow::bail!("{name} must be empty or a port number from 1 to 65535, not {port:?}"),
+		Ok(p) => Ok(Some(p)),
+	}
+}
+
+/// The URL of `path` on a web server of this server, for the clients.
+fn http_url(bind_host: &str, public_host: &str, port: u16, path: &str) -> String {
+	let host = match public_host.trim() {
+		"" => match bind_host.trim() {
+			"" | "0.0.0.0" | "::" | "[::]" => "localhost",
+			host => host,
+		},
+		host => host,
+	};
+	let host = if host.contains(':') && !host.starts_with('[') {
+		format!("[{host}]")
+	} else {
+		host.to_string()
+	};
+	format!("http://{host}:{port}/{}", path.trim_start_matches('/'))
 }
 
 /// How the server writes packets to the clients.
@@ -177,32 +287,13 @@ impl TimingsConfig {
 	/// # Errors
 	/// If `port` is not a port number from 1 to 65535.
 	pub fn web_port(&self) -> anyhow::Result<Option<u16>> {
-		let port = self.port.trim();
-		if port.is_empty() {
-			return Ok(None);
-		}
-		match port.parse::<u16>() {
-			Ok(0) | Err(_) => anyhow::bail!("timings.port must be empty or a port number from 1 to 65535, not {port:?}"),
-			Ok(p) => Ok(Some(p)),
-		}
+		parse_port("timings.port", &self.port)
 	}
 
 	/// The URL of a report file on the web viewer, or `None` if there is no web viewer.
 	pub fn report_url(&self, file_name: &str) -> Option<String> {
 		let port = self.web_port().ok()??;
-		let host = match self.public_host.trim() {
-			"" => match self.bind_host.trim() {
-				"" | "0.0.0.0" | "::" | "[::]" => "localhost",
-				host => host,
-			},
-			host => host,
-		};
-		let host = if host.contains(':') && !host.starts_with('[') {
-			format!("[{host}]")
-		} else {
-			host.to_string()
-		};
-		Some(format!("http://{host}:{port}/{file_name}"))
+		Some(http_url(&self.bind_host, &self.public_host, port, file_name))
 	}
 }
 
@@ -357,6 +448,9 @@ impl Default for ServerConfig {
 			rcon: RconConfig::default(),
 			query: QueryConfig::default(),
 			timings: TimingsConfig::default(),
+			server_brand: "scaffolding".to_string(),
+			server_links: Vec::new(),
+			resource_packs: ResourcePackConfig::default(),
 		}
 	}
 }
@@ -431,5 +525,31 @@ enabled = true
 			t.port = bad.to_string();
 			assert!(t.web_port().is_err(), "{bad}");
 		}
+	}
+
+	#[test]
+	fn resource_pack_config() {
+		let config: ServerConfig = toml::from_str(
+			"server_brand = \"MyServer\"
+[[server_links]]
+label = \"website\"
+url = \"https://example.com\"
+[resource_packs]
+port = \"8081\"
+public_host = \"play.example.com\"
+[[resource_packs.packs]]
+url = \"https://example.com/pack.zip\"
+required = true
+",
+		)
+		.unwrap();
+		assert_eq!(config.server_brand, "MyServer");
+		assert_eq!(config.server_links[0].label, "website");
+		assert_eq!(config.resource_packs.packs[0].url, "https://example.com/pack.zip");
+		assert!(config.resource_packs.packs[0].required);
+		assert_eq!(config.resource_packs.timeout_secs, 300);
+		assert_eq!(config.resource_packs.url("/a.zip").as_deref(), Some("http://play.example.com:8081/a.zip"));
+		assert_eq!(ResourcePackConfig::default().url("a.zip"), None);
+		assert_eq!(ServerConfig::default().server_brand, "scaffolding");
 	}
 }

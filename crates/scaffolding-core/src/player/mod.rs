@@ -189,6 +189,8 @@ pub struct Player {
 	/// The number of dialogs that the player got. It makes the click IDs of each dialog
 	/// different.
 	pub(crate) dialog_count: u64,
+	/// The resource packs that the client got, and their last status.
+	pub(crate) resource_packs: HashMap<Uuid, crate::resource_pack::PlayerPack>,
 	attachments: Attachments,
 }
 
@@ -251,6 +253,7 @@ impl Player {
 			sidebars: Sidebars::default(),
 			dialog: None,
 			dialog_count: 0,
+			resource_packs: HashMap::new(),
 			attachments: Attachments::new(),
 		}
 	}

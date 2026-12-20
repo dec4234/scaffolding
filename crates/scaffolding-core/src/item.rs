@@ -13,6 +13,10 @@
 //!     .with_glint(true);
 //! ```
 
+pub mod custom;
+
+pub use custom::{CUSTOM_ITEM_KEY, CustomItem, CustomItemError, CustomItems};
+
 use log::debug;
 use sandstone::protocol::game::player::inventory::components::{CustomModelDataComponent, StructuredComponent};
 use sandstone::protocol::game::player::inventory::slotdata::SlotData;

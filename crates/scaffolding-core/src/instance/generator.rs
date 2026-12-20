@@ -94,12 +94,19 @@ pub struct FlatGenerator {
 }
 
 impl FlatGenerator {
+	/// A flat world with a vanilla biome (an unknown name gives biome 0).
 	pub fn new(dimension: &DimensionType, layers: &[FlatLayer], biome: &str) -> Self {
+		Self::with_biome_id(dimension, layers, biome_id(biome))
+	}
+
+	/// A flat world with a biome by protocol ID, for example a custom biome from
+	/// `ctx.registries.register_biome`.
+	pub fn with_biome_id(dimension: &DimensionType, layers: &[FlatLayer], biome: i32) -> Self {
 		let total: u32 = layers.iter().map(|l| l.count).sum();
 		let column: Vec<i32> = layers.iter().flat_map(|l| std::iter::repeat_n(l.block_state, l.count as usize)).collect();
 
 		let mut template = Chunk::new(ChunkPos::default(), dimension);
-		template.fill_biome(biome_id(biome));
+		template.fill_biome(biome);
 		for (i, state) in column.iter().enumerate().take(dimension.height as usize) {
 			let y = dimension.min_y + i as i32;
 			if i % 16 == 0 && column.get(i..i + 16).is_some_and(|s| s.iter().all(|b| b == state)) {

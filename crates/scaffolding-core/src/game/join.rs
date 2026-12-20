@@ -25,6 +25,16 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 	let entity_id = ctx.allocate_network_id();
 	let instance = ctx.instances.get(spawn.instance).expect("the caller checks the instance");
 	let mut player = Player::new(PlayerId::default(), handle.clone(), entity_id, profile, &spawn);
+	// The client got the server packs in the login. Its answers come next, as play packets.
+	for pack in ctx.resource_packs.list() {
+		player.resource_packs.insert(
+			pack.id,
+			crate::resource_pack::PlayerPack {
+				required: pack.required,
+				status: None,
+			},
+		);
+	}
 
 	send_login(ctx, &player, instance)?;
 	player.send_abilities();

@@ -12,17 +12,20 @@ pub mod config;
 pub mod entity;
 pub mod event;
 pub mod game;
-#[cfg(feature = "timings")]
+#[cfg(any(feature = "timings", feature = "pack-server"))]
 pub(crate) mod http;
 pub mod instance;
 pub mod inventory;
 pub mod item;
+pub mod links;
 pub mod network;
 pub mod permission;
 pub mod player;
 pub mod plugin;
 #[cfg(feature = "rcon")]
 pub(crate) mod rcon;
+pub mod registry;
+pub mod resource_pack;
 pub mod scheduler;
 pub mod server;
 pub mod skin;
@@ -35,7 +38,9 @@ pub mod ui;
 
 pub use attachment::Attachments;
 pub use command::{CommandContext, CommandError, CommandResult, CommandSender, RemoteId};
-pub use config::{ChunkSendConfig, ForwardingMode, NetworkConfig, NetworkLimits, ProxyConfig, QueryConfig, RconConfig, ServerConfig, TimingsConfig};
+pub use config::{
+	ChunkSendConfig, ForwardingMode, NetworkConfig, NetworkLimits, ProxyConfig, QueryConfig, RconConfig, ResourcePackConfig, ServerConfig, ServerLinkConfig, ServerPackConfig, TimingsConfig,
+};
 pub use entity::npc::{NpcClick, NpcClickKind, NpcLook, NpcNameTag, PlayerNpc};
 pub use entity::{Entity, EntityBehavior, EntityId, EntityRef, EntityType, PerViewerFacing};
 pub use event::{Cancellable, Event, EventBus, Priority};
@@ -50,12 +55,15 @@ pub use instance::schematic::{PasteOptions, Schematic};
 pub use instance::template::InstanceTemplate;
 pub use instance::{Instance, InstanceId, Instances, SavePolicy};
 pub use inventory::{ClickType, Menu, MenuClick, MenuKind, PlayerInventory};
-pub use item::ItemStack;
+pub use item::{CustomItem, CustomItems, ItemStack};
+pub use links::{LinkLabel, ServerLink};
 pub use player::cookie::CookieError;
 pub use player::store::{PlayerStore, SavedAttachment, SavedPlayer};
 pub use player::{DeathLocation, Hand, Location, MovementSample, Player, PlayerId, Players, Vec3};
 pub use permission::{PermissionProvider, PermissionSet, PermissionSubject, PermissionValue, Permissions, TomlPermissions};
 pub use plugin::Plugin;
+pub use registry::{CustomBiome, CustomChatType, CustomDimensionType, CustomPaintingVariant, Registries, RegistryError};
+pub use resource_pack::{PackStatus, ResourcePack, ResourcePacks};
 pub use scheduler::{Scheduler, TaskId};
 pub use server::{Server, ServerBuilder};
 pub use skin::{EntityProfile, Skin};
