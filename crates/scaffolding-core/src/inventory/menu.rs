@@ -37,6 +37,28 @@ impl MenuKind {
 	}
 }
 
+/// A key that makes open menus share their items, like the players that look into one vanilla
+/// chest. When a click or a plugin changes the items of a menu with a share key, the other open
+/// menus with the same key get the same items (the viewers get the changes at the end of the
+/// tick), and a menu that opens with a key that an open menu has gets the items of that menu.
+///
+/// ```ignore
+/// let share = MenuShare::new();
+/// ctx.open_menu(alice, Menu::chest(3, "Team chest").shared(share));
+/// ctx.open_menu(bob, Menu::chest(3, "Team chest").shared(share)); // Bob sees the items of Alice.
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MenuShare(u64);
+
+impl MenuShare {
+	/// A new key that no other menu has.
+	#[allow(clippy::new_without_default)]
+	pub fn new() -> Self {
+		static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+		Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+	}
+}
+
 type ClickHandler = Box<dyn FnMut(&mut GameContext, &mut MenuClick) + Send>;
 type CloseHandler = Box<dyn FnOnce(&mut GameContext, PlayerId, &mut Menu) + Send>;
 
@@ -63,6 +85,7 @@ pub struct Menu {
 	title: TextComponent,
 	items: Vec<Option<ItemStack>>,
 	read_only: bool,
+	share: Option<MenuShare>,
 	pub(crate) on_click: Option<ClickHandler>,
 	pub(crate) on_close: Option<CloseHandler>,
 	/// True if an item changed since the last sync.
@@ -86,6 +109,7 @@ impl Menu {
 			title: title.into(),
 			items: vec![None; kind.size()],
 			read_only: false,
+			share: None,
 			on_click: None,
 			on_close: None,
 			changed: false,
@@ -105,6 +129,18 @@ impl Menu {
 
 	pub fn is_read_only(&self) -> bool {
 		self.read_only
+	}
+
+	/// Share the items with the other open menus that have this key (see `MenuShare`). The menus
+	/// must have the same size.
+	pub fn shared(mut self, share: MenuShare) -> Self {
+		self.share = Some(share);
+		self
+	}
+
+	/// The share key of the menu.
+	pub fn share(&self) -> Option<MenuShare> {
+		self.share
 	}
 
 	pub fn kind(&self) -> MenuKind {

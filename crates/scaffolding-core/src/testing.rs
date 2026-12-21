@@ -91,6 +91,12 @@ pub fn tick(ctx: &mut GameContext) {
 	ctx.run_tick();
 }
 
+/// Wait until all chunk and player saves are complete (the shutdown does the same). It needs a
+/// tokio runtime, for example `#[tokio::test]`.
+pub async fn wait_for_saves(ctx: &mut GameContext) {
+	ctx.wait_for_saves().await;
+}
+
 /// Handle a PLAY packet from a player, like the game loop does, then apply the queued commands.
 pub fn receive(ctx: &mut GameContext, player: PlayerId, packet: Packet) {
 	ctx.handle_packet(player, packet);

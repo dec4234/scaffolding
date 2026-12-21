@@ -17,6 +17,8 @@
 //!   hangs them on blocks and puts items in them.
 //! - `pick`: the pick block key (the middle mouse button) selects the item of a block in the
 //!   inventory. In creative mode, the player gets the item if the inventory does not have it.
+//! - `container`: chests, barrels, shulker boxes, dispensers, droppers, hoppers and ender
+//!   chests open and keep their items.
 //!
 //! Blocks with a `waterlogged` property and no other rule get `WaterloggedRule`: they are in
 //! water when the player places them in a water source.
@@ -36,6 +38,7 @@
 
 pub mod attached;
 pub mod connect;
+pub mod container;
 pub mod facing;
 pub mod item_frame;
 pub mod multi;
@@ -76,6 +79,7 @@ impl Plugin for BlocksPlugin {
 		debug!("Registered placement rules for {count} blocks");
 		item_frame::register_events(ctx);
 		pick::register_events(ctx);
+		container::register_events(ctx);
 		openable::register_events(ctx);
 		redstone::register_events(ctx);
 		register_break_events(ctx);

@@ -529,3 +529,45 @@ fn item_use_state_release_and_slot_change() {
 	assert!(!ctx.players.get(player).unwrap().is_using_item(), "a new held slot stops the use");
 	assert_eq!(*released.lock().unwrap(), None);
 }
+
+#[test]
+fn shared_menus_show_the_changes_of_each_viewer() {
+	let (mut ctx, _, [a, _, _], _rx) = setup(1);
+	let (alice, mut alice_client) = crate::testing::add_player(&mut ctx, "Alice", a, Vec3::new(0.5, -60.0, 0.5), GameMode::Survival);
+	let (bob, mut bob_client) = crate::testing::add_player(&mut ctx, "Bob", a, Vec3::new(0.5, -60.0, 0.5), GameMode::Survival);
+	let share = crate::inventory::MenuShare::new();
+	ctx.open_menu(alice, Menu::chest(1, "Chest").shared(share).with_item(0, stone(5)));
+	// Bob opens the chest with no items: he gets the items of the menu of Alice.
+	ctx.open_menu(bob, Menu::chest(1, "Chest").shared(share));
+	assert_eq!(ctx.players.get(bob).unwrap().menu().unwrap().get(0), Some(&stone(5)));
+	ctx.sync_inventories();
+	alice_client.packets();
+	bob_client.packets();
+
+	// Alice takes the stone. Bob sees the empty slot at the end of the tick.
+	click(&mut ctx, alice, 1, 0, 0, InventoryOperationMode::Pickup, vec![(0, None)], Some(stone(5)));
+	assert_eq!(ctx.players.get(alice).unwrap().inventory().cursor(), Some(&stone(5)));
+	assert_eq!(ctx.players.get(bob).unwrap().menu().unwrap().get(0), None);
+	// Bob clicks the same slot in the same tick: the stone is not there for him to take, and his
+	// client gets its cursor back.
+	click(&mut ctx, bob, 1, 0, 0, InventoryOperationMode::Pickup, vec![(0, None)], Some(stone(5)));
+	assert_eq!(ctx.players.get(bob).unwrap().inventory().cursor(), None);
+	assert!(bob_client.packets().iter().any(|p| matches!(p, Packet::SetCursorItem(c) if c.item.item_count.0 == 0)));
+
+	// Alice puts the stone back. Bob, who did not click, gets the slot at the end of the tick.
+	click(&mut ctx, alice, 1, 0, 0, InventoryOperationMode::Pickup, vec![(0, Some(stone(5)))], None);
+	assert!(bob_client.packets().is_empty());
+	ctx.sync_inventories();
+	let sent = bob_client.packets();
+	assert!(sent.iter().any(|p| matches!(p, Packet::SetContainerSlot(s) if s.window_id.0 == 1 && s.slot == 0 && s.slot_data.item_count.0 == 5)));
+
+	// A plugin change to one menu goes to the other menu at the end of the tick.
+	ctx.players.get_mut(bob).unwrap().menu_mut().unwrap().set(3, stone(2));
+	ctx.sync_inventories();
+	assert_eq!(ctx.players.get(alice).unwrap().menu().unwrap().get(3), Some(&stone(2)));
+
+	// A menu with another share key has its own items.
+	ctx.close_menu(bob);
+	ctx.open_menu(bob, Menu::chest(1, "Chest").shared(crate::inventory::MenuShare::new()));
+	assert_eq!(ctx.players.get(bob).unwrap().menu().unwrap().get(3), None);
+}

@@ -5,7 +5,7 @@
 //! autosave and at shutdown. The saves run off the game thread.
 //!
 //! The store saves the position, the look direction, the instance (by its name, see
-//! `Instance::with_name`), the game mode, the health, the absorption, the food, the inventory (not the crafting grid, which goes back
+//! `Instance::with_name`), the game mode, the flight (the abilities), the health, the absorption, the food, the inventory (not the crafting grid, which goes back
 //! into the inventory when a player leaves), the held slot, the last death location, and the attachments whose types are
 //! in `ctx.saved_attachments`.
 
@@ -49,6 +49,10 @@ pub struct SavedPlayer {
 	pub attachments: NbtCompound,
 	/// The place of the last death (`Player::last_death_location`).
 	pub last_death: Option<DeathLocation>,
+	/// The player flies (creative and spectator mode only).
+	pub flying: bool,
+	/// The flight speed multiplier (`Player::set_flight_speed_multiplier`). 1 is normal.
+	pub flight_speed: f32,
 }
 
 impl SavedPlayer {
@@ -70,6 +74,8 @@ impl SavedPlayer {
 			saturation: player.saturation(),
 			attachments: saved.save(&player.attachments),
 			last_death: player.last_death_location().cloned(),
+			flying: player.is_flying(),
+			flight_speed: player.flight_speed_multiplier(),
 		}
 	}
 }

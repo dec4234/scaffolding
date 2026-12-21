@@ -163,6 +163,11 @@ impl ChunkFrames {
 		}
 	}
 
+	/// The results of all loads in progress are not used (for example after a reset).
+	pub(crate) fn invalidate_all_loads(&mut self) {
+		self.loads.values_mut().for_each(|valid| *valid = false);
+	}
+
 	pub(crate) fn is_encoding(&self, pos: ChunkPos) -> bool {
 		self.encodes.contains(&pos)
 	}

@@ -519,3 +519,47 @@ fn creative_players_take_no_world_damage() {
 	hunger::add_exhaustion(&mut w.ctx, w.player, 10.0);
 	assert_eq!(hunger::exhaustion(&w.ctx, w.player), 0.0);
 }
+
+#[test]
+fn health_boost_keeps_the_saved_health_above_20_when_a_player_joins() {
+	use scaffolding_core::event::{PlayerJoin, PlayerPreJoin};
+	use scaffolding_core::network::login::GameProfile;
+	use scaffolding_core::SavedPlayer;
+	let mut w = World::new(SurvivalPlugin::default());
+	effects::add_effect(&mut w.ctx, w.player, Effect::new(EffectType::HEALTH_BOOST, 1000, 1));
+	w.player_mut().health_mut().set(27.0);
+	let saved = SavedPlayer::of(w.ctx.players.get(w.player).unwrap(), &w.ctx.instances, &w.ctx.saved_attachments);
+	assert_eq!(saved.health, 27.0);
+
+	// The join of the core: the saved data, then the saved attachments, then `PlayerJoin`.
+	let (player, _client) = testing::add_player(&mut w.ctx, "Alex", w.instance, Vec3::new(0.5, FLOOR, 0.5), GameMode::Survival);
+	let uuid = w.ctx.players.get(player).unwrap().uuid;
+	let mut pre_join = PlayerPreJoin {
+		profile: GameProfile {
+			name: "Alex".into(),
+			uuid,
+			properties: vec![],
+		},
+		instance: Some(w.instance),
+		position: None,
+		rotation: None,
+		game_mode: GameMode::Survival,
+		previous_game_mode: None,
+		permission_level: 0,
+		saved: Some(saved.clone()),
+	};
+	w.ctx.fire(&mut pre_join);
+	let p = w.ctx.players.get_mut(player).unwrap();
+	p.health_mut().set(saved.health);
+	assert_eq!(p.health().current(), 20.0, "the core clamps the health to the max with no effects");
+	w.ctx.saved_attachments.load(&saved.attachments, p.attachments_mut());
+	w.ctx.fire(&mut PlayerJoin {
+		player,
+		instance: w.instance,
+	});
+	let health = w.ctx.players.get(player).unwrap().health();
+	assert_eq!(health.max(), 28.0);
+	assert_eq!(health.current(), 27.0, "the health comes back after health boost");
+	w.ticks(2);
+	assert_eq!(w.ctx.players.get(player).unwrap().health().max(), 28.0, "the effect is not given two times");
+}

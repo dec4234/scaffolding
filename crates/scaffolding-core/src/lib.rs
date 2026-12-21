@@ -54,7 +54,7 @@ pub use instance::loader::{ChunkLoader, MemoryChunkLoader};
 pub use instance::schematic::{PasteOptions, Schematic};
 pub use instance::template::InstanceTemplate;
 pub use instance::{Instance, InstanceId, Instances, SavePolicy};
-pub use inventory::{ClickType, Menu, MenuClick, MenuKind, PlayerInventory};
+pub use inventory::{ClickType, Menu, MenuClick, MenuKind, MenuShare, PlayerInventory};
 pub use item::{CustomItem, CustomItems, ItemStack};
 pub use links::{LinkLabel, ServerLink};
 pub use player::cookie::CookieError;

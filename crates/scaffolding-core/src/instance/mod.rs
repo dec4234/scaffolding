@@ -29,7 +29,7 @@ use crate::attachment::{Attachments, impl_attachments};
 use crate::entity::SpatialGrid;
 use crate::entity::storage::DormantEntity;
 use crate::instance::block::{BlockPos, is_valid_state};
-use crate::instance::chunk::{Chunk, ChunkPos, GeneratedEntity};
+use crate::instance::chunk::{BlockEntity, Chunk, ChunkPos, GeneratedEntity, SavedBlockTick};
 use crate::instance::dimension::{DimensionKey, DimensionType};
 use crate::instance::generator::{ChunkGenerator, VoidGenerator};
 use crate::instance::light::{Engine, LightStore, Lighting};
@@ -215,6 +215,11 @@ pub struct Instance {
 	pending_entity_loads: HashSet<ChunkPos>,
 	/// A chunk saved before saving was disabled may have an older entity list on disk.
 	entity_load_overrides: HashSet<ChunkPos>,
+	/// The saved block ticks of the chunks that loaded, until the game loop schedules them.
+	pending_tick_loads: Vec<(ChunkPos, Vec<SavedBlockTick>)>,
+	/// The saved chunks that a reset must replace when they load or at the next save. The value
+	/// is true if the chunk keeps its saved entities.
+	reset_positions: HashMap<ChunkPos, bool>,
 }
 
 impl_attachments!(Instance);
@@ -257,6 +262,8 @@ impl Instance {
 			dormant_entities: HashMap::new(),
 			pending_entity_loads: HashSet::new(),
 			entity_load_overrides: HashSet::new(),
+			pending_tick_loads: Vec::new(),
+			reset_positions: HashMap::new(),
 		}
 	}
 
@@ -448,33 +455,127 @@ impl Instance {
 		self.template.as_ref()
 	}
 
-	/// Make the instance the same as its template again: each loaded chunk gets the blocks and
-	/// biomes of the template (or of the generator, outside the template), and at the end of the
-	/// tick the players get the blocks that changed back. Returns the number of changed blocks.
+	/// Make the instance the same as its template again: each loaded chunk gets the blocks,
+	/// biomes and block entities of the template (or of the generator, outside the template), and
+	/// at the end of the tick the players get the blocks that changed back. Returns the number of
+	/// changed blocks. An instance with no template goes back to its generator.
 	///
-	/// The changes are not saved, and their save flags are cleared. A reset does not change the
-	/// chunks that a loader saved before, so use it with `SavePolicy::Never` (the default). An
-	/// instance with no template goes back to its generator. Entities do not change.
+	/// With `SavePolicy::Never`, nothing is written and the changes are forgotten. An instance
+	/// that saves also replaces its saved chunks:
+	/// - a loaded chunk that the loader has is written again at the next save;
+	/// - a saved chunk that is not in memory (in a save now, or listed by
+	///   `ChunkLoader::stored_chunks`) gets the template blocks when it loads, or at the next save;
+	/// - a chunk load that started before the reset is not used.
+	///
+	/// Entities and scheduled block ticks do not change. `GameContext::reset_instance` also
+	/// removes them.
 	pub fn reset(&mut self) -> usize {
-		let Self {
-			chunks,
-			template,
-			generator,
-			dimension_type,
-			..
-		} = self;
+		// A worker can be reading the old blocks of a chunk now.
+		self.frames.invalidate_all_loads();
+		let rewrite = self.can_save();
 		let mut changed = 0;
-		for (pos, chunk) in chunks.iter_mut() {
-			changed += match template.as_ref().and_then(|t| t.chunk(*pos)) {
-				Some(base) => chunk.reset_to(base),
-				None => {
-					let mut base = Chunk::new(*pos, dimension_type);
-					generator.generate(*pos, &mut base);
-					chunk.reset_to(&base)
+		let positions: Vec<ChunkPos> = self.chunks.keys().copied().collect();
+		for pos in positions {
+			let base = self.base_chunk(pos);
+			let in_save = self.pending_saves.contains_key(&pos);
+			let Some(chunk) = self.chunks.get_mut(&pos) else { continue };
+			changed += chunk.reset_to(&base);
+			// The loader can have the old blocks, so write the template blocks over them.
+			chunk.set_needs_save(rewrite && !chunk.save_blocked() && (!chunk.unstored || in_save));
+		}
+		if rewrite {
+			let mut stored: HashSet<ChunkPos> = self.pending_saves.keys().copied().collect();
+			if let Some(loader) = &self.loader {
+				match loader.stored_chunks() {
+					Ok(Some(list)) => stored.extend(list),
+					Ok(None) => {}
+					Err(e) => error!("Cannot list the saved chunks for a reset: {e:#}"),
 				}
-			};
+			}
+			for pos in stored {
+				if !self.chunks.contains_key(&pos) {
+					self.reset_positions.entry(pos).or_insert(true);
+				}
+			}
 		}
 		changed
+	}
+
+	/// The chunk that a reset gives: the template chunk, or a new chunk of the generator.
+	fn base_chunk(&self, pos: ChunkPos) -> Chunk {
+		match self.template.as_ref().and_then(|t| t.chunk(pos)) {
+			Some(base) => base.copy_at(pos),
+			None => {
+				let mut base = Chunk::new(pos, &self.dimension_type);
+				self.generator.generate(pos, &mut base);
+				base
+			}
+		}
+	}
+
+	/// The number of saved chunks that a reset must still replace (see `reset`).
+	pub fn pending_reset_count(&self) -> usize {
+		self.reset_positions.len()
+	}
+
+	/// Forget all entities that are not in the entity list: the unloaded entities in memory, the
+	/// saved entities of the loaded chunks, and the saved entities of the chunks that a reset
+	/// replaces. The template entities spawn again (see `InstanceTemplate`).
+	pub(crate) fn forget_entities(&mut self) {
+		self.dormant_entities.clear();
+		self.pending_entity_loads.clear();
+		let saves = self.can_save_entities();
+		for chunk in self.chunks.values_mut() {
+			if saves {
+				chunk.update_saved_entities(Vec::new());
+			} else if chunk.saved_entities().is_some() {
+				chunk.set_saved_entities(Vec::new());
+			}
+		}
+		for keep in self.reset_positions.values_mut() {
+			*keep = false;
+		}
+		self.generated_spawned.clear();
+		let respawn: Vec<(ChunkPos, Vec<GeneratedEntity>)> = self
+			.chunks
+			.keys()
+			.filter_map(|pos| {
+				let entities = self.template.as_ref()?.chunk(*pos)?.generated_entities();
+				(!entities.is_empty()).then(|| (*pos, entities.to_vec()))
+			})
+			.collect();
+		for (pos, entities) in respawn {
+			self.generated_spawned.insert(pos);
+			self.pending_generated.push((pos, entities));
+		}
+	}
+
+	/// The block entity at `pos`, or `None` if there is none or its chunk is not loaded.
+	pub fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
+		self.chunks.get(&ChunkPos::of_block(pos.x, pos.z))?.block_entity((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8)
+	}
+
+	/// Set the block entity at `pos`. This loads the chunk if necessary. At the end of the tick,
+	/// the players that have the chunk get the data, and the chunk needs a save. Returns false if
+	/// `y` is outside the dimension.
+	pub fn set_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> bool {
+		if pos.y < self.dimension_type.min_y || pos.y >= self.dimension_type.min_y + self.dimension_type.height {
+			return false;
+		}
+		self.ensure_loaded(ChunkPos::of_block(pos.x, pos.z)).set_block_entity((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8, entity);
+		true
+	}
+
+	/// Remove the block entity at `pos`, and return it. The chunk needs a save.
+	pub fn remove_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
+		self.chunks.get_mut(&ChunkPos::of_block(pos.x, pos.z))?.remove_block_entity((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8)
+	}
+
+	/// Spawn an entity at the end of the tick, the same as an entity that a generator made: the
+	/// game loop fires `GeneratedEntitySpawn` for it.
+	pub fn add_generated_entity(&mut self, entity: GeneratedEntity) {
+		let pos = ChunkPos::of_block(entity.position.x.floor() as i32, entity.position.z.floor() as i32);
+		self.pending_generated.push((pos, vec![entity]));
 	}
 
 	/// Read saved chunks with `loader`. The generator makes the chunks that the loader does not
@@ -697,6 +798,31 @@ impl Instance {
 			self.chunk_performance.loaded += 1;
 		}
 		let mut chunk = prepared.chunk;
+		if let Some(keep_entities) = self.reset_positions.remove(&chunk.pos())
+			&& !chunk.save_blocked()
+		{
+			let mut base = self.base_chunk(chunk.pos());
+			let entities = if keep_entities {
+				chunk.saved_entities().map(<[NbtCompound]>::to_vec)
+			} else {
+				Some(Vec::new())
+			};
+			if let Some(entities) = entities {
+				base.set_saved_entities(entities);
+			}
+			if keep_entities {
+				// The entities of the old chunk are the entities of the chunk.
+				base.take_generated_entities();
+			}
+			base.unstored = false;
+			base.set_needs_save(true);
+			chunk = base;
+		}
+		chunk.set_light(None);
+		let ticks = chunk.take_block_ticks();
+		if !ticks.is_empty() {
+			self.pending_tick_loads.push((chunk.pos(), ticks));
+		}
 		let generated = chunk.take_generated_entities();
 		if !generated.is_empty() && self.generated_spawned.insert(chunk.pos()) {
 			self.pending_generated.push((chunk.pos(), generated));
@@ -734,6 +860,19 @@ impl Instance {
 			.collect()
 	}
 
+	pub(crate) fn take_block_tick_loads(&mut self) -> Vec<(ChunkPos, Vec<SavedBlockTick>)> {
+		std::mem::take(&mut self.pending_tick_loads)
+	}
+
+	/// Set the scheduled block ticks of a loaded chunk for its next save.
+	pub(crate) fn update_chunk_block_ticks(&mut self, pos: ChunkPos, ticks: Vec<SavedBlockTick>) {
+		if let Some(chunk) = self.chunks.get_mut(&pos)
+			&& !chunk.save_blocked()
+		{
+			chunk.update_block_ticks(ticks);
+		}
+	}
+
 	pub(crate) fn stash_entity(&mut self, pos: ChunkPos, entity: DormantEntity) {
 		self.dormant_entities.entry(pos).or_default().push(entity);
 	}
@@ -759,6 +898,7 @@ impl Instance {
 		self.light.remove(pos);
 		self.frames.forget(pos);
 		self.pending_entity_loads.remove(&pos);
+		self.pending_tick_loads.retain(|(p, _)| *p != pos);
 		self.chunks.remove(&pos)
 	}
 
@@ -869,15 +1009,20 @@ impl Instance {
 		let mut to_save = Vec::new();
 		for pos in unload {
 			self.pending_entity_loads.remove(&pos);
-			self.light.remove(pos);
+			self.pending_tick_loads.retain(|(p, _)| *p != pos);
 			self.frames.forget(pos);
-			let Some(chunk) = self.chunks.remove(&pos) else { continue };
+			let Some(chunk) = self.chunks.remove(&pos) else {
+				self.light.remove(pos);
+				continue;
+			};
 			if !can_save_entities && chunk.saved_entities().is_some_and(|entities| !entities.is_empty()) {
 				self.entity_load_overrides.insert(pos);
 			}
 			if can_save && Self::wants_save(save_generated, &chunk) {
-				to_save.push(self.add_pending(chunk.save_copy()));
+				let copy = Self::copy_for_save(&self.light, self.lighting, &self.dimension_type, &chunk);
+				to_save.push(self.add_pending(copy));
 			}
+			self.light.remove(pos);
 		}
 		self.batch(to_save)
 	}
@@ -888,7 +1033,12 @@ impl Instance {
 		if !self.can_save() {
 			return None;
 		}
+		// The saved chunks that a reset replaces load now, so that the save writes them.
+		for pos in self.reset_positions.keys().copied().collect::<Vec<_>>() {
+			self.ensure_loaded(pos);
+		}
 		let save_generated = self.save_generated;
+		let (light, lighting, dimension) = (&self.light, self.lighting, &self.dimension_type);
 		let changed: Vec<Chunk> = self
 			.chunks
 			.values_mut()
@@ -898,7 +1048,7 @@ impl Instance {
 				// A failed save sets the save flag again (`finish_save`), so the next save tries
 				// again. This stops a second save of the same chunk while this one runs.
 				c.unstored = false;
-				c.save_copy()
+				Self::copy_for_save(light, lighting, dimension, c)
 			})
 			.collect();
 		let to_save = changed.into_iter().map(|c| self.add_pending(c)).collect();
@@ -918,9 +1068,19 @@ impl Instance {
 			};
 			chunk.set_needs_save(false);
 			let copy = chunk.save_copy();
+			let copy = Self::copy_for_save(&self.light, self.lighting, &self.dimension_type, &copy);
 			pending.push(self.add_pending(copy));
 		}
 		self.batch(pending)
+	}
+
+	/// A copy of a chunk for a save, with its light (calculated light only).
+	fn copy_for_save(light: &LightStore, lighting: Lighting, dimension: &DimensionType, chunk: &Chunk) -> Chunk {
+		let mut copy = chunk.save_copy();
+		if lighting == Lighting::Calculated {
+			copy.set_light(light.snapshot(chunk.pos(), dimension));
+		}
+		copy
 	}
 
 	fn add_pending(&mut self, chunk: Chunk) -> PendingSave {

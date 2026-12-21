@@ -677,6 +677,12 @@ impl Game {
 	/// and the instances, the players get "Server closed" (the same message as vanilla), and the
 	/// server waits until all saves are on disk.
 	async fn stop(&mut self) {
+		// The menus close first, so that their close handlers (for example a chest that keeps its
+		// items) run while the plugins are enabled, and before the save.
+		let players: Vec<PlayerId> = self.ctx.players.iter().map(|(id, _)| id).collect();
+		for id in players {
+			self.ctx.inventory_before_leave(id);
+		}
 		self.plugins.disable(&mut self.ctx);
 		self.ctx.save_all();
 		for player in self.ctx.players.values() {
@@ -792,6 +798,7 @@ impl Game {
 					p.health_mut().set_absorption(saved.absorption);
 					p.set_food(saved.food);
 					p.set_saturation(saved.saturation);
+					p.restore_flight(saved.flying, saved.flight_speed);
 					self.ctx.saved_attachments.load(&saved.attachments, p.attachments_mut());
 				}
 				// A player who left dead gets the death screen again, like vanilla.

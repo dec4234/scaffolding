@@ -141,6 +141,7 @@ impl GameContext {
 
 	/// Bring back the entities of newly loaded chunks before ticking or sending them to clients.
 	pub(super) fn restore_chunk_entities(&mut self) {
+		self.restore_block_ticks();
 		let loads: Vec<_> = self
 			.instances
 			.iter_mut()

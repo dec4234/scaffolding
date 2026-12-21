@@ -12,7 +12,8 @@ use scaffolding_core::sandstone::protocol::packets::{Packet, PickItemFromBlockPa
 use scaffolding_core::sandstone::protocol_types::datatypes::game_types::Position;
 use scaffolding_core::sandstone::protocol_types::datatypes::var_types::VarInt;
 use scaffolding_core::testing::{self, TestClient};
-use scaffolding_core::{ChunkPos, InstanceId, PlayerId, Vec3};
+use crate::blocks::container::container_items;
+use scaffolding_core::{ChunkPos, InstanceId, ItemStack, PlayerId, Vec3};
 
 /// The y of the first block above the stone floor.
 const Y: i32 = -60;
@@ -1206,4 +1207,39 @@ fn broken_supports_drop_items_and_update_the_client() {
 	let mut items = w.dropped_items();
 	items.sort_unstable();
 	assert_eq!(items, vec!["oak_door", "torch"]);
+}
+
+#[test]
+fn two_players_share_one_chest() {
+	let mut w = World::new();
+	w.look(0.0, 30.0);
+	let chest = BlockPos::new(2, Y, 2);
+	w.place("chest", chest);
+	w.empty_hand();
+	let (bob, _bob_client) = testing::add_player(&mut w.ctx, "Bob", w.instance, Vec3::new(1.5, Y as f64, 0.5), GameMode::Survival);
+	testing::confirm_teleport(&mut w.ctx, bob);
+
+	w.click(chest, BlockFace::Top);
+	w.sequence += 1;
+	let packet = UseItemOnPacket::new(UseItemHand::MainHand, position(chest), BlockFace::Top, 0.5, 1.0, 0.5, false, false, VarInt(w.sequence));
+	testing::receive(&mut w.ctx, bob, Packet::UseItemOn(packet));
+	let share = |w: &World, p: PlayerId| w.ctx.players.get(p).unwrap().menu().and_then(|m| m.share());
+	assert!(share(&w, w.player).is_some(), "Steve has the chest open");
+	assert_eq!(share(&w, bob), share(&w, w.player), "Bob shares the menu of Steve");
+
+	// A change of Steve goes to Bob at the end of the tick.
+	let stone = ItemStack::of("stone").unwrap().with_count(3);
+	w.ctx.players.get_mut(w.player).unwrap().menu_mut().unwrap().set(0, stone.clone());
+	testing::tick(&mut w.ctx);
+	assert_eq!(w.ctx.players.get(bob).unwrap().menu().unwrap().get(0), Some(&stone));
+
+	// Steve closes the chest: the items go back, and Bob keeps the chest open.
+	w.ctx.close_menu(w.player);
+	assert_eq!(container_items(&w.ctx, w.instance, chest).unwrap()[0], Some(stone.clone()));
+	let dirt = ItemStack::of("dirt").unwrap();
+	w.ctx.players.get_mut(bob).unwrap().menu_mut().unwrap().set(1, dirt.clone());
+	w.ctx.close_menu(bob);
+	let items = container_items(&w.ctx, w.instance, chest).unwrap();
+	assert_eq!(items[0], Some(stone));
+	assert_eq!(items[1], Some(dirt), "the last viewer puts its items back too");
 }

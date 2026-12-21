@@ -18,7 +18,7 @@
 //! ```
 
 use crate::instance::block::BlockPos;
-use crate::instance::chunk::{Chunk, ChunkPos};
+use crate::instance::chunk::{BlockEntity, Chunk, ChunkPos, GeneratedEntity};
 use crate::instance::dimension::DimensionType;
 use crate::instance::loader::ChunkLoader;
 use crate::instance::map::{self, MapData, is_empty_chunk};
@@ -174,6 +174,34 @@ impl InstanceTemplate {
 			.or_insert_with(|| Chunk::new(chunk_pos, &dimension))
 			.set_block((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8, state)
 			.is_some()
+	}
+
+	/// Set the block entity of a block. This adds an air chunk if necessary. Returns false if `y`
+	/// is outside the dimension.
+	pub fn set_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> bool {
+		let dimension = self.dimension_type;
+		if pos.y < dimension.min_y || pos.y >= dimension.min_y + dimension.height {
+			return false;
+		}
+		let chunk_pos = ChunkPos::of_block(pos.x, pos.z);
+		self.chunks
+			.entry(chunk_pos)
+			.or_insert_with(|| Chunk::new(chunk_pos, &dimension))
+			.set_block_entity((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8, entity);
+		true
+	}
+
+	/// Add an entity. It spawns in each instance of the template when its chunk loads, and again
+	/// after `GameContext::reset_instance`. This adds an air chunk if necessary. Returns false if
+	/// the position is not finite.
+	pub fn add_entity(&mut self, entity: GeneratedEntity) -> bool {
+		if !entity.position.is_finite() {
+			return false;
+		}
+		let dimension = self.dimension_type;
+		let chunk_pos = ChunkPos::of_block(entity.position.x.floor() as i32, entity.position.z.floor() as i32);
+		self.chunks.entry(chunk_pos).or_insert_with(|| Chunk::new(chunk_pos, &dimension)).add_generated_entity(entity);
+		true
 	}
 
 	/// The Y above the top block that is not air at a block column, or `None` if the column has

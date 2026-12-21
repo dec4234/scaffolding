@@ -14,7 +14,7 @@ mod menu;
 pub(crate) mod sync;
 
 pub use click::{ClickType, DragKind};
-pub use menu::{Menu, MenuClick, MenuKind};
+pub use menu::{Menu, MenuClick, MenuKind, MenuShare};
 
 use crate::entity::EquipmentSlot;
 use crate::item::{ItemStack, MAX_STACK_LIMIT};

@@ -8,10 +8,11 @@
 use crate::entity::EntityType;
 use crate::instance::block::{self, is_air, is_fluid, is_valid_state};
 use crate::instance::dimension::DimensionType;
+use crate::instance::light::LightSnapshot;
 use crate::player::Vec3;
 use sandstone::protocol::game::world::block_state_table::{BLOCK_ENTITY_TYPES, STATE_LIGHT, STATE_LIGHT_OCCLUSION};
 use sandstone::protocol::game::world::block_states::AIR;
-use sandstone::protocol::game::world::chunk::{self as packet, ChunkByteData, ChunkData, ChunkSection, PackedXZ, PaletteFormatType, PalletedContainer};
+use sandstone::protocol::game::world::chunk::{self as packet, ChunkByteData, ChunkData, ChunkSection, LightData, PackedXZ, PaletteFormatType, PalletedContainer};
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::nbt::NbtCompound;
 use sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -84,6 +85,22 @@ impl GeneratedEntity {
 			data: NbtCompound::new_no_name(),
 		}
 	}
+}
+
+/// A scheduled block tick in a saved chunk (vanilla `block_ticks`). The game loop writes the
+/// ticks of a chunk into it before a save, and schedules them again when the chunk loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedBlockTick {
+	/// The local X (0 to 15).
+	pub x: u8,
+	/// The world Y.
+	pub y: i32,
+	/// The local Z (0 to 15).
+	pub z: u8,
+	/// The block state at the time of the save. The tick fires only for the same block.
+	pub block: i32,
+	/// The ticks from the save to the tick (at least 1).
+	pub delay: u32,
 }
 
 /// The key of a block entity in a chunk: world Y, then local Z, then local X, so that the order is
@@ -326,6 +343,10 @@ pub struct Chunk {
 	generated_entities: Vec<GeneratedEntity>,
 	/// The latest saved entity snapshots, including an empty list when a save clears them.
 	saved_entities: Option<Vec<NbtCompound>>,
+	/// The scheduled block ticks of the chunk at the last save, or from the loader.
+	block_ticks: Vec<SavedBlockTick>,
+	/// The light of a save copy (calculated light only). The loader writes it.
+	light: Option<LightSnapshot>,
 }
 
 impl Chunk {
@@ -414,6 +435,8 @@ impl Chunk {
 			block_entity_changes: Vec::new(),
 			generated_entities: Vec::new(),
 			saved_entities: None,
+			block_ticks: Vec::new(),
+			light: None,
 		}
 	}
 
@@ -423,6 +446,17 @@ impl Chunk {
 		let mut copy = self.save_copy();
 		copy.pos = pos;
 		copy.saved_entities = None;
+		// The entities of a template chunk move with the chunk.
+		let (dx, dz) = (((pos.x - self.pos.x) * 16) as f64, ((pos.z - self.pos.z) * 16) as f64);
+		copy.generated_entities = self
+			.generated_entities
+			.iter()
+			.map(|e| {
+				let mut e = e.clone();
+				e.position = Vec3::new(e.position.x + dx, e.position.y, e.position.z + dz);
+				e
+			})
+			.collect();
 		copy
 	}
 
@@ -574,6 +608,43 @@ impl Chunk {
 		}
 	}
 
+	/// The scheduled block ticks for the loader: the ticks at the last save, or the ticks that a
+	/// loader read.
+	pub fn block_ticks(&self) -> &[SavedBlockTick] {
+		&self.block_ticks
+	}
+
+	/// Supply the scheduled block ticks when reading a chunk from storage. The game loop
+	/// schedules them when the chunk loads.
+	pub fn set_block_ticks(&mut self, ticks: Vec<SavedBlockTick>) {
+		self.block_ticks = ticks;
+	}
+
+	pub(crate) fn take_block_ticks(&mut self) -> Vec<SavedBlockTick> {
+		std::mem::take(&mut self.block_ticks)
+	}
+
+	/// Set the ticks for the next save. Returns true if they changed: the chunk then needs a save.
+	pub(crate) fn update_block_ticks(&mut self, ticks: Vec<SavedBlockTick>) -> bool {
+		if self.block_ticks == ticks {
+			return false;
+		}
+		self.block_ticks = ticks;
+		self.set_needs_save(true);
+		true
+	}
+
+	/// The light of a save copy, in the form of the chunk packet: one more section below and
+	/// above the world. `None` if the instance does not calculate light, or if the chunk was not
+	/// lit. This copies the light arrays, so a loader calls it on the save thread.
+	pub fn light_data(&self) -> Option<LightData> {
+		self.light.clone().map(LightSnapshot::into_light_data)
+	}
+
+	pub(crate) fn set_light(&mut self, light: Option<LightSnapshot>) {
+		self.light = light;
+	}
+
 	/// Fill one section (index 0 is the bottom section) with one state. This is fast and does not
 	/// record changes, so it is for generators.
 	pub fn fill_section(&mut self, section: usize, state: i32) {
@@ -650,6 +721,7 @@ impl Chunk {
 		copy.unstored = self.unstored;
 		copy.block_entities.clone_from(&self.block_entities);
 		copy.saved_entities.clone_from(&self.saved_entities);
+		copy.block_ticks.clone_from(&self.block_ticks);
 		copy
 	}
 

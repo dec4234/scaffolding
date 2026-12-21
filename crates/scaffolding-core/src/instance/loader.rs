@@ -39,6 +39,13 @@ pub trait ChunkLoader: Send + Sync {
 	fn flush(&self) -> anyhow::Result<()> {
 		Ok(())
 	}
+
+	/// The positions of all saved chunks, or `None` if the loader cannot list them. A reset
+	/// (`Instance::reset`) uses this list to replace the saved chunks that are not in memory.
+	/// It runs on the game thread, so it must be fast enough for the size of the world.
+	fn stored_chunks(&self) -> anyhow::Result<Option<Vec<ChunkPos>>> {
+		Ok(None)
+	}
 }
 
 /// A loader that keeps the saved chunks in memory. It is for tests, and for instances that must
@@ -84,8 +91,13 @@ impl ChunkLoader for MemoryChunkLoader {
 	}
 
 	fn save(&self, chunk: &Chunk) -> anyhow::Result<()> {
-		*self.saves.lock().expect("not poisoned") += 1;
-		self.chunks.lock().expect("not poisoned").insert(chunk.pos(), chunk.save_copy());
+		*self.saves.lock().map_err(|_| anyhow::anyhow!("a save thread panicked"))? += 1;
+		self.chunks.lock().map_err(|_| anyhow::anyhow!("a save thread panicked"))?.insert(chunk.pos(), chunk.save_copy());
 		Ok(())
+	}
+
+	fn stored_chunks(&self) -> anyhow::Result<Option<Vec<ChunkPos>>> {
+		let chunks = self.chunks.lock().map_err(|_| anyhow::anyhow!("a save thread panicked"))?;
+		Ok(Some(chunks.keys().copied().collect()))
 	}
 }

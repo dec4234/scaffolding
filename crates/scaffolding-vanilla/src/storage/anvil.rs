@@ -4,10 +4,17 @@
 //! (`sandstone::protocol::game::world::anvil`). This loader changes an Anvil chunk to an
 //! Scaffolding `Chunk` through the chunk packet form, and back.
 //!
-//! The Scaffolding block model has blocks, biomes and block entities. A save keeps the other data of
-//! a vanilla chunk that is already in the file (the unknown tags, for example the entities of old
-//! formats and the structure starts). A save writes no light and no heightmaps, and sets
-//! `isLightOn` to false, so vanilla calculates them again when it loads the chunk.
+//! The Scaffolding block model has blocks, biomes and block entities. A save also writes:
+//!
+//! - the four vanilla heightmaps (see `heightmap`);
+//! - the light, if the instance calculates it (`Lighting::Calculated`): then `isLightOn` is true.
+//!   Without light data, `isLightOn` is false, so vanilla calculates the light when it loads the
+//!   chunk;
+//! - the scheduled block ticks (`block_ticks`), which a load schedules again;
+//! - the entities, in a Scaffolding tag (`scaffolding:entities`) that vanilla ignores.
+//!
+//! A save keeps the other data of a vanilla chunk that is already in the file (the unknown tags,
+//! for example the entities of old formats and the structure starts).
 //!
 //! A region file is not written to a temporary file and renamed: that would write the full file
 //! (up to 1024 chunks) for each save. The sandstone writer gives the same safety: it writes the new
@@ -19,7 +26,10 @@ use sandstone::protocol::game::world::anvil::{self, Compression, Dimension, Regi
 use sandstone::protocol::game::world::chunk::LightData;
 use sandstone::protocol::packets::ChunkDataUpdateLightPacket;
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
-use sandstone::protocol_types::datatypes::nbt::NbtTag;
+use crate::storage::heightmap;
+use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
+use scaffolding_core::instance::block::{block_name, default_state};
+use scaffolding_core::instance::chunk::SavedBlockTick;
 use sandstone::util::java::bitset::BitSet;
 use scaffolding_core::Chunk;
 use scaffolding_core::ChunkLoader;
@@ -33,6 +43,8 @@ use std::sync::Mutex;
 const MAX_OPEN_REGIONS: usize = 256;
 /// Write entity snapshots with the blocks in the same region record.
 const SAVED_ENTITIES: &str = "scaffolding:entities";
+/// The vanilla tag of the scheduled block ticks.
+const BLOCK_TICKS: &str = "block_ticks";
 
 /// Reads and writes the region files of one dimension.
 pub struct AnvilChunkLoader {
@@ -136,6 +148,62 @@ fn no_light(dimension: &DimensionType) -> LightData {
 	}
 }
 
+/// The region position of a region file name (`r.X.Z.mca`).
+fn parse_region_name(name: &str) -> Option<(i32, i32)> {
+	let mut parts = name.strip_prefix("r.")?.strip_suffix(".mca")?.split('.');
+	let x = parts.next()?.parse().ok()?;
+	let z = parts.next()?.parse().ok()?;
+	parts.next().is_none().then_some((x, z))
+}
+
+/// The vanilla `block_ticks` list: `[{i: "minecraft:stone_button", x, y, z, t: 10, p: 0}]`, with
+/// world positions.
+fn write_block_ticks(chunk: &Chunk) -> NbtTag {
+	let pos = chunk.pos();
+	let ticks: Vec<NbtTag> = chunk
+		.block_ticks()
+		.iter()
+		.filter_map(|tick| {
+			let name = block_name(tick.block)?;
+			let mut nbt = NbtCompound::new_no_name();
+			nbt.add("i", name);
+			nbt.add("x", pos.x * 16 + tick.x as i32);
+			nbt.add("y", tick.y);
+			nbt.add("z", pos.z * 16 + tick.z as i32);
+			nbt.add("t", i32::try_from(tick.delay).unwrap_or(i32::MAX));
+			nbt.add("p", 0);
+			Some(NbtTag::Compound(nbt))
+		})
+		.collect();
+	NbtTag::from(ticks)
+}
+
+/// Read the vanilla `block_ticks` list. Ticks of unknown blocks or outside the chunk are ignored.
+fn read_block_ticks(tag: &NbtTag, pos: ChunkPos) -> Vec<SavedBlockTick> {
+	let NbtTag::List(list) = tag else { return Vec::new() };
+	list.list
+		.iter()
+		.filter_map(|entry| {
+			let NbtTag::Compound(nbt) = entry else { return None };
+			let int = |name: &str| match nbt.get(name) {
+				Some(NbtTag::Int(v)) => Some(*v),
+				_ => None,
+			};
+			let (x, y, z, t) = (int("x")?, int("y")?, int("z")?, int("t")?);
+			if x >> 4 != pos.x || z >> 4 != pos.z {
+				return None;
+			}
+			Some(SavedBlockTick {
+				x: (x & 15) as u8,
+				y,
+				z: (z & 15) as u8,
+				block: default_state(&nbt.get_string("i")?)?,
+				delay: t.max(1) as u32,
+			})
+		})
+		.collect()
+}
+
 /// Keep the data of the old chunk that the new chunk does not have: the unknown tags. The block
 /// entities come from the new chunk.
 fn keep_old_data(old: anvil::Chunk, new: &mut anvil::Chunk) {
@@ -183,15 +251,20 @@ impl ChunkLoader for AnvilChunkLoader {
 			let entities = Vec::try_from(tag.clone()).map_err(|e| anyhow::anyhow!("invalid saved entities in chunk {}, {}: {e:?}", pos.x, pos.z))?;
 			chunk.set_saved_entities(entities);
 		}
+		if let Some(tag) = anvil_chunk.other.get(BLOCK_TICKS) {
+			chunk.set_block_ticks(read_block_ticks(tag, pos));
+		}
 		Ok(Some(chunk))
 	}
 
 	fn save(&self, chunk: &Chunk) -> anyhow::Result<()> {
 		let pos = chunk.pos();
-		let packet = ChunkDataUpdateLightPacket::new(pos.x, pos.z, chunk.to_packet_data(), no_light(&self.dimension));
+		let light = chunk.light_data();
+		let lit = light.is_some();
+		let packet = ChunkDataUpdateLightPacket::new(pos.x, pos.z, chunk.to_packet_data(), light.unwrap_or_else(|| no_light(&self.dimension)));
 		let mut new = anvil::Chunk::from_packet(&packet, &self.anvil_dimension())?;
-		new.is_light_on = Some(false);
-		new.heightmaps.clear();
+		new.is_light_on = Some(lit);
+		new.heightmaps = heightmap::heightmaps(chunk);
 		let compression = self.compression;
 		self.with_region(pos, true, |region| {
 			// An old chunk that does not read is replaced.
@@ -201,9 +274,42 @@ impl ChunkLoader for AnvilChunkLoader {
 			if let Some(entities) = chunk.saved_entities() {
 				new.other.add(SAVED_ENTITIES, entities.to_vec());
 			}
+			new.other.add(BLOCK_TICKS, write_block_ticks(chunk));
 			Ok(region.write_chunk(&new, compression)?)
 		})?;
 		Ok(())
+	}
+
+	fn stored_chunks(&self) -> anyhow::Result<Option<Vec<ChunkPos>>> {
+		// Save the open regions first, so that their headers are on disk.
+		self.flush()?;
+		let entries = match std::fs::read_dir(&self.region_dir) {
+			Ok(entries) => entries,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
+			Err(e) => return Err(anyhow::anyhow!("{}: {e}", self.region_dir.display())),
+		};
+		let mut chunks = Vec::new();
+		for entry in entries {
+			let name = entry?.file_name();
+			let Some((rx, rz)) = name.to_str().and_then(parse_region_name) else { continue };
+			let Some(found) = self.with_region(ChunkPos::new(rx * 32, rz * 32), false, |region| {
+				let mut found = Vec::new();
+				for z in 0..32 {
+					for x in 0..32 {
+						let (cx, cz) = (rx * 32 + x, rz * 32 + z);
+						if region.has_chunk(cx, cz) {
+							found.push(ChunkPos::new(cx, cz));
+						}
+					}
+				}
+				Ok(found)
+			})?
+			else {
+				continue;
+			};
+			chunks.extend(found);
+		}
+		Ok(Some(chunks))
 	}
 
 	/// Force the saved chunks to the disk, so that a power loss cannot lose them.
@@ -351,6 +457,37 @@ mod tests {
 		assert_eq!(saved.block_entities.len(), 1);
 		assert_eq!(saved.block_entities[0].get("x"), Some(&NbtTag::Int(1)));
 		assert_eq!(saved.is_light_on, Some(false));
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn saves_heightmaps_and_block_ticks() {
+		let dir = temp_dir("ticks");
+		let pos = ChunkPos::new(2, -1);
+		let mut chunk = flat_chunk(pos);
+		let button = scaffolding_core::instance::block::default_state("stone_button").unwrap();
+		chunk.set_block(3, -60, 4, button);
+		chunk.set_block_ticks(vec![SavedBlockTick {
+			x: 3,
+			y: -60,
+			z: 4,
+			block: button,
+			delay: 12,
+		}]);
+		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD);
+		loader.save(&chunk).unwrap();
+		assert_eq!(loader.stored_chunks().unwrap(), Some(vec![pos]));
+
+		let saved = RegionFile::open(dir.join("r.0.-1.mca")).unwrap().read_chunk(pos.x, pos.z).unwrap().unwrap();
+		assert_eq!(saved.heightmaps.len(), 4);
+		assert_eq!(saved.is_light_on, Some(false), "no light data");
+		let Some(NbtTag::List(ticks)) = saved.other.get(BLOCK_TICKS) else { panic!("no block ticks") };
+		let NbtTag::Compound(tick) = &ticks.list[0] else { panic!("not a compound") };
+		assert_eq!(tick.get("x"), Some(&NbtTag::Int(35)), "world positions");
+		assert_eq!(tick.get_string("i").as_deref(), Some("minecraft:stone_button"));
+
+		let loaded = loader.load(pos, &DimensionType::OVERWORLD).unwrap().unwrap();
+		assert_eq!(loaded.block_ticks(), chunk.block_ticks());
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 

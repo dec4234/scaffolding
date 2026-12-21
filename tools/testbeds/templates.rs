@@ -82,6 +82,7 @@ fn load_template() -> anyhow::Result<InstanceTemplate> {
 			PasteOptions {
 				skip_air: true,
 				use_offset: false,
+				..Default::default()
 			},
 		);
 		info!("Pasted {} ({:?}, {set} blocks, unknown: {:?})", schematic.display(), s.size(), s.unknown_blocks());
@@ -138,6 +139,7 @@ fn paste(ctx: &mut GameContext, cmd: &scaffolding::CommandContext) -> CommandRes
 		PasteOptions {
 			skip_air: true,
 			use_offset: false,
+			..Default::default()
 		},
 	);
 	cmd.reply(ctx, format!("Pasted {file}: size {:?}, {set} block(s) in {:?}", schematic.size(), start.elapsed()));

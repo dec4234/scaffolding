@@ -31,12 +31,15 @@ use crate::attributes::{self, Operation};
 use scaffolding_core::entity::attribute;
 use scaffolding_core::entity::damage::DamageType;
 use scaffolding_core::entity::meta::{EntityFlag, MetadataValue, index};
-use scaffolding_core::event::EntityDamage;
+use scaffolding_core::event::{EntityDamage, PlayerJoin, PlayerPreJoin};
 use scaffolding_core::sandstone::protocol::game::effects::particle::Particle;
 use scaffolding_core::sandstone::protocol::packets::{EntityEffectPacket, Packet, RemoveEntityEffectPacket};
 use scaffolding_core::sandstone::protocol_types::datatypes::var_types::VarInt;
+use scaffolding_core::sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use scaffolding_core::{Attachments, Cancellable, EntityRef, EntityType, GameContext, InstanceId, Vec3};
+use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
+use uuid::Uuid;
 
 /// An entry of the built-in `minecraft:mob_effect` registry. The value is the protocol ID.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -280,6 +283,79 @@ pub struct ActiveEffects {
 	mob_speed: Option<f64>,
 	/// The gravity of a mob with no levitation and slow falling.
 	mob_gravity: Option<f64>,
+	/// The effects came from saved data: the next tick gives them again with their side
+	/// effects (the packets, the attribute modifiers, absorption and health boost).
+	restored: bool,
+}
+
+/// The key of the saved effects in the player data and the entity data. The value has the form
+/// of the vanilla `active_effects` tag.
+pub const EFFECTS_KEY: &str = "scaffolding:effects";
+
+impl scaffolding_core::player::store::SavedAttachment for ActiveEffects {
+	const KEY: &'static str = EFFECTS_KEY;
+
+	/// The vanilla `active_effects` list: `[{id: "minecraft:speed", amplifier: 0b, duration: 200,
+	/// ambient: 0b, show_particles: 1b, show_icon: 1b}]`.
+	fn to_nbt(&self) -> NbtTag {
+		let list: Vec<NbtTag> = self
+			.effects
+			.iter()
+			.map(|a| {
+				let e = a.effect;
+				let mut nbt = NbtCompound::new_no_name();
+				nbt.add("id", e.kind.name());
+				nbt.add("amplifier", e.amplifier as i8);
+				nbt.add("duration", e.duration);
+				nbt.add("ambient", e.ambient);
+				nbt.add("show_particles", e.show_particles);
+				nbt.add("show_icon", e.show_icon);
+				NbtTag::Compound(nbt)
+			})
+			.collect();
+		NbtTag::from(list)
+	}
+
+	/// Unknown effects and effects with no time are ignored.
+	fn from_nbt(tag: &NbtTag) -> anyhow::Result<Self> {
+		let NbtTag::List(list) = tag else { anyhow::bail!("the effects are not a list") };
+		let mut effects = Vec::new();
+		for entry in &list.list {
+			let NbtTag::Compound(nbt) = entry else { continue };
+			let Some(kind) = nbt.get_string("id").and_then(|id| EffectType::from_name(&id)) else { continue };
+			let flag = |name: &str, default: bool| match nbt.get(name) {
+				Some(NbtTag::Byte(b)) => *b != 0,
+				_ => default,
+			};
+			let amplifier = match nbt.get("amplifier") {
+				Some(NbtTag::Byte(a)) => *a as u8,
+				_ => 0,
+			};
+			let duration = match nbt.get("duration") {
+				Some(NbtTag::Int(d)) => *d,
+				_ => continue,
+			};
+			if duration <= 0 && duration != INFINITE || kind.is_instant() || effects.iter().any(|a: &Active| a.effect.kind == kind) {
+				continue;
+			}
+			effects.push(Active {
+				effect: Effect {
+					kind,
+					amplifier,
+					duration,
+					ambient: flag("ambient", false),
+					show_particles: flag("show_particles", true),
+					show_icon: flag("show_icon", true),
+				},
+				age: 0,
+			});
+		}
+		Ok(Self {
+			effects,
+			restored: true,
+			..Self::default()
+		})
+	}
 }
 
 impl ActiveEffects {
@@ -645,6 +721,39 @@ fn send_remove(ctx: &GameContext, target: EntityRef, kind: EffectType) {
 	p.connection.send(Packet::RemoveEntityEffect(RemoveEntityEffectPacket::new(VarInt(p.entity_id()), VarInt(kind.id()))));
 }
 
+/// Give the saved effects of a player or an entity that loaded again, with their side effects.
+fn restore(ctx: &mut GameContext, target: EntityRef) {
+	if !attachments(ctx, target).and_then(|a| a.get::<ActiveEffects>()).is_some_and(|e| e.restored) {
+		return;
+	}
+	let Some(saved) = attachments_mut(ctx, target).and_then(|a| a.remove::<ActiveEffects>()) else { return };
+	for active in saved.effects {
+		add_effect(ctx, target, active.effect);
+	}
+}
+
+/// The saved health of the players that join, by UUID. The core clamps the saved health to the
+/// max health without the effects, so the health above that (from health boost) comes back after
+/// the effects.
+#[derive(Default)]
+struct JoinHealth(HashMap<Uuid, f32>);
+
+/// A player joins: give the saved effects now, then the saved health. Like vanilla (which reads
+/// the effects before the health), health boost keeps a saved health above 20.
+fn restore_on_join(ctx: &mut GameContext, player: scaffolding_core::PlayerId) {
+	let Some(uuid) = ctx.players.get(player).map(|p| p.uuid) else { return };
+	let health = ctx.resources.get_mut::<JoinHealth>().and_then(|h| h.0.remove(&uuid));
+	let target = EntityRef::Player(player);
+	restore(ctx, target);
+	if let Some(health) = health
+		&& let Some(h) = ctx.health_mut(target)
+		&& !h.is_dead()
+		&& health > h.current()
+	{
+		h.set(health);
+	}
+}
+
 /// The vanilla `shouldApplyEffectTickThisTick` of the effects that act at an interval.
 fn acts_this_tick(effect: &Effect, age: u64) -> bool {
 	let base = match effect.kind {
@@ -689,6 +798,7 @@ fn tick_target(ctx: &mut GameContext, target: EntityRef) {
 	if !is_alive(ctx, target) {
 		return;
 	}
+	restore(ctx, target);
 	resend_after_respawn(ctx, target);
 	let active: Vec<Active> = attachments(ctx, target).and_then(|a| a.get::<ActiveEffects>()).map(|e| e.effects.clone()).unwrap_or_default();
 	let undead = entity_type(ctx, target).is_some_and(is_undead);
@@ -774,6 +884,17 @@ fn is_melee(ty: DamageType) -> bool {
 /// - `HIGH`: resistance takes 20% for each level (after armor in vanilla, so after the armor
 ///   listeners at `NORMAL`).
 pub(crate) fn listen(ctx: &mut GameContext) {
+	ctx.saved_attachments.register::<ActiveEffects>();
+	ctx.resources.insert(JoinHealth::default());
+	ctx.events.listen::<PlayerPreJoin>().priority(scaffolding_core::Priority::MONITOR).handle(|ctx, e| {
+		let uuid = e.profile.uuid;
+		let Some(health) = ctx.resources.get_mut::<JoinHealth>() else { return };
+		match e.saved.as_ref().map(|s| s.health) {
+			Some(saved) => health.0.insert(uuid, saved),
+			None => health.0.remove(&uuid),
+		};
+	});
+	ctx.events.listen::<PlayerJoin>().priority(scaffolding_core::Priority::LOWEST).handle(|ctx, e| restore_on_join(ctx, e.player));
 	ctx.events.listen::<EntityDamage>().priority(scaffolding_core::Priority::LOWEST).handle(|ctx, e| {
 		if e.source.damage_type.is_in_tag("minecraft:is_fire") && has_effect(ctx, e.target, EffectType::FIRE_RESISTANCE) {
 			e.cancel();

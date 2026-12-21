@@ -10,7 +10,7 @@ Rules for all milestones:
   its own crate with a feature in the root `Cargo.toml`.
 - Each milestone has an example or testbed that shows the "done when" condition.
 
-Order: 24 (tests and CI) and 25 (persistence) first. Then 21 (minigames) and 29 (lobbies), which
+Order: 24 (tests and CI) first. Then 21 (minigames) and 29 (lobbies), which
 show the purpose of Scaffolding. The other milestones can go in any order.
 
 ## 16: World generation follow-ups
@@ -45,7 +45,6 @@ match.
 ## 23: Special block follow-ups
 
 - Connect buttons, levers, and plates to redstone (28).
-- Save scheduled block ticks with the chunk (25).
 - Arrows press wooden buttons. Big dripleaf tilts.
 
 ## 24: Integration tests and CI
@@ -57,16 +56,6 @@ match.
 - CI on a clean checkout with a pinned Sandstone revision. Check kick messages under packet floods.
 
 Done when: CI runs from a clean checkout and reports the scenario that failed.
-
-## 25: World persistence
-
-- Save block entities, item components, heightmaps, light, and scheduled block ticks.
-- Keep block entity and entity data in schematics.
-- Make resets of saved chunks safe from old background work.
-- Save effects, exhaustion, abilities, and ender chests for players.
-
-Done when: an Anvil world with full containers, dropped items, and mobs survives a restart, and an
-arena reset restores the template for connected players.
 
 ## 15. Follow-up passive entity AI
 - Fish do not suffocate on land.

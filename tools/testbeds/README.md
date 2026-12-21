@@ -22,6 +22,7 @@ cargo run -p scaffolding-testbeds --bin entities
 | [pvp](pvp.rs) | Modern and legacy melee, projectiles, shields, and totems. |
 | [survival](survival.rs) | Environmental damage, food, status effects, difficulty, and hurt cooldown. |
 | [templates](templates.rs) | Map round-trips, schematic pasting, and resetting independent arena copies. |
+| [persistence](persistence.rs) | An Anvil world with full containers, dropped items and mobs survives a restart, and an arena reset for connected players. |
 
 | Headless client | What to check |
 | --- | --- |

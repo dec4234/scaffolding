@@ -5,12 +5,17 @@
 //! does nothing while the first waits. When the tick is due, the event fires only if the block
 //! at the position is still of the same block and its chunk is loaded. A tick in a chunk that is
 //! not loaded, or in an instance that was removed, is dropped.
+//!
+//! The ticks are saved with their chunks (see `Chunk::block_ticks`): a save writes the ticks of
+//! each saved chunk, an unload takes the ticks of the chunk out of the queue, and a load puts the
+//! saved ticks back with the same delay.
 
 use crate::event::BlockTick;
 use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::instance::block::{BlockPos, block_index};
-use std::collections::{BTreeMap, HashSet};
+use crate::instance::chunk::{ChunkPos, SavedBlockTick};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The most block ticks in one game tick (like vanilla). The others wait for the next tick.
 const MAX_TICKS_PER_TICK: usize = 65536;
@@ -58,6 +63,30 @@ impl BlockTicks {
 	pub(crate) fn len(&self) -> usize {
 		self.queue.len()
 	}
+
+	/// The ticks of an instance, by chunk: `(due tick, position)`, in the order that they fire.
+	pub(crate) fn of_instance(&self, instance: InstanceId) -> HashMap<ChunkPos, Vec<(u64, BlockPos)>> {
+		let mut out: HashMap<ChunkPos, Vec<(u64, BlockPos)>> = HashMap::new();
+		for ((due, _), (id, pos, _)) in &self.queue {
+			if *id == instance {
+				out.entry(ChunkPos::of_block(pos.x, pos.z)).or_default().push((*due, *pos));
+			}
+		}
+		out
+	}
+
+	/// Remove the ticks of some chunks of an instance, or of all its chunks if `chunks` is `None`.
+	fn remove(&mut self, instance: InstanceId, chunks: Option<&HashSet<ChunkPos>>) {
+		let pending = &mut self.pending;
+		self.queue.retain(|_, key| {
+			let (id, pos, _) = *key;
+			let remove = id == instance && chunks.is_none_or(|c| c.contains(&ChunkPos::of_block(pos.x, pos.z)));
+			if remove {
+				pending.remove(key);
+			}
+			!remove
+		});
+	}
 }
 
 impl GameContext {
@@ -77,6 +106,64 @@ impl GameContext {
 			return false;
 		};
 		self.block_ticks.contains(&(instance, pos, index))
+	}
+
+	/// Write the waiting ticks of some loaded chunks into them, for the next save. A chunk whose
+	/// ticks changed needs a save.
+	pub(crate) fn snapshot_block_ticks(&mut self, instance: InstanceId, positions: &[ChunkPos]) {
+		let mut by_chunk = if self.block_ticks.len() == 0 {
+			HashMap::new()
+		} else {
+			self.block_ticks.of_instance(instance)
+		};
+		let now = self.tick;
+		let Some(world) = self.instances.get_mut(instance) else { return };
+		for pos in positions {
+			let ticks = by_chunk.remove(pos).unwrap_or_default();
+			let saved = ticks
+				.into_iter()
+				.filter_map(|(due, block)| {
+					Some(SavedBlockTick {
+						x: (block.x & 15) as u8,
+						y: block.y,
+						z: (block.z & 15) as u8,
+						block: world.get_block(block)?,
+						delay: u32::try_from(due.saturating_sub(now)).unwrap_or(u32::MAX).max(1),
+					})
+				})
+				.collect();
+			world.update_chunk_block_ticks(*pos, saved);
+		}
+	}
+
+	/// Take the ticks of chunks that unload out of the queue. Their chunks keep them.
+	pub(crate) fn forget_block_ticks(&mut self, instance: InstanceId, positions: &[ChunkPos]) {
+		if self.block_ticks.len() > 0 && !positions.is_empty() {
+			let chunks: HashSet<ChunkPos> = positions.iter().copied().collect();
+			self.block_ticks.remove(instance, Some(&chunks));
+		}
+	}
+
+	/// Remove all waiting ticks of an instance (for example after a reset).
+	pub fn clear_block_ticks(&mut self, instance: InstanceId) {
+		self.block_ticks.remove(instance, None);
+	}
+
+	/// Schedule the saved ticks of the chunks that loaded since the last call.
+	pub(crate) fn restore_block_ticks(&mut self) {
+		let loads: Vec<_> = self.instances.iter_mut().map(|(id, world)| (id, world.take_block_tick_loads())).filter(|(_, l)| !l.is_empty()).collect();
+		for (instance, chunks) in loads {
+			for (pos, ticks) in chunks {
+				for tick in ticks {
+					let block = BlockPos::new(pos.x * 16 + tick.x as i32, tick.y, pos.z * 16 + tick.z as i32);
+					let current = self.instances.get(instance).and_then(|w| w.get_block(block)).and_then(block_index);
+					// A tick for another block than the block in the chunk would not fire.
+					if current.is_some() && current == block_index(tick.block) {
+						self.schedule_block_tick(instance, block, tick.delay);
+					}
+				}
+			}
+		}
 	}
 
 	/// Fire `BlockTick` for the ticks that are due.

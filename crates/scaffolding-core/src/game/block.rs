@@ -439,6 +439,9 @@ impl GameContext {
 			evictions.push((instance_id, instance.unused_chunks(&keep)));
 		}
 		for (id, positions) in evictions {
+			// The chunks keep their ticks. A chunk that cannot save loses them, with its changes.
+			self.snapshot_block_ticks(id, &positions);
+			self.forget_block_ticks(id, &positions);
 			for &pos in &positions {
 				let ids = entities.remove(&(id, pos)).unwrap_or_default();
 				self.hibernate_chunk_entities(id, pos, &ids);

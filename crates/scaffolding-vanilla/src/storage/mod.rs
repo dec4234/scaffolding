@@ -12,6 +12,7 @@
 //! ```
 
 pub mod anvil;
+pub mod heightmap;
 pub mod level_dat;
 pub mod player_data;
 pub mod world_border;

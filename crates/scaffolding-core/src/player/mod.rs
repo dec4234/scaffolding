@@ -779,6 +779,21 @@ impl Player {
 		Ok(())
 	}
 
+	/// The flight speed multiplier (see `set_flight_speed_multiplier`).
+	pub fn flight_speed_multiplier(&self) -> f32 {
+		self.flight_speed_multiplier
+	}
+
+	/// Set the flight from saved data: the player flies only in creative and spectator mode. The
+	/// client gets the abilities.
+	pub(crate) fn restore_flight(&mut self, flying: bool, speed: f32) {
+		self.flying = self.game_mode == GameMode::Spectator || (self.game_mode == GameMode::Creative && flying);
+		if speed.is_finite() && speed >= 0.0 {
+			self.flight_speed_multiplier = speed;
+		}
+		self.send_abilities();
+	}
+
 	pub(crate) fn send_abilities(&self) {
 		let creative = self.game_mode == GameMode::Creative;
 		let spectator = self.game_mode == GameMode::Spectator;

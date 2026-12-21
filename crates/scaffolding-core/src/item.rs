@@ -18,7 +18,10 @@ pub mod custom;
 pub use custom::{CUSTOM_ITEM_KEY, CustomItem, CustomItemError, CustomItems};
 
 use log::debug;
-use sandstone::protocol::game::player::inventory::components::{CustomModelDataComponent, StructuredComponent};
+use sandstone::protocol::game::info::registry::vanilla_registries::SYNCED_REGISTRIES;
+use sandstone::protocol::game::player::inventory::components::{CustomModelDataComponent, EnchantmentEntry, EnchantmentList, StructuredComponent};
+use sandstone::protocol::game::world::anvil::DATA_VERSION;
+use sandstone::protocol::serialization::{McDeserialize, McDeserializer, McSerialize, McSerializer};
 use sandstone::protocol::game::player::inventory::slotdata::SlotData;
 use sandstone::protocol::game::player::inventory::slots::HashedSlot;
 use sandstone::protocol::game::world::block_state_table::{ITEM_EQUIPMENT_SLOTS, ITEM_MAX_STACK_SIZES, ITEMS};
@@ -26,7 +29,7 @@ use sandstone::protocol::game::world::block_state_table::{ITEM_EQUIPMENT_SLOTS, 
 pub use crate::instance::block::{item_by_name as item_id, item_name};
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::chat::TextComponent;
-use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
+use sandstone::protocol_types::datatypes::nbt::{NbtByteArray, NbtCompound, NbtTag};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 
 /// The `minecraft:data_component_type` IDs that this module uses by number.
@@ -383,14 +386,21 @@ impl ItemStack {
 	/// The vanilla NBT form (`{id: "minecraft:stone", count: 5, components: {...}}`), as in
 	/// player data and chunk files.
 	///
-	/// Only these components are written: `custom_data`, `max_stack_size`, `max_damage`,
-	/// `damage`, `unbreakable`, `custom_name`, `item_name`, `item_model`, `lore`,
-	/// `custom_model_data`, `enchantment_glint_override` and `map_id`. Other components are not saved yet.
+	/// These components have the vanilla form: `custom_data`, `max_stack_size`, `max_damage`,
+	/// `damage`, `unbreakable`, `custom_name`, `item_name`, `item_model`, `lore`, `rarity`,
+	/// `enchantments`, `stored_enchantments`, `custom_model_data`, `repair_cost`,
+	/// `enchantment_glint_override`, `dyed_color`, `map_id`, `ominous_bottle_amplifier`, and the
+	/// items in `charged_projectiles`, `bundle_contents` and `container`.
+	///
+	/// The other components (and the removal of other default components) are in the
+	/// `scaffolding:components` tag in their protocol form, with the data version of this
+	/// library. Vanilla ignores this tag. `from_nbt` reads it only with the same data version.
 	pub fn to_nbt(&self) -> NbtCompound {
 		let mut nbt = NbtCompound::new_no_name();
 		nbt.add("id", self.name());
 		nbt.add("count", self.count);
 		let mut components = NbtCompound::new_no_name();
+		let mut extra = Vec::new();
 		for component in &self.components {
 			let (name, tag) = match component {
 				StructuredComponent::CustomData(data) => {
@@ -416,20 +426,59 @@ impl ItemStack {
 				}
 				StructuredComponent::EnchantmentGlintOverride(glint) => ("minecraft:enchantment_glint_override", NbtTag::Byte(*glint as i8)),
 				StructuredComponent::MapId(id) => ("minecraft:map_id", NbtTag::Int(id.0)),
+				StructuredComponent::Rarity(v) if (0..RARITIES.len() as i32).contains(&v.0) => ("minecraft:rarity", NbtTag::String(RARITIES[v.0 as usize].to_string())),
+				StructuredComponent::RepairCost(v) => ("minecraft:repair_cost", NbtTag::Int(v.0)),
+				StructuredComponent::DyedColor(v) => ("minecraft:dyed_color", NbtTag::Int(*v)),
+				StructuredComponent::OminousBottleAmplifier(v) => ("minecraft:ominous_bottle_amplifier", NbtTag::Int(v.0)),
+				StructuredComponent::Enchantments(list) | StructuredComponent::StoredEnchantments(list) => {
+					let name = match component {
+						StructuredComponent::Enchantments(_) => "minecraft:enchantments",
+						_ => "minecraft:stored_enchantments",
+					};
+					match enchantments_to_nbt(list) {
+						Some(tag) => (name, tag),
+						// An enchantment that is not vanilla keeps its protocol form.
+						None => {
+							extra.push(component.clone());
+							continue;
+						}
+					}
+				}
+				StructuredComponent::ChargedProjectiles(items) => ("minecraft:charged_projectiles", stacks_to_nbt(items.slice())),
+				StructuredComponent::BundleContents(items) => ("minecraft:bundle_contents", stacks_to_nbt(items.slice())),
+				StructuredComponent::Container(items) => ("minecraft:container", container_to_nbt(items.slice())),
 				other => {
-					debug!("The component {} of a {} is not saved", other.variant_id(), self.name());
+					extra.push(other.clone());
 					continue;
 				}
 			};
 			components.add(name, tag);
 		}
+		let mut extra_removed = Vec::new();
 		for removed in &self.removed {
-			if let Some(name) = removed_name(*removed) {
-				components.add(format!("!{name}"), NbtCompound::new_no_name());
+			match removed_name(*removed) {
+				Some(name) => components.add(format!("!{name}"), NbtCompound::new_no_name()),
+				None => extra_removed.push(VarInt(*removed)),
 			}
 		}
 		if !components.is_empty() {
 			nbt.add("components", components);
+		}
+		if !extra.is_empty() || !extra_removed.is_empty() {
+			let slot = SlotData {
+				item_count: VarInt(1),
+				item_id: Some(VarInt(self.item)),
+				components_to_add: extra,
+				components_to_remove: extra_removed,
+			};
+			let mut serializer = McSerializer::new();
+			match slot.mc_serialize(&mut serializer) {
+				Ok(()) => {
+					nbt.add(EXTRA_COMPONENTS_TAG, NbtTag::ByteArray(NbtByteArray::new(serializer.output.into_iter().map(|b| b as i8).collect())));
+					nbt.add(EXTRA_VERSION_TAG, DATA_VERSION);
+				}
+				Err(e) => debug!("The other components of a {} are not saved: {e:?}", self.name()),
+			}
 		}
 		nbt
 	}
@@ -493,6 +542,22 @@ impl ItemStack {
 					colors: PrefixedArray::new(c.get("colors").cloned().and_then(|t| Vec::<i32>::try_from(t).ok()).unwrap_or_default()),
 				}),
 				("minecraft:enchantment_glint_override", NbtTag::Byte(b)) => StructuredComponent::EnchantmentGlintOverride(*b != 0),
+				("minecraft:rarity", NbtTag::String(r)) => match RARITIES.iter().position(|n| *n == r.as_str()) {
+					Some(i) => StructuredComponent::Rarity(VarInt(i as i32)),
+					None => continue,
+				},
+				("minecraft:repair_cost", NbtTag::Int(v)) => StructuredComponent::RepairCost(VarInt(*v)),
+				("minecraft:dyed_color", NbtTag::Int(v)) => StructuredComponent::DyedColor(*v),
+				("minecraft:dyed_color", NbtTag::Compound(c)) => match c.get("rgb") {
+					Some(NbtTag::Int(v)) => StructuredComponent::DyedColor(*v),
+					_ => continue,
+				},
+				("minecraft:ominous_bottle_amplifier", NbtTag::Int(v)) => StructuredComponent::OminousBottleAmplifier(VarInt(*v)),
+				("minecraft:enchantments", tag) => StructuredComponent::Enchantments(enchantments_from_nbt(tag)),
+				("minecraft:stored_enchantments", tag) => StructuredComponent::StoredEnchantments(enchantments_from_nbt(tag)),
+				("minecraft:charged_projectiles", tag) => StructuredComponent::ChargedProjectiles(PrefixedArray::new(stacks_from_nbt(tag))),
+				("minecraft:bundle_contents", tag) => StructuredComponent::BundleContents(PrefixedArray::new(stacks_from_nbt(tag))),
+				("minecraft:container", tag) => StructuredComponent::Container(PrefixedArray::new(container_from_nbt(tag))),
 				_ => {
 					debug!("The component {name} of a {id} is not loaded");
 					continue;
@@ -500,8 +565,135 @@ impl ItemStack {
 			};
 			stack.set_component(component);
 		}
+		stack.read_extra_components(nbt);
 		Some(stack)
 	}
+
+	/// Add the components of the `scaffolding:components` tag that the vanilla tags did not give.
+	fn read_extra_components(&mut self, nbt: &NbtCompound) {
+		if nbt.get(EXTRA_VERSION_TAG) != Some(&NbtTag::Int(DATA_VERSION)) {
+			return;
+		}
+		let Some(NbtTag::ByteArray(bytes)) = nbt.get(EXTRA_COMPONENTS_TAG) else { return };
+		let bytes: Vec<u8> = bytes.list.iter().map(|b| *b as u8).collect();
+		let Ok(slot) = SlotData::mc_deserialize(&mut McDeserializer::new(&bytes)) else {
+			debug!("The other components of a {} do not read", self.name());
+			return;
+		};
+		for component in slot.components_to_add {
+			if self.component(component.variant_id()).is_none() {
+				self.set_component(component);
+			}
+		}
+		for removed in slot.components_to_remove {
+			self.remove_component(removed.0);
+		}
+	}
+}
+
+/// The tag of the components that have no vanilla NBT form in `to_nbt`, and its data version.
+const EXTRA_COMPONENTS_TAG: &str = "scaffolding:components";
+const EXTRA_VERSION_TAG: &str = "scaffolding:data_version";
+
+/// The `minecraft:rarity` names, in protocol order.
+const RARITIES: [&str; 4] = ["common", "uncommon", "rare", "epic"];
+
+/// The entries of a registry that the client gets, in protocol ID order.
+fn synced_registry(name: &str) -> &'static [&'static str] {
+	SYNCED_REGISTRIES.iter().find(|(registry, _)| *registry == name).map_or(&[], |(_, entries)| *entries)
+}
+
+/// The vanilla form of an enchantment list: `{"minecraft:sharpness": 5}`. `None` if an ID is not
+/// a vanilla enchantment (for example, from a data pack).
+fn enchantments_to_nbt(list: &EnchantmentList) -> Option<NbtTag> {
+	let names = synced_registry("minecraft:enchantment");
+	let mut nbt = NbtCompound::new_no_name();
+	for entry in list.entries.slice() {
+		let name = names.get(usize::try_from(entry.type_id.0).ok()?)?;
+		nbt.add(*name, entry.level.0);
+	}
+	Some(NbtTag::Compound(nbt))
+}
+
+/// Read an enchantment list: `{"minecraft:sharpness": 5}`, or the older `{levels: {...}}`.
+/// Unknown enchantments are ignored.
+fn enchantments_from_nbt(tag: &NbtTag) -> EnchantmentList {
+	let names = synced_registry("minecraft:enchantment");
+	let mut entries = Vec::new();
+	if let NbtTag::Compound(c) = tag {
+		let levels = match c.get("levels") {
+			Some(NbtTag::Compound(levels)) => levels,
+			_ => c,
+		};
+		for (name, level) in levels.iter() {
+			let full = if name.contains(':') {
+				name.clone()
+			} else {
+				format!("minecraft:{name}")
+			};
+			if let (Some(id), NbtTag::Int(level)) = (names.iter().position(|n| *n == full), level) {
+				entries.push(EnchantmentEntry {
+					type_id: VarInt(id as i32),
+					level: VarInt(*level),
+				});
+			}
+		}
+	}
+	EnchantmentList {
+		entries: PrefixedArray::new(entries),
+	}
+}
+
+/// A list of item stacks (`charged_projectiles`, `bundle_contents`). Empty slots are left out.
+fn stacks_to_nbt(slots: &[SlotData]) -> NbtTag {
+	NbtTag::from(slots.iter().filter_map(ItemStack::from_slot).map(|s| NbtTag::Compound(s.to_nbt())).collect::<Vec<_>>())
+}
+
+fn stacks_from_nbt(tag: &NbtTag) -> Vec<SlotData> {
+	let NbtTag::List(list) = tag else { return Vec::new() };
+	list.list
+		.iter()
+		.filter_map(|t| match t {
+			NbtTag::Compound(c) => ItemStack::from_nbt(c),
+			_ => None,
+		})
+		.map(|s| s.to_slot())
+		.collect()
+}
+
+/// The `container` form: `[{slot: 0, item: {...}}]`, with no entries for the empty slots.
+fn container_to_nbt(slots: &[SlotData]) -> NbtTag {
+	let entries = slots
+		.iter()
+		.enumerate()
+		.filter_map(|(i, slot)| {
+			let stack = ItemStack::from_slot(slot)?;
+			let mut entry = NbtCompound::new_no_name();
+			entry.add("slot", i as i32);
+			entry.add("item", stack.to_nbt());
+			Some(NbtTag::Compound(entry))
+		})
+		.collect::<Vec<_>>();
+	NbtTag::from(entries)
+}
+
+/// The most slots of a `container` component (a shulker box has 27).
+const MAX_CONTAINER_SLOTS: usize = 256;
+
+fn container_from_nbt(tag: &NbtTag) -> Vec<SlotData> {
+	let NbtTag::List(list) = tag else { return Vec::new() };
+	let mut slots: Vec<SlotData> = Vec::new();
+	for entry in &list.list {
+		let NbtTag::Compound(entry) = entry else { continue };
+		let (Some(NbtTag::Int(slot)), Some(NbtTag::Compound(item))) = (entry.get("slot"), entry.get("item")) else { continue };
+		let Some(slot) = usize::try_from(*slot).ok().filter(|s| *s < MAX_CONTAINER_SLOTS) else { continue };
+		let Some(stack) = ItemStack::from_nbt(item) else { continue };
+		if slots.len() <= slot {
+			slots.resize_with(slot + 1, || ItemStack::slot_data(None));
+		}
+		slots[slot] = stack.to_slot();
+	}
+	slots
 }
 
 /// The names of the components that `to_nbt` can write as removed (`!name`).
@@ -544,6 +736,44 @@ mod tests {
 		assert_eq!(equipment_slot(item_id("diamond_helmet").unwrap()), Some(ItemEquipmentSlot::Head));
 		assert_eq!(equipment_slot(item_id("elytra").unwrap()), Some(ItemEquipmentSlot::Chest));
 		assert_eq!(equipment_slot(item_id("stone").unwrap()), None);
+	}
+
+	#[test]
+	fn more_components_have_the_vanilla_form_and_the_others_are_kept() {
+		use sandstone::protocol::game::player::inventory::components::{EnchantmentEntry, EnchantmentList};
+		let names = synced_registry("minecraft:enchantment");
+		let sharpness = names.iter().position(|n| *n == "minecraft:sharpness").unwrap() as i32;
+		let enchanted = ItemStack::of("diamond_sword").unwrap().with_component(StructuredComponent::Enchantments(EnchantmentList {
+			entries: PrefixedArray::new(vec![EnchantmentEntry {
+				type_id: VarInt(sharpness),
+				level: VarInt(5),
+			}]),
+		}));
+		let inner = ItemStack::of("stone").unwrap().with_count(9);
+		let stack = enchanted
+			.with_component(StructuredComponent::RepairCost(VarInt(3)))
+			.with_component(StructuredComponent::DyedColor(0x123456))
+			.with_component(StructuredComponent::Rarity(VarInt(3)))
+			.with_component(StructuredComponent::Container(PrefixedArray::new(vec![ItemStack::slot_data(None), inner.to_slot()])))
+			// No vanilla form here: it is kept in the protocol form.
+			.with_component(StructuredComponent::Glider);
+		let nbt = stack.to_nbt();
+		let Some(NbtTag::Compound(components)) = nbt.get("components") else { panic!("no components") };
+		let Some(NbtTag::Compound(enchantments)) = components.get("minecraft:enchantments") else { panic!("no enchantments") };
+		assert_eq!(enchantments.get("minecraft:sharpness"), Some(&NbtTag::Int(5)));
+		assert_eq!(components.get("minecraft:rarity"), Some(&NbtTag::String("epic".into())));
+		let Some(NbtTag::List(container)) = components.get("minecraft:container") else { panic!("no container") };
+		let NbtTag::Compound(entry) = &container.list[0] else { panic!("not a compound") };
+		assert_eq!(entry.get("slot"), Some(&NbtTag::Int(1)), "the empty slot has no entry");
+		assert!(nbt.get(EXTRA_COMPONENTS_TAG).is_some());
+		assert_eq!(ItemStack::from_nbt(&nbt), Some(stack.clone()));
+
+		// Another data version ignores the protocol form.
+		let mut old = nbt.clone();
+		old.add(EXTRA_VERSION_TAG, DATA_VERSION - 1);
+		let read = ItemStack::from_nbt(&old).unwrap();
+		assert!(read.component(13).is_some());
+		assert!(read.component(StructuredComponent::Glider.variant_id()).is_none());
 	}
 
 	#[test]

@@ -10,9 +10,15 @@
 //!
 //! The experience (the saved attachment `experience::EXPERIENCE_KEY`) is also in the vanilla
 //! tags `XpLevel`, `XpP`, `XpTotal` and `Score`. A file from a vanilla server has only these
-//! tags, and the experience comes from them.
+//! tags, and the experience comes from them. The same is true for the status effects
+//! (`active_effects`), the exhaustion and the food timer (`foodExhaustionLevel` and
+//! `foodTickTimer`) and the ender chest items (`EnderItems`).
+//!
+//! The flight is in the vanilla `abilities` tag (`flying` and `flySpeed`).
 
+use crate::effects::EFFECTS_KEY;
 use crate::experience::{EXPERIENCE_KEY, Experience, points_for_level};
+use crate::survival::hunger::{FOOD_KEY, FoodState};
 use crate::storage::{read_nbt_file, write_nbt_file};
 use sandstone::protocol::game::world::anvil::DATA_VERSION;
 use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtIntArray, NbtTag};
@@ -28,8 +34,6 @@ use uuid::Uuid;
 pub const ATTACHMENTS_TAG: &str = "scaffolding:attachments";
 
 /// The saved state of a player.
-///
-/// TODO: add the other vanilla tags (ender items, abilities, effects) when the game has them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerData {
 	/// `None` if the player was in an instance with no name. Vanilla always writes a dimension.
@@ -55,7 +59,21 @@ pub struct PlayerData {
 	pub attachments: NbtCompound,
 	/// `LastDeathLocation`: the dimension and the block of the last death.
 	pub last_death: Option<DeathLocation>,
+	/// `abilities.flying`.
+	pub flying: bool,
+	/// `abilities.flySpeed`, as a multiplier of the vanilla speed (0.05).
+	pub flight_speed: f32,
 }
+
+/// The vanilla flight speed (`abilities.flySpeed`).
+const VANILLA_FLY_SPEED: f32 = 0.05;
+
+/// The saved attachments that also have a vanilla tag: (attachment key, vanilla tag).
+/// The attachment key of the ender chest items (`blocks::container::EnderChestItems`). It is
+/// here, so that the player data keeps `EnderItems` also without the `blocks` feature.
+pub const ENDER_ITEMS_KEY: &str = "scaffolding:ender_items";
+
+const VANILLA_ATTACHMENT_TAGS: [(&str, &str); 2] = [(EFFECTS_KEY, "active_effects"), (ENDER_ITEMS_KEY, "EnderItems")];
 
 /// The `equipment` tag names of the window slots.
 const EQUIPMENT: [(&str, usize); 5] = [("head", slot::HEAD), ("chest", slot::CHEST), ("legs", slot::LEGS), ("feet", slot::FEET), ("offhand", slot::OFF_HAND)];
@@ -128,6 +146,32 @@ impl PlayerData {
 		nbt.add("foodLevel", self.food);
 		nbt.add("foodSaturationLevel", self.saturation);
 		nbt.add(ATTACHMENTS_TAG, self.attachments.clone());
+		let creative = self.game_mode == GameMode::Creative;
+		let spectator = self.game_mode == GameMode::Spectator;
+		let mut abilities = match nbt.get("abilities") {
+			Some(NbtTag::Compound(c)) => c.clone(),
+			_ => NbtCompound::new_no_name(),
+		};
+		abilities.add("flying", self.flying);
+		abilities.add("flySpeed", VANILLA_FLY_SPEED * self.flight_speed);
+		abilities.add("mayfly", creative || spectator);
+		abilities.add("instabuild", creative);
+		abilities.add("invulnerable", creative || spectator);
+		abilities.add("mayBuild", !spectator && self.game_mode != GameMode::Adventure);
+		if abilities.get("walkSpeed").is_none() {
+			abilities.add("walkSpeed", 0.1f32);
+		}
+		nbt.add("abilities", abilities);
+		for (key, tag) in VANILLA_ATTACHMENT_TAGS {
+			match self.attachments.get(key) {
+				Some(value) => nbt.add(tag, value.clone()),
+				None => nbt.remove(tag),
+			}
+		}
+		if let Some(food) = self.attachments.get(FOOD_KEY).and_then(|tag| FoodState::from_nbt(tag).ok()) {
+			nbt.add("foodExhaustionLevel", food.exhaustion);
+			nbt.add("foodTickTimer", food.timer() as i32);
+		}
 		if let Some(xp) = self.attachments.get(EXPERIENCE_KEY).and_then(|tag| Experience::from_nbt(tag).ok()) {
 			nbt.add("XpLevel", xp.level);
 			nbt.add("XpP", xp.progress());
@@ -164,6 +208,8 @@ impl PlayerData {
 			saturation: self.saturation,
 			attachments: self.attachments.clone(),
 			last_death: self.last_death.clone(),
+			flying: self.flying,
+			flight_speed: self.flight_speed,
 		}
 	}
 
@@ -184,6 +230,8 @@ impl PlayerData {
 			saturation: saved.saturation,
 			attachments: saved.attachments.clone(),
 			last_death: saved.last_death.clone(),
+			flying: saved.flying,
+			flight_speed: saved.flight_speed,
 		}
 	}
 
@@ -258,6 +306,11 @@ impl PlayerData {
 			saturation: float("foodSaturationLevel", 5.0),
 			attachments: attachments(nbt),
 			last_death: last_death(nbt),
+			flying: matches!(abilities(nbt).and_then(|a| a.get("flying")), Some(NbtTag::Byte(b)) if *b != 0),
+			flight_speed: match abilities(nbt).and_then(|a| a.get("flySpeed")) {
+				Some(NbtTag::Float(v)) if v.is_finite() && *v >= 0.0 => v / VANILLA_FLY_SPEED,
+				_ => 1.0,
+			},
 		})
 	}
 }
@@ -278,7 +331,31 @@ fn attachments(nbt: &NbtCompound) -> NbtCompound {
 	{
 		attachments.add(EXPERIENCE_KEY, xp.to_nbt());
 	}
+	for (key, tag) in VANILLA_ATTACHMENT_TAGS {
+		if attachments.get(key).is_none()
+			&& let Some(value @ NbtTag::List(_)) = nbt.get(tag)
+		{
+			attachments.add(key, value.clone());
+		}
+	}
+	if attachments.get(FOOD_KEY).is_none()
+		&& let Some(NbtTag::Float(exhaustion)) = nbt.get("foodExhaustionLevel")
+	{
+		let timer = match nbt.get("foodTickTimer") {
+			Some(NbtTag::Int(t)) => (*t).max(0) as u32,
+			_ => 0,
+		};
+		attachments.add(FOOD_KEY, FoodState::new(*exhaustion, timer).to_nbt());
+	}
 	attachments
+}
+
+/// The vanilla `abilities` compound.
+fn abilities(nbt: &NbtCompound) -> Option<&NbtCompound> {
+	match nbt.get("abilities") {
+		Some(NbtTag::Compound(c)) => Some(c),
+		_ => None,
+	}
 }
 
 /// The experience in the vanilla tags `XpLevel`, `XpP` and `XpTotal`.
@@ -414,7 +491,49 @@ mod tests {
 				dimension: DimensionKey::the_nether(),
 				position: BlockPos::new(-4, 70, 12),
 			}),
+			flying: true,
+			flight_speed: 2.0,
 		}
+	}
+
+	#[cfg(feature = "blocks")]
+	#[test]
+	fn abilities_effects_food_and_ender_items_use_the_vanilla_tags() {
+		use crate::blocks::container::EnderChestItems;
+		use crate::effects::{ActiveEffects, EffectType};
+		let mut data = sample();
+		let mut effects = NbtCompound::new_no_name();
+		effects.add("id", "minecraft:speed");
+		effects.add("amplifier", 1i8);
+		effects.add("duration", 600);
+		data.attachments.add(EFFECTS_KEY, vec![effects]);
+		data.attachments.add(FOOD_KEY, FoodState::new(2.5, 40).to_nbt());
+		let mut ender = EnderChestItems::default();
+		ender.0[4] = Some(ItemStack::of("diamond").unwrap().with_count(3));
+		data.attachments.add(ENDER_ITEMS_KEY, ender.to_nbt());
+
+		let nbt = data.to_nbt();
+		let Some(NbtTag::Compound(abilities)) = nbt.get("abilities") else { panic!("no abilities") };
+		assert_eq!(abilities.get("flying"), Some(&NbtTag::Byte(1)));
+		assert_eq!(abilities.get("flySpeed"), Some(&NbtTag::Float(0.1)));
+		assert_eq!(abilities.get("mayfly"), Some(&NbtTag::Byte(1)), "creative mode");
+		assert_eq!(nbt.get("foodExhaustionLevel"), Some(&NbtTag::Float(2.5)));
+		assert_eq!(nbt.get("foodTickTimer"), Some(&NbtTag::Int(40)));
+		assert!(matches!(nbt.get("active_effects"), Some(NbtTag::List(l)) if l.list.len() == 1));
+		assert!(matches!(nbt.get("EnderItems"), Some(NbtTag::List(l)) if l.list.len() == 1));
+		assert_eq!(PlayerData::from_nbt(&nbt).unwrap(), data);
+
+		// A file from a vanilla server has only the vanilla tags.
+		let mut vanilla = nbt.clone();
+		vanilla.remove(ATTACHMENTS_TAG);
+		let read = PlayerData::from_nbt(&vanilla).unwrap();
+		assert!(read.flying);
+		assert_eq!(read.flight_speed, 2.0);
+		assert_eq!(FoodState::from_nbt(read.attachments.get(FOOD_KEY).unwrap()).unwrap(), FoodState::new(2.5, 40));
+		assert_eq!(EnderChestItems::from_nbt(read.attachments.get(ENDER_ITEMS_KEY).unwrap()).unwrap(), ender);
+		let effects = ActiveEffects::from_nbt(read.attachments.get(EFFECTS_KEY).unwrap()).unwrap();
+		let speed = effects.get(EffectType::SPEED).unwrap();
+		assert_eq!((speed.amplifier, speed.duration, speed.show_icon), (1, 600, true));
 	}
 
 	#[test]

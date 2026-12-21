@@ -32,6 +32,8 @@ pub mod potion;
 #[cfg(feature = "pvp")]
 pub mod pvp;
 pub mod respawn;
+#[cfg(all(test, feature = "blocks", feature = "mobs"))]
+mod persistence_tests;
 pub mod storage;
 pub mod survival;
 #[cfg(feature = "world-generation")]

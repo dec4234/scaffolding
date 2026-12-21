@@ -50,6 +50,10 @@ name = "templates"
 path = "templates.rs"
 
 [[bin]]
+name = "persistence"
+path = "persistence.rs"
+
+[[bin]]
 name = "network"
 path = "network.rs"
 

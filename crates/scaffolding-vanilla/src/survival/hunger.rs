@@ -15,6 +15,8 @@ use crate::survival::{Difficulty, SurvivalPlugin, SurvivalRules};
 use scaffolding_core::entity::damage::DamageSource;
 use scaffolding_core::event::{BlockBreak, EntityDamage, PlayerAttackEntity, PlayerMove};
 use scaffolding_core::player::gamemode::GameMode;
+use scaffolding_core::player::store::SavedAttachment;
+use scaffolding_core::sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use scaffolding_core::{BlockPos, EntityRef, GameContext, PlayerId, Priority};
 
 /// The exhaustion that takes 1 saturation or 1 food.
@@ -30,11 +32,55 @@ pub const ATTACK_EXHAUSTION: f32 = 0.1;
 pub const BLOCK_BREAK_EXHAUSTION: f32 = 0.005;
 
 /// The hunger state of a player that the core does not keep (an attachment): the exhaustion and
-/// the regeneration timer.
-#[derive(Debug, Default, Clone, Copy)]
+/// the regeneration timer. The player store saves it.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct FoodState {
 	pub exhaustion: f32,
 	timer: u32,
+}
+
+/// The key of the saved hunger state in the player data.
+pub const FOOD_KEY: &str = "scaffolding:food";
+
+impl FoodState {
+	/// A state with an exhaustion (clamped to 0 to `MAX_EXHAUSTION`) and a regeneration timer.
+	pub fn new(exhaustion: f32, timer: u32) -> Self {
+		let exhaustion = if exhaustion.is_finite() {
+			exhaustion.clamp(0.0, MAX_EXHAUSTION)
+		} else {
+			0.0
+		};
+		Self {
+			exhaustion,
+			timer,
+		}
+	}
+
+	/// The ticks of the regeneration and starvation timer (vanilla `foodTickTimer`).
+	pub fn timer(&self) -> u32 {
+		self.timer
+	}
+}
+
+impl SavedAttachment for FoodState {
+	const KEY: &'static str = FOOD_KEY;
+
+	fn to_nbt(&self) -> NbtTag {
+		let mut nbt = NbtCompound::new_no_name();
+		nbt.add("exhaustion", self.exhaustion);
+		nbt.add("timer", self.timer as i32);
+		NbtTag::Compound(nbt)
+	}
+
+	fn from_nbt(tag: &NbtTag) -> anyhow::Result<Self> {
+		let NbtTag::Compound(nbt) = tag else { anyhow::bail!("the food state is not a compound") };
+		let Some(NbtTag::Float(exhaustion)) = nbt.get("exhaustion") else { anyhow::bail!("the food state has no exhaustion") };
+		let timer = match nbt.get("timer") {
+			Some(NbtTag::Int(t)) => (*t).max(0) as u32,
+			_ => 0,
+		};
+		Ok(Self::new(*exhaustion, timer))
+	}
 }
 
 fn takes_hunger(ctx: &GameContext, player: PlayerId) -> bool {
@@ -162,6 +208,7 @@ fn tick_player(ctx: &mut GameContext, id: PlayerId, rules: &SurvivalPlugin) {
 
 /// The exhaustion of actions: movement, jumps, attacks, block breaks and damage.
 pub(crate) fn listen(ctx: &mut GameContext) {
+	ctx.saved_attachments.register::<FoodState>();
 	ctx.events.listen::<PlayerMove>().priority(Priority::MONITOR).ignore_cancelled().handle(|ctx, e| {
 		let Some(p) = ctx.players.get(e.player) else { return };
 		let (was_on_ground, sprinting, instance) = (p.on_ground, p.is_sprinting(), p.instance());

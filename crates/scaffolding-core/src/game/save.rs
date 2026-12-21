@@ -84,6 +84,8 @@ impl GameContext {
 			let positions: Vec<_> = instance.loaded_chunks().map(|chunk| chunk.pos()).collect();
 			self.snapshot_entities_at(id, &positions);
 		}
+		let positions: Vec<_> = self.instances.get(id).map(|instance| instance.loaded_chunks().map(|chunk| chunk.pos()).collect()).unwrap_or_default();
+		self.snapshot_block_ticks(id, &positions);
 		let Some(batch) = self.instances.get_mut(id).and_then(|i| i.take_save_batch()) else {
 			self.fire(&mut InstanceSaved {
 				instance: id,
@@ -94,6 +96,22 @@ impl GameContext {
 		};
 		self.spawn_chunk_save(id, batch, ChunkSave::Full);
 		true
+	}
+
+	/// Reset an instance for the next round of a game: its blocks go back to its template (see
+	/// `Instance::reset`), its entities are removed (the players stay), the template entities
+	/// spawn again, and its scheduled block ticks are removed. The players get the changed blocks
+	/// at the end of the tick. Returns the number of changed blocks, or `None` if the instance
+	/// does not exist.
+	pub fn reset_instance(&mut self, id: InstanceId) -> Option<usize> {
+		let changed = self.instances.get_mut(id)?.reset();
+		self.clear_block_ticks(id);
+		let entities: Vec<_> = self.entities.in_instance(id).map(|(entity, _)| entity).collect();
+		for entity in entities {
+			self.remove_entity(entity);
+		}
+		self.instances.get_mut(id)?.forget_entities();
+		Some(changed)
 	}
 
 	pub(super) fn snapshot_entities_at(&mut self, id: InstanceId, positions: &[crate::instance::chunk::ChunkPos]) {
@@ -365,6 +383,146 @@ mod tests {
 		assert!(ctx.save_instance(id));
 		ctx.wait_for_saves().await;
 		assert_eq!(loader.save_count(), 3);
+	}
+
+	#[tokio::test]
+	async fn block_ticks_survive_an_unload_and_a_restart() {
+		use crate::instance::block::default_state;
+		let loader = Arc::new(MemoryChunkLoader::new());
+		let mut ctx = GameContext::new(ServerConfig::default());
+		let id = ctx.instances.add(instance(&loader, SavePolicy::OnUnload));
+		let pos = BlockPos::new(1, -59, 1);
+		ctx.instances.get_mut(id).unwrap().set_block(pos, default_state("stone_button").unwrap());
+		ctx.tick = 100;
+		assert!(ctx.schedule_block_tick(id, pos, 30));
+		ctx.unload_unused_chunks();
+		assert_eq!(ctx.block_ticks.len(), 0, "the chunk took its tick");
+		// The chunk loads again from its pending save, with its tick.
+		ctx.instances.get_mut(id).unwrap().load_chunk(ChunkPos::new(0, 0));
+		ctx.restore_chunk_entities();
+		assert!(ctx.has_block_tick(id, pos));
+		ctx.wait_for_saves().await;
+		ctx.save_instance(id);
+		ctx.wait_for_saves().await;
+
+		let mut restarted = GameContext::new(ServerConfig::default());
+		restarted.tick = 500;
+		let id = restarted.instances.add(instance(&loader, SavePolicy::OnUnload));
+		restarted.instances.get_mut(id).unwrap().load_chunk(ChunkPos::new(0, 0));
+		restarted.restore_chunk_entities();
+		assert!(restarted.has_block_tick(id, pos));
+		let due: Vec<_> = restarted.block_ticks.of_instance(id).into_values().flatten().collect();
+		assert_eq!(due, vec![(530, pos)], "the tick keeps its delay");
+	}
+
+	#[tokio::test]
+	async fn a_reset_replaces_saved_chunks_and_ignores_old_work() {
+		use sandstone::protocol::game::world::block_states::AIR;
+		let loader = Arc::new(MemoryChunkLoader::new());
+		let mut ctx = GameContext::new(ServerConfig::default());
+		let id = ctx.instances.add(instance(&loader, SavePolicy::OnUnload));
+		let (a, b) = (BlockPos::new(1, -50, 1), BlockPos::new(40, -50, 1));
+		for pos in [a, b] {
+			ctx.instances.get_mut(id).unwrap().set_block(pos, STONE);
+		}
+		// Both chunks unload, and their saves are in progress.
+		ctx.unload_unused_chunks();
+		let world = ctx.instances.get_mut(id).unwrap();
+		world.load_chunk(ChunkPos::new(2, 0));
+		// A worker load that started before the reset.
+		let job = world.worker_load(ChunkPos::new(5, 5)).unwrap();
+		world.reset();
+		world.finish_load(ChunkPos::new(5, 5), Some(job.load(ChunkPos::new(5, 5))));
+		assert!(!world.is_chunk_loaded(ChunkPos::new(5, 5)), "the old load is not used");
+		assert_eq!(world.get_block(b), Some(AIR), "a loaded chunk goes back to the generator");
+		assert_eq!(world.pending_reset_count(), 1, "the chunk in a save is reset when it loads");
+		ctx.wait_for_saves().await;
+		assert_eq!(loader.block(ChunkPos::new(0, 0), 1, -50, 1), Some(STONE), "the old save finished");
+
+		let world = ctx.instances.get_mut(id).unwrap();
+		world.load_chunk(ChunkPos::new(0, 0));
+		assert_eq!(world.get_block(a), Some(AIR));
+		assert_eq!(world.pending_reset_count(), 0);
+		ctx.save_instance(id);
+		ctx.wait_for_saves().await;
+		assert_eq!(loader.block(ChunkPos::new(0, 0), 1, -50, 1), Some(AIR));
+		assert_eq!(loader.block(ChunkPos::new(2, 0), 8, -50, 1), Some(AIR));
+
+		// After a restart, a reset replaces the saved chunks that are not in memory, at the
+		// next save.
+		let mut restarted = GameContext::new(ServerConfig::default());
+		let id = restarted.instances.add(instance(&loader, SavePolicy::OnUnload));
+		restarted.instances.get_mut(id).unwrap().set_block(a, STONE);
+		restarted.unload_unused_chunks();
+		restarted.wait_for_saves().await;
+		assert_eq!(loader.block(ChunkPos::new(0, 0), 1, -50, 1), Some(STONE));
+		let world = restarted.instances.get_mut(id).unwrap();
+		world.reset();
+		assert_eq!(world.pending_reset_count(), 2, "the loader lists two saved chunks");
+		restarted.save_instance(id);
+		restarted.wait_for_saves().await;
+		assert_eq!(loader.block(ChunkPos::new(0, 0), 1, -50, 1), Some(AIR));
+	}
+
+	#[test]
+	fn reset_instance_removes_entities_and_ticks_and_spawns_the_template_entities() {
+		use crate::entity::{Entity, EntityType};
+		use crate::instance::block::default_state;
+		use crate::instance::chunk::GeneratedEntity;
+		use crate::instance::template::InstanceTemplate;
+		let mut template = InstanceTemplate::new(DimensionType::OVERWORLD);
+		template.set_block(BlockPos::new(0, 64, 0), STONE);
+		let stand = EntityType::from_name("armor_stand").unwrap();
+		assert!(template.add_entity(GeneratedEntity::new(stand, Vec3::new(0.5, 65.0, 0.5))));
+		let mut ctx = GameContext::new(ServerConfig::default());
+		let id = ctx.instances.add(Instance::from_template(Arc::new(template)));
+		ctx.instances.get_mut(id).unwrap().load_chunk(ChunkPos::new(0, 0));
+		ctx.spawn_generated_entities();
+		assert_eq!(ctx.entities.len(), 1, "the template entity");
+		ctx.spawn_entity(id, Entity::new(EntityType::from_name("item").unwrap(), Vec3::new(2.0, 65.0, 2.0)));
+		let button = BlockPos::new(1, 65, 0);
+		ctx.instances.get_mut(id).unwrap().set_block(button, default_state("stone_button").unwrap());
+		assert!(ctx.schedule_block_tick(id, button, 10));
+		assert_eq!(ctx.entities.len(), 2);
+
+		assert!(ctx.reset_instance(id).unwrap() > 0);
+		assert!(ctx.entities.is_empty());
+		assert_eq!(ctx.block_ticks.len(), 0);
+		ctx.spawn_generated_entities();
+		assert_eq!(ctx.entities.len(), 1, "the template entity spawns again");
+	}
+
+	#[test]
+	fn saved_chunks_have_the_calculated_light() {
+		use crate::instance::chunk::Chunk;
+		use crate::instance::light::Lighting;
+		use crate::instance::loader::ChunkLoader;
+		struct LightLoader(Mutex<Vec<bool>>);
+		impl ChunkLoader for LightLoader {
+			fn load(&self, _: ChunkPos, _: &DimensionType) -> anyhow::Result<Option<Chunk>> {
+				Ok(None)
+			}
+			fn save(&self, chunk: &Chunk) -> anyhow::Result<()> {
+				self.0.lock().unwrap().push(chunk.light_data().is_some_and(|l| l.sky_light_mask.get_bit(1)));
+				Ok(())
+			}
+		}
+		let loader = Arc::new(LightLoader(Mutex::new(Vec::new())));
+		let dimension = DimensionType::OVERWORLD;
+		let mut world = Instance::new(dimension, FlatGenerator::new(&dimension, &[FlatLayer::new(STONE, 4)], "minecraft:plains"))
+			.with_shared_loader(loader.clone())
+			.with_save_policy(SavePolicy::OnUnload)
+			.with_lighting(Lighting::Calculated);
+		world.set_block(BlockPos::new(1, -50, 1), STONE);
+		world.set_block(BlockPos::new(40, -50, 1), STONE);
+		world.light_chunk(ChunkPos::new(0, 0));
+		let batch = world.take_save_batch().unwrap();
+		for (_, chunk) in &batch.chunks {
+			batch.loader.save(chunk).unwrap();
+		}
+		let mut lit = loader.0.lock().unwrap().clone();
+		lit.sort();
+		assert_eq!(lit, vec![false, true], "only the lit chunk has light data");
 	}
 
 	#[tokio::test]

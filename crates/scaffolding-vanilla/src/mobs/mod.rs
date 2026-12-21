@@ -60,12 +60,12 @@ use scaffolding_core::entity::EquipmentSlot;
 use scaffolding_core::entity::ai::{AiBehavior, CloseDoors, Flee, HurtByTarget, LookAtPlayer, NearestAttackableTarget, Random, RandomLookAround, RandomStroll, TargetFilter};
 use scaffolding_core::entity::damage::DamageType;
 use scaffolding_core::entity::meta::MetadataValue;
-use scaffolding_core::event::{Cancellable, EntityDamage, EntityDeath, ServerTick};
+use scaffolding_core::event::{Cancellable, EntityDamage, EntityDeath, GeneratedEntitySpawn, ServerTick};
 use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use scaffolding_core::sandstone::protocol::packets::{Packet, WorldEventPacket};
 use scaffolding_core::sandstone::protocol_types::datatypes::game_types::{Position, WorldEventType};
-use scaffolding_core::sandstone::protocol_types::datatypes::nbt::NbtCompound;
+use scaffolding_core::sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use scaffolding_core::sandstone::protocol_types::datatypes::var_types::VarInt;
 use scaffolding_core::{BlockPos, Entity, EntityId, EntityRef, EntityType, GameContext, Hand, InstanceId, ItemStack, PlayerId, Plugin, Priority, Vec3};
 
@@ -1084,7 +1084,35 @@ impl Plugin for MobsPlugin {
 		ctx.events.listen::<EntityDamage>().priority(Priority::MONITOR).ignore_cancelled().handle(hit_effects);
 		ctx.events.listen::<EntityDamage>().ignore_cancelled().handle(witch_magic_resistance);
 		ctx.events.on(|ctx, e: &mut ServerTick| spawning::tick(ctx, e.tick));
+		ctx.events.on(generated_mob);
 	}
+}
+
+/// A mob from a template or a schematic (`GeneratedEntitySpawn`) gets the state and the AI of
+/// this module, as `create` gives them. A negative vanilla `Age` makes a baby.
+fn generated_mob(ctx: &mut GameContext, e: &mut GeneratedEntitySpawn) {
+	let Some(entity) = ctx.entities.get_mut(e.entity) else { return };
+	if entity.get::<MobState>().is_some() {
+		return;
+	}
+	let ty = entity.entity_type();
+	let Some(kind) = MobKind::ALL.into_iter().find(|k| k.entity_type() == ty) else { return };
+	let baby = matches!(e.data.get("Age"), Some(NbtTag::Int(age)) if *age < 0) || matches!(e.data.get("IsBaby"), Some(NbtTag::Byte(1)));
+	let made = create_with(kind, entity.position(), baby);
+	let Some(state) = made.get::<MobState>().cloned() else { return };
+	entity.set_behavior(mob_ai(&state));
+	if let (Some(size), Some(physics)) = (made.physics().map(|p| (p.width, p.height)), entity.physics_mut()) {
+		(physics.width, physics.height) = size;
+	}
+	for index in [index::BABY, index::SHEEP_WOOL, index::CREEPER_STATE] {
+		if let Some(value) = made.metadata().get(index) {
+			entity.metadata_mut().set(index, value.clone());
+		}
+	}
+	if let Some(item) = made.equipment().get(EquipmentSlot::MainHand) {
+		entity.set_equipment(EquipmentSlot::MainHand, Some(item.clone()));
+	}
+	entity.attach(state);
 }
 
 // ---------------------------------------------------------------------------------------------

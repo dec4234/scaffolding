@@ -41,9 +41,20 @@ pub(crate) fn to_hand(hand: UseItemHand) -> Hand {
 
 impl GameContext {
 	/// Open a menu for a player. A menu that the player has open closes first (its close
-	/// handler runs).
+	/// handler runs). A shared menu (`Menu::shared`) gets the items of an open menu with the same
+	/// share key.
 	pub fn open_menu(&mut self, player: PlayerId, mut menu: Menu) {
 		self.close_menu_inner(player, false);
+		if let Some(share) = menu.share()
+			&& let Some(items) = self
+				.players
+				.iter()
+				.filter(|(id, _)| *id != player)
+				.find_map(|(_, p)| p.menu.as_ref().filter(|m| m.share() == Some(share) && m.size() == menu.size()))
+				.map(|m| m.items().to_vec())
+		{
+			*menu.items_mut() = items;
+		}
 		let Some(p) = self.players.get_mut(player) else { return };
 		let window_id = p.window.next_menu_id();
 		p.connection
@@ -201,6 +212,8 @@ impl GameContext {
 			}
 		}
 		player.window.remote_cursor = Remote::Hashed(p.carried_item);
+		self.spread_shared_items(id);
+		let Some(player) = self.players.get_mut(id) else { return };
 		if resync || p.state_id.0 != player.window.state_id {
 			player.window.send_full(&player.connection, &player.inventory, player.menu.as_ref());
 		} else {
@@ -430,8 +443,36 @@ impl GameContext {
 		}
 	}
 
-	/// The end-of-tick pass: the equipment that other players see, and the changed slots.
+	/// Give the items of the menu of a player to the other open menus with the same share key,
+	/// if the items changed since the last sync.
+	fn spread_shared_items(&mut self, from: PlayerId) {
+		let Some(menu) = self.players.get(from).and_then(|p| p.menu.as_ref()) else { return };
+		let Some(share) = menu.share().filter(|_| menu.changed) else { return };
+		let items = menu.items().to_vec();
+		for (id, player) in self.players.iter_mut() {
+			if id != from
+				&& let Some(other) = player.menu.as_mut()
+				&& other.share() == Some(share)
+				&& other.size() == items.len()
+				&& other.items() != items.as_slice()
+			{
+				other.items_mut().clone_from(&items);
+			}
+		}
+	}
+
+	/// The end-of-tick pass: the shared menus, the equipment that other players see, and the
+	/// changed slots.
 	pub(crate) fn sync_inventories(&mut self) {
+		let changed: Vec<PlayerId> = self
+			.players
+			.iter()
+			.filter(|(_, p)| p.menu.as_ref().is_some_and(|m| m.changed && m.share().is_some()))
+			.map(|(id, _)| id)
+			.collect();
+		for id in changed {
+			self.spread_shared_items(id);
+		}
 		for (_, player) in self.players.iter_mut() {
 			if player.inventory.equipment_changed {
 				player.inventory.equipment_changed = false;

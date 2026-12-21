@@ -26,6 +26,7 @@
 - NPC name tags through teams (prefix, suffix, hidden) and text displays, checked with a vanilla client in the AI testbed.
 - Scale (milestone 22): 300 headless bots in 10 instances keep 20 TPS with a mean tick of 7 to 9 ms. `/timings` (the `timings` feature) shows the time of each system, listener, task, command, packet type, and entity type, and writes a Paper-style HTML report with the network numbers, with an optional web server (`[timings] port`) that has the report viewer and an HTTP API (`/api`). Packet batching, and the compression level (`[network]`). The chunk worker queues follow the job time, so cheap chunks arrive about six times faster. See [PERFORMANCE.md](PERFORMANCE.md).
 - World borders (`instance::border`): one border for each instance, with the vanilla 26.3 rules. The size moves in game ticks, entities with physics collide with the border, and players cannot change blocks or click entities outside it. `scaffolding-vanilla` adds `/worldborder`, the border damage (`SurvivalPlugin::border_damage`), mob spawning only inside the border, and the vanilla `world_border.dat` file of each dimension.
+- World persistence (milestone 25): Anvil chunks keep their block entities, the four vanilla heightmaps, the calculated light (`isLightOn`), the scheduled block ticks (`block_ticks`) and the entities. Items keep the vanilla form of more components (enchantments, containers, bundles, dyed color, rarity, repair cost), and the other components in a protocol form. Schematics keep block entities and entities. A reset of a saving instance replaces its saved chunks and ignores loads and saves that started before it (`GameContext::reset_instance` also removes the entities and the block ticks). Players keep their effects, exhaustion, abilities (flight) and ender chest items. Chests, barrels, shulker boxes, dispensers, droppers, hoppers and ender chests open and keep their items (`blocks::container`). The `persistence` testbed and `persistence_tests` show a restart and an arena reset.
 - Husks, strays, villagers, and zombie villagers; random mob equipment; zombie door breaking in hard difficulty; villager infection; lightning and charged creepers with head drops; experience orbs and player levels; and explosion block drops.
 
 ## Completed milestones
@@ -74,12 +75,11 @@
 - Add a reusable headless test client, integration tests, and CI.
 - Verify two-client chat, survival breaking, and WorldEdit schematic pasting.
 - Finish survival break timing, vanilla block rules, and remaining gameplay modules.
-- Improve chunk unloading, lighting persistence and updates, and resets for saved chunks.
-- Add block entity and entity persistence, and preserve heightmaps and schematic data.
+- Improve chunk unloading and light updates.
 - Add vehicle controls and passenger movement.
 - Check player knockback and legacy combat with two vanilla clients. Send a new projectile to viewers before it can hit in its first tick.
 - Use the biome for rain (no rain in deserts) and the light level for frosted ice melt.
-- Improve item component persistence and packet support. Add recipes and more menu types.
+- Give the remaining item components a vanilla NBT form. Add recipes and more menu types.
 - Add item components (`diamond[...]`) to `/give`, and item tags and component predicates to `/clear`.
 - Improve kick message delivery during packet floods.
 - See [PLAN2.md](PLAN2.md) and [TODO.md](TODO.md) for the extended backlog.
