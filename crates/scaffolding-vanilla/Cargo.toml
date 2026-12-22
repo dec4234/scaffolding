@@ -30,7 +30,8 @@ world-generation = ["blocks", "dep:zip", "dep:sha2", "dep:md-5"]
 # `MobsPlugin`: the vanilla mobs, their AI and spawning, and lightning (`mobs`, `lightning`).
 mobs = ["pvp"]
 # `BlocksPlugin`: the vanilla placement rules of blocks (`blocks`). Fences and walls connect,
-# doors have two halves and open, and torches hang on walls.
+# doors have two halves and open, and torches hang on walls. `FluidPlugin`: water and lava flow
+# (`blocks::fluid`).
 blocks = []
 # `PvpPlugin`: vanilla combat, armor, projectiles and combat tags (`pvp`). Without it, `/tp`
 # does not check combat tags.

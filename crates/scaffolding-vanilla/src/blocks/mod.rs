@@ -20,6 +20,9 @@
 //! - `container`: chests, barrels, shulker boxes, dispensers, droppers, hoppers and ender
 //!   chests open and keep their items. The lids open for all players near them.
 //! - `animated`: note blocks, bells and decorated pots play their sounds and animations.
+//! - `fluid`: water and lava flow. This is a separate plugin, `FluidPlugin`, and the world
+//!   generation uses the same rules.
+//! - `bucket`: players fill and empty buckets of water and lava. `FluidPlugin` adds it.
 //!
 //! Blocks with a `waterlogged` property and no other rule get `WaterloggedRule`: they are in
 //! water when the player places them in a water source.
@@ -39,9 +42,11 @@
 
 pub mod animated;
 pub mod attached;
+pub mod bucket;
 pub mod connect;
 pub mod container;
 pub mod facing;
+pub mod fluid;
 pub mod item_frame;
 pub mod multi;
 pub mod openable;

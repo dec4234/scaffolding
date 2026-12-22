@@ -41,6 +41,8 @@ pub mod worldgen;
 
 #[cfg(feature = "blocks")]
 pub use blocks::BlocksPlugin;
+#[cfg(feature = "blocks")]
+pub use blocks::fluid::FluidPlugin;
 pub use commands::VanillaCommandsPlugin;
 pub use death::DeathPlugin;
 pub use maps::MapsPlugin;

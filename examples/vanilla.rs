@@ -1,6 +1,6 @@
 //! A vanilla-style server: the three vanilla dimensions, vanilla player data and vanilla
 //! commands, the vanilla placement rules (fences connect, doors open, torches hang on walls),
-//! survival, death and respawn, mobs and combat. All of it comes from the optional
+//! flowing water and lava, survival, death and respawn, mobs and combat. All of it comes from the optional
 //! `scaffolding-vanilla` crate. The server is in online mode (`scaffolding-online`), so each
 //! player must have a Mojang account. It also has skins and `/skin` (`scaffolding-skins`).
 //!
@@ -17,7 +17,7 @@ use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::skins::SkinsPlugin;
 use scaffolding::vanilla::worldgen::structure::template::StructureTemplates;
 use scaffolding::vanilla::{
-	BlocksPlugin, DeathPlugin, LevelPlugin, MapsPlugin, MobsPlugin, PvpPlugin, RespawnPlugin, SurvivalPlugin, VanillaCommandsPlugin,
+	BlocksPlugin, DeathPlugin, FluidPlugin, LevelPlugin, MapsPlugin, MobsPlugin, PvpPlugin, RespawnPlugin, SurvivalPlugin, VanillaCommandsPlugin,
 };
 use scaffolding::{Server, ServerConfig};
 use scaffolding_example_tools::ExampleTools;
@@ -33,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
 
 	// `LevelPlugin` opens (or makes) the world folder. `VanillaCommandsPlugin` adds the vanilla
 	// commands, such as `/tp`, `/gamemode`, `/give`, `/locate`, `/ban`, `/op` and `/whitelist`.
-	// `BlocksPlugin` adds the placement rules. `MapsPlugin` adds the vanilla maps and saves them in
+	// `BlocksPlugin` adds the placement rules, and `FluidPlugin` makes water and lava flow. `MapsPlugin` adds the vanilla maps and saves them in
 	// the world folder, so it comes after `LevelPlugin`.
 	//
 	// `SurvivalPlugin` adds fall damage, hunger and the damage of the world. `DeathPlugin` adds the
@@ -49,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(level)
 		.plugin(VanillaCommandsPlugin::new())
 		.plugin(BlocksPlugin)
+		.plugin(FluidPlugin)
 		.plugin(MapsPlugin)
 		.plugin(SurvivalPlugin::new())
 		.plugin(DeathPlugin::new())

@@ -410,7 +410,7 @@ impl GameContext {
 			}
 			Packet::PlayerAction(p) => self.handle_player_action(id, p.status, p.location, p.sequence_id.0),
 			Packet::UseItemOn(p) => self.handle_use_item_on(id, p),
-			Packet::UseItem(p) => self.handle_use_item(id, p.hand, p.sequence.0),
+			Packet::UseItem(p) => self.handle_use_item(id, p.hand, p.sequence.0, p.yaw, p.pitch),
 			Packet::PickItemFromBlock(p) => self.handle_pick_block(id, p.location, p.include_data),
 			Packet::ChunkBatchReceived(p) => player.chunks.batch_received(p.rate),
 			Packet::SetHeldItemServer(p) => {

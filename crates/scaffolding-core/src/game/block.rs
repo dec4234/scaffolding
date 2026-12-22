@@ -5,7 +5,7 @@
 //! client keeps the server state of each predicted block: the new block if the server changed it,
 //! or the old block if a listener cancelled the change.
 
-use crate::event::{BlockAttack, BlockBreak, BlockBreakByUpdate, BlockPlace, BlockUse, Event, PlayerInteractBlock, PlayerPickBlock};
+use crate::event::{BlockAttack, BlockBreak, BlockBreakByUpdate, BlockPlace, BlockUse, Event, NeighborUpdate, PlayerInteractBlock, PlayerPickBlock};
 use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::instance::block::{ALL_FACES, BlockPos, block_for_item, block_name, is_air, opposite};
@@ -360,9 +360,10 @@ impl GameContext {
 
 	/// Run the placement rules of the six blocks next to `pos`, after `pos` changed. A block that
 	/// changes also updates its own neighbors, up to 512 changes in total. Call this after
-	/// `Instance::set_block` if the blocks near it have placement rules.
+	/// `Instance::set_block` if the blocks near it have placement rules or fluids.
 	///
-	/// A block that a rule changes to air fires `BlockBreakByUpdate`.
+	/// Each changed block fires `NeighborUpdate`, and a block that a rule changes to air fires
+	/// `BlockBreakByUpdate`.
 	pub fn update_neighbors(&mut self, instance: InstanceId, pos: BlockPos) {
 		self.update_neighbors_from(instance, pos, None);
 	}
@@ -370,12 +371,13 @@ impl GameContext {
 	/// `update_neighbors` after the action of a player: `BlockBreakByUpdate` gets the player as
 	/// its cause.
 	pub fn update_neighbors_from(&mut self, instance_id: InstanceId, pos: BlockPos, cause: Option<PlayerId>) {
-		if self.placement_rules.is_empty() {
-			return;
-		}
 		let Some(instance) = self.instances.get_mut(instance_id) else { return };
 		let mut broken = Vec::new();
-		let mut queue = VecDeque::from([pos]);
+		let mut changed = vec![pos];
+		let mut queue = VecDeque::new();
+		if !self.placement_rules.is_empty() {
+			queue.push_back(pos);
+		}
 		let mut budget = MAX_NEIGHBOR_UPDATES;
 		while let Some(pos) = queue.pop_front() {
 			for face in ALL_FACES {
@@ -391,11 +393,19 @@ impl GameContext {
 				if new != state && budget > 0 && instance.set_block(neighbor, new) {
 					budget -= 1;
 					queue.push_back(neighbor);
+					changed.push(neighbor);
 					if is_air(new) && !is_air(state) {
 						broken.push((neighbor, state));
 					}
 				}
 			}
+		}
+		for position in changed {
+			self.fire(&mut NeighborUpdate {
+				instance: instance_id,
+				position,
+				cause,
+			});
 		}
 		for (position, block) in broken {
 			self.fire(&mut BlockBreakByUpdate {

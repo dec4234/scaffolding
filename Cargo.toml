@@ -62,7 +62,7 @@ vanilla = ["dep:scaffolding-vanilla"]
 world-generation = ["vanilla", "scaffolding-vanilla/world-generation"]
 # `MobsPlugin`: the vanilla mobs, their AI and spawning, and lightning.
 mobs = ["vanilla", "scaffolding-vanilla/mobs"]
-# `BlocksPlugin`: the vanilla placement rules of blocks.
+# `BlocksPlugin`: the vanilla placement rules of blocks. `FluidPlugin`: flowing water and lava.
 blocks = ["vanilla", "scaffolding-vanilla/blocks"]
 # `PvpPlugin`: vanilla combat, armor, projectiles and combat tags.
 pvp = ["vanilla", "scaffolding-vanilla/pvp"]

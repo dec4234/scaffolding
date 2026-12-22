@@ -42,7 +42,7 @@ Add `scaffolding` to your server. The engine is always on. Turn on other parts w
 | `vanilla` | `scaffolding::vanilla`: the vanilla folder layout, Anvil storage, player data, and survival. |
 | `world-generation` | Vanilla terrain, biomes, features, structures, and `/locate`. |
 | `mobs` | Vanilla mobs, their AI and spawning. |
-| `blocks` | Vanilla block placement rules. |
+| `blocks` | Vanilla block placement rules (`BlocksPlugin`), and flowing water and lava (`FluidPlugin`). |
 | `pvp` | Vanilla combat, armor, and projectiles. |
 | `testing` | `scaffolding::testing`: tools for plugin tests. |
 | `full` | All of the above. |

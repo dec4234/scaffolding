@@ -5,7 +5,6 @@ use super::Region;
 use crate::worldgen::material::VerticalAnchor;
 use crate::worldgen::random::RandomSource;
 use crate::worldgen::reference::{BlockTags, has_fluid};
-use sandstone::protocol::game::world::block_physics::collision_shape;
 use sandstone::protocol::game::world::block_states::{LAVA, WATER};
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
 use scaffolding_core::instance::block::{block_index, block_info, property};
@@ -257,69 +256,5 @@ impl HeightAnchor {
 	}
 }
 
-/// `BlockStateBase.isSolid`. Vanilla tests the size of the collision bounds, skips dynamic
-/// shapes, and allows block properties to override either result.
-pub(super) fn is_solid(state: i32) -> bool {
-	let Some(info) = block_info(state) else { return false };
-	match info.name {
-		"minecraft:azalea"
-		| "minecraft:big_dripleaf"
-		| "minecraft:chorus_flower"
-		| "minecraft:chorus_plant"
-		| "minecraft:end_rod"
-		| "minecraft:flowering_azalea"
-		| "minecraft:ladder"
-		| "minecraft:snow" => false,
-		name => (!info.dynamic_shape && solid_collision_bounds(state)) || forces_solidity(name),
-	}
-}
-
-fn solid_collision_bounds(state: i32) -> bool {
-	let Some((first, rest)) = collision_shape(state).and_then(<[_]>::split_first) else {
-		return false;
-	};
-	let mut bounds = *first;
-	for b in rest {
-		for axis in 0..3 {
-			bounds[axis] = bounds[axis].min(b[axis]);
-			bounds[axis + 3] = bounds[axis + 3].max(b[axis + 3]);
-		}
-	}
-	let [x, y, z] = std::array::from_fn(|axis| bounds[axis + 3] - bounds[axis]);
-	y >= 1.0 || (x + y + z) / 3.0 >= 0.7291666666666666
-}
-
-fn forces_solidity(name: &str) -> bool {
-	const SOLID_FAMILIES: [&str; 10] = [
-		"_fence_gate",
-		"_sign",
-		"_pressure_plate",
-		"_banner",
-		"_wall",
-		"_shulker_box",
-		"_chain",
-		"_lantern",
-		"_lightning_rod",
-		"_amethyst_bud",
-	];
-	matches!(
-		name,
-		"minecraft:amethyst_cluster"
-			| "minecraft:bamboo"
-			| "minecraft:bamboo_sapling"
-			| "minecraft:bell"
-			| "minecraft:cake"
-			| "minecraft:cobweb"
-			| "minecraft:conduit"
-			| "minecraft:dried_ghast"
-			| "minecraft:lantern"
-			| "minecraft:lightning_rod"
-			| "minecraft:moving_piston"
-			| "minecraft:pointed_dripstone"
-			| "minecraft:sculk_vein"
-			| "minecraft:shulker_box"
-			| "minecraft:sulfur_spike"
-			| "minecraft:turtle_egg"
-	) || SOLID_FAMILIES.iter().any(|suffix| name.ends_with(suffix))
-		|| (name.starts_with("minecraft:dead_") && ["_coral", "_coral_fan", "_coral_wall_fan"].iter().any(|suffix| name.ends_with(suffix)))
-}
+/// `BlockStateBase.isSolid`.
+pub(super) use crate::blocks::fluid::is_solid;

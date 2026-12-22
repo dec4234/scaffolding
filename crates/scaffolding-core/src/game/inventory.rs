@@ -330,11 +330,19 @@ impl GameContext {
 	}
 
 	/// A Use Item packet: a right click on the air, or on a block that did not use the click.
-	pub(crate) fn handle_use_item(&mut self, id: PlayerId, hand: UseItemHand, sequence: i32) {
+	///
+	/// Like vanilla `handleUseItem`, the player takes the rotation in the packet first, so an
+	/// item that looks along the view of the player (a bucket, a projectile) uses the rotation
+	/// that the client had at the click. This fires no `PlayerMove`.
+	pub(crate) fn handle_use_item(&mut self, id: PlayerId, hand: UseItemHand, sequence: i32, yaw: f32, pitch: f32) {
 		let Some(player) = self.players.get_mut(id) else { return };
 		player.ack_block_change(sequence);
 		if player.game_mode == GameMode::Spectator {
 			return;
+		}
+		if yaw.is_finite() && pitch.is_finite() && player.pending_teleport.is_none() {
+			player.yaw = yaw % 360.0;
+			player.pitch = pitch.clamp(-90.0, 90.0);
 		}
 		let hand = to_hand(hand);
 		let Some(item) = player.item_in_hand(hand).cloned() else { return };

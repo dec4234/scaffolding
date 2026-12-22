@@ -583,6 +583,33 @@ impl Event for BlockBreakByUpdate {
 	}
 }
 
+/// A block changed and the server updated its neighbors: `ctx.update_neighbors`, or the break,
+/// place or use of a block by a player. It fires once for the changed block, and once for each
+/// block that a placement rule then changed, after the placement rules ran and before
+/// `BlockBreakByUpdate`. A plugin reacts here to a change next to a block (vanilla
+/// `neighborChanged`). For example, the `FluidPlugin` of `scaffolding-vanilla` schedules the
+/// fluid ticks of the water and lava at `position` and next to it.
+///
+/// `Instance::set_block` alone does not fire it.
+#[derive(Debug, Clone, Copy)]
+pub struct NeighborUpdate {
+	pub instance: InstanceId,
+	/// The block that changed.
+	pub position: BlockPos,
+	/// The player whose action started the change, if a player started it.
+	pub cause: Option<PlayerId>,
+}
+
+impl Event for NeighborUpdate {
+	fn player(&self) -> Option<PlayerId> {
+		self.cause
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
 /// A scheduled block tick (`ctx.schedule_block_tick`) is due. The block at `position` is still of
 /// the block that was there when the tick was scheduled (the properties can be different), and
 /// its chunk is loaded. For example, a button goes up again in its tick.
