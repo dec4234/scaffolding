@@ -1,10 +1,12 @@
 //! The game loop. It owns all game state and runs at a fixed tick rate.
 
 mod block;
+pub mod block_events;
 mod block_ticks;
 mod chunk_workers;
 mod chunks;
 mod damage;
+pub mod dig;
 pub(crate) mod entity;
 mod inventory;
 mod item;
@@ -90,6 +92,8 @@ pub struct GameContext {
 	pub placement_rules: PlacementRules,
 	/// The scheduled block ticks. Use `schedule_block_tick`.
 	block_ticks: block_ticks::BlockTicks,
+	/// The block actions of this tick. Use `block_action`.
+	block_actions: block_events::BlockActions,
 	/// The attachment types that player and entity saves preserve.
 	pub saved_attachments: SavedAttachments,
 	/// The codecs that save plugin-owned entity state with chunks.
@@ -166,6 +170,7 @@ impl GameContext {
 			resources: Attachments::new(),
 			placement_rules: PlacementRules::new(),
 			block_ticks: Default::default(),
+			block_actions: Default::default(),
 			saved_attachments: SavedAttachments::new(),
 			entity_persistence: Default::default(),
 			login: LoginHooks::default(),
@@ -707,6 +712,7 @@ impl Game {
 				if let Some(mut player) = self.ctx.players.remove(player_id) {
 					self.update_player_count();
 					self.ctx.player_left_entities(&mut player);
+					self.ctx.end_dig_of_left(&player);
 					let mut leave = PlayerLeave {
 						player,
 					};
@@ -892,6 +898,8 @@ impl GameContext {
 		ctx.timed("world border", Self::sync_world_border);
 		ctx.timed("command tree", Self::sync_commands);
 		ctx.timed("block changes", Self::sync_blocks);
+		ctx.timed("block actions", Self::send_block_actions);
+		ctx.timed("dig cracks", Self::tick_digs);
 		ctx.timed("chunk sending", Self::send_chunks);
 		ctx.timed("generated entities", |ctx| {
 			ctx.restore_chunk_entities();

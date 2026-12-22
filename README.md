@@ -1,6 +1,14 @@
-# Scaffolding
+<p align="center">
+  <img src="docs/images/scaffolding.png" alt="Scaffolding block" width="160">
+</p>
 
-Scaffolding is a Rust library for building custom Minecraft Java Edition servers, such as minigames and lobbies. It targets Minecraft 26.3.
+<h1 align="center">Scaffolding</h1>
+
+<p align="center">
+  A library for building custom Minecraft: Java Edition minigames and performance critical servers.
+</p>
+
+Scaffolding targets Minecraft 26.3.
 
 ## Quick start
 

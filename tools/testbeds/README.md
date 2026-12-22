@@ -10,6 +10,7 @@ cargo run -p scaffolding-testbeds --bin entities
 
 | Server | What to check |
 | --- | --- |
+| [block_animations](block_animations.rs) | Two clients see the lids of chests, ender chests, shulker boxes and copper chests, open barrels, bells, note blocks, decorated pots, and dig cracks. |
 | [ai](ai.rs) | Custom goals and controls, NPC facing and interactions, hostile mobs, and pets. |
 | [entities](entities.rs) | Visibility, equipment, mounting, collision and knockback, damage, death, and respawn. |
 | [lighting](lighting.rs) | Block light and skylight, chunk refreshes, and full-bright versus calculated lighting. |

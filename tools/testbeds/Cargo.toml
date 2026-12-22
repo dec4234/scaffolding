@@ -37,6 +37,10 @@ name = "menus"
 path = "menus.rs"
 
 [[bin]]
+name = "block_animations"
+path = "block_animations.rs"
+
+[[bin]]
 name = "walker_bot"
 path = "walker_bot.rs"
 

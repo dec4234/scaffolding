@@ -1243,3 +1243,239 @@ fn two_players_share_one_chest() {
 	assert_eq!(items[0], Some(stone));
 	assert_eq!(items[1], Some(dirt), "the last viewer puts its items back too");
 }
+
+/// The block actions in the packets: the position, the action and the parameter.
+fn block_actions(packets: &[Packet]) -> Vec<(BlockPos, u8, u8)> {
+	packets
+		.iter()
+		.filter_map(|p| match p {
+			Packet::BlockAction(a) => Some((BlockPos::new(a.location.x() as i32, a.location.y() as i32, a.location.z() as i32), a.action_id, a.action_param)),
+			_ => None,
+		})
+		.collect()
+}
+
+/// The names of the sounds in the packets.
+fn sounds(packets: &[Packet]) -> Vec<String> {
+	packets
+		.iter()
+		.filter_map(|p| match p {
+			Packet::SoundEffect(s) => Some(format!("{:?}", s.sound_event)),
+			_ => None,
+		})
+		.collect()
+}
+
+/// Use (right click) the top of a block as the test player.
+fn use_as_self(w: &mut World, pos: BlockPos) {
+	let player = w.player;
+	use_as(w, player, pos);
+}
+
+/// Use (right click) the top of a block as another player.
+fn use_as(w: &mut World, player: PlayerId, pos: BlockPos) {
+	w.sequence += 1;
+	let packet = UseItemOnPacket::new(UseItemHand::MainHand, position(pos), BlockFace::Top, 0.5, 1.0, 0.5, false, false, VarInt(w.sequence));
+	testing::receive(&mut w.ctx, player, Packet::UseItemOn(packet));
+}
+
+#[test]
+fn chest_lids_show_the_viewer_count_to_other_players() {
+	let mut w = World::new();
+	let chest = BlockPos::new(2, Y, 2);
+	w.set_block(chest, "chest");
+	w.empty_hand();
+	let (bob, mut bob_client) = testing::add_player(&mut w.ctx, "Bob", w.instance, Vec3::new(1.5, Y as f64, 0.5), GameMode::Survival);
+	testing::confirm_teleport(&mut w.ctx, bob);
+	testing::tick(&mut w.ctx);
+	bob_client.packets();
+
+	use_as_self(&mut w, chest);
+	testing::tick(&mut w.ctx);
+	let sent = bob_client.packets();
+	assert_eq!(block_actions(&sent), [(chest, 1, 1)], "Bob sees the lid open");
+	assert_eq!(sounds(&sent).iter().filter(|s| s.contains("chest.open")).count(), 1);
+	use_as(&mut w, bob, chest);
+	testing::tick(&mut w.ctx);
+	let sent = bob_client.packets();
+	assert_eq!(block_actions(&sent), [(chest, 1, 2)]);
+	assert!(sounds(&sent).is_empty(), "the second viewer plays no sound");
+	assert_eq!(crate::blocks::container::viewer_count(&w.ctx, w.instance, chest), 2);
+
+	w.ctx.close_menu(w.player);
+	w.ctx.close_menu(bob);
+	testing::tick(&mut w.ctx);
+	let sent = bob_client.packets();
+	assert_eq!(block_actions(&sent), [(chest, 1, 1), (chest, 1, 0)], "like vanilla, each change is sent in order");
+	assert_eq!(sounds(&sent).iter().filter(|s| s.contains("chest.close")).count(), 1);
+}
+
+#[test]
+fn large_copper_chests_open_both_halves() {
+	let mut w = World::new();
+	w.look(0.0, 30.0);
+	let a = BlockPos::new(2, Y, 2);
+	let b = BlockPos::new(3, Y, 2);
+	w.place("copper_chest", a);
+	w.place("weathered_copper_chest", b);
+	assert_ne!(w.prop(a, "type"), Some("single"), "copper chests join");
+	w.empty_hand();
+	w.client.packets();
+	use_as_self(&mut w, a);
+	let menu = w.ctx.players.get(w.player).unwrap().menu().map(|m| m.size());
+	assert_eq!(menu, Some(54), "a large chest has 6 rows");
+	testing::tick(&mut w.ctx);
+	let mut actions = block_actions(&w.client.packets());
+	actions.sort_by_key(|(p, ..)| p.x);
+	assert_eq!(actions, [(a, 1, 1), (b, 1, 1)]);
+	assert!(w.ctx.instances.get(w.instance).unwrap().block_entity(a).is_none_or(|e| e.kind() == "minecraft:chest"));
+}
+
+#[test]
+fn barrels_show_their_open_state() {
+	let mut w = World::new();
+	let barrel = BlockPos::new(2, Y, 2);
+	w.set_block(barrel, "barrel");
+	w.empty_hand();
+	use_as_self(&mut w, barrel);
+	assert_eq!(w.prop(barrel, "open"), Some("true"));
+	w.ctx.close_menu(w.player);
+	assert_eq!(w.prop(barrel, "open"), Some("false"));
+}
+
+#[test]
+fn placed_blocks_get_their_block_entity() {
+	let mut w = World::new();
+	w.look(0.0, 30.0);
+	let ender = BlockPos::new(2, Y, 2);
+	let sign = BlockPos::new(-2, Y, 2);
+	w.place("ender_chest", ender);
+	w.place("oak_sign", sign);
+	w.ticks(1);
+	let world = w.ctx.instances.get(w.instance).unwrap();
+	assert_eq!(world.block_entity(ender).map(|e| e.kind()), Some("minecraft:ender_chest"), "the client draws an ender chest from its block entity");
+	assert_eq!(world.block_entity(sign).map(|e| e.kind()), Some("minecraft:sign"));
+}
+
+#[test]
+fn ender_chest_lids_count_the_players_of_each_block() {
+	let mut w = World::new();
+	let first = BlockPos::new(2, Y, 2);
+	let second = BlockPos::new(-2, Y, 2);
+	w.set_block(first, "ender_chest");
+	w.set_block(second, "ender_chest");
+	w.empty_hand();
+	let (bob, _bob_client) = testing::add_player(&mut w.ctx, "Bob", w.instance, Vec3::new(1.5, Y as f64, 0.5), GameMode::Survival);
+	testing::confirm_teleport(&mut w.ctx, bob);
+	w.client.packets();
+	use_as_self(&mut w, first);
+	use_as(&mut w, bob, second);
+	testing::tick(&mut w.ctx);
+	let mut actions = block_actions(&w.client.packets());
+	actions.sort_by_key(|(p, ..)| p.x);
+	assert_eq!(actions, [(second, 1, 1), (first, 1, 1)]);
+	assert_eq!(crate::blocks::container::viewer_count(&w.ctx, w.instance, first), 1);
+	// A viewer that went away without a close is removed by the check.
+	w.ctx.players.get_mut(bob).unwrap().set_game_mode(GameMode::Survival);
+	w.ctx.close_menu(bob);
+	testing::tick(&mut w.ctx);
+	assert_eq!(block_actions(&w.client.packets()), [(second, 1, 0)]);
+}
+
+#[test]
+fn a_shulker_box_does_not_open_under_a_block() {
+	let mut w = World::new();
+	let shulker = BlockPos::new(2, Y, 2);
+	w.set_block(shulker, "red_shulker_box");
+	w.set_block(shulker.offset(0, 1, 0), "stone");
+	w.empty_hand();
+	use_as_self(&mut w, shulker);
+	assert!(w.ctx.players.get(w.player).unwrap().menu().is_none(), "the lid cannot open");
+	// A slab in the top half of the block above does not stop the lid.
+	let top_slab = scaffolding_core::instance::block::with_property(default_state("stone_slab").unwrap(), "type", "top").unwrap();
+	assert!(w.ctx.instances.get_mut(w.instance).unwrap().set_block(shulker.offset(0, 1, 0), top_slab));
+	use_as_self(&mut w, shulker);
+	assert!(w.ctx.players.get(w.player).unwrap().menu().is_some());
+	testing::tick(&mut w.ctx);
+	assert_eq!(block_actions(&w.client.packets()), [(shulker, 1, 1)]);
+}
+
+#[test]
+fn note_blocks_change_their_note_and_play_it() {
+	let mut w = World::new();
+	w.look(0.0, 30.0);
+	let note = BlockPos::new(2, Y, 2);
+	w.place("note_block", note);
+	assert_eq!(w.prop(note, "instrument"), Some("basedrum"), "stone under it");
+	w.empty_hand();
+	w.client.packets();
+	use_as_self(&mut w, note);
+	assert_eq!(w.prop(note, "note"), Some("1"));
+	testing::tick(&mut w.ctx);
+	let sent = w.client.packets();
+	assert_eq!(block_actions(&sent), [(note, 0, 0)]);
+	assert!(sounds(&sent).iter().any(|s| s.contains("note_block.basedrum")));
+	// A block above stops the note, but the note still changes.
+	w.set_block(note.offset(0, 1, 0), "stone");
+	use_as_self(&mut w, note);
+	assert_eq!(w.prop(note, "note"), Some("2"));
+	testing::tick(&mut w.ctx);
+	assert!(block_actions(&w.client.packets()).is_empty());
+	// A zombie head on top plays the zombie sound.
+	w.set_block(note.offset(0, 1, 0), "zombie_head");
+	assert_eq!(w.prop(note, "instrument"), Some("zombie"));
+	// A survival player hits the block to play the note.
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Survival);
+	w.dig(note);
+	testing::tick(&mut w.ctx);
+	let sent = w.client.packets();
+	assert_eq!(block_actions(&sent), [(note, 0, 0)]);
+	assert!(sounds(&sent).iter().any(|s| s.contains("imitate.zombie")));
+}
+
+#[test]
+fn bells_swing_when_a_player_rings_them() {
+	let mut w = World::new();
+	let bell = BlockPos::new(2, Y, 2);
+	let state = default_state("bell").unwrap();
+	let state = scaffolding_core::instance::block::with_property(state, "attachment", "floor").unwrap();
+	let state = scaffolding_core::instance::block::with_property(state, "facing", "north").unwrap();
+	assert!(w.ctx.instances.get_mut(w.instance).unwrap().set_block(bell, state));
+	w.empty_hand();
+	w.client.packets();
+	w.click_at(bell, BlockFace::North, (0.5, 0.5, 0.0));
+	testing::tick(&mut w.ctx);
+	let sent = w.client.packets();
+	assert_eq!(block_actions(&sent), [(bell, 1, BlockFace::North as u8)]);
+	assert!(sounds(&sent).iter().any(|s| s.contains("bell.use")));
+	// The side of a floor bell does not ring it.
+	w.click_at(bell, BlockFace::East, (1.0, 0.5, 0.5));
+	testing::tick(&mut w.ctx);
+	assert!(block_actions(&w.client.packets()).is_empty());
+}
+
+#[test]
+fn decorated_pots_take_items_and_wobble() {
+	let mut w = World::new();
+	let pot = BlockPos::new(2, Y, 2);
+	w.set_block(pot, "decorated_pot");
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Survival);
+	let player = w.ctx.players.get_mut(w.player).unwrap();
+	player.inventory_mut().set(scaffolding_core::inventory::slot::hotbar(0), ItemStack::of("stone").unwrap().with_count(2));
+	testing::receive(&mut w.ctx, w.player, Packet::SetHeldItemServer(SetHeldItemServerPacket::new(0)));
+	w.client.packets();
+	use_as_self(&mut w, pot);
+	testing::tick(&mut w.ctx);
+	assert_eq!(block_actions(&w.client.packets()), [(pot, 1, 0)], "the item goes in");
+	assert_eq!(crate::blocks::animated::pot_item(&w.ctx, w.instance, pot).map(|i| i.count()), Some(1));
+	assert_eq!(w.hotbar(0), Some("stone"), "one item left in the hand");
+	w.empty_hand();
+	use_as_self(&mut w, pot);
+	testing::tick(&mut w.ctx);
+	assert_eq!(block_actions(&w.client.packets()), [(pot, 1, 1)], "an empty hand wobbles the pot");
+	// The pot drops its item when it breaks.
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	w.dig(pot);
+	w.ticks(1);
+	assert!(w.dropped_items().contains(&"stone"));
+}

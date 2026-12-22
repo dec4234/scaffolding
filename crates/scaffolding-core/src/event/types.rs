@@ -344,6 +344,29 @@ impl Event for BlockBreak {
 }
 cancellable!(BlockBreak);
 
+/// A player in survival or adventure mode hits a block: the start of a dig (vanilla
+/// `BlockBehaviour.attack`). A note block plays its note. The event comes before the block
+/// breaks, if the block breaks at once. Creative mode players do not hit blocks: their digs break
+/// the block at once.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockAttack {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub position: BlockPos,
+	/// The state of the block.
+	pub block: i32,
+}
+
+impl Event for BlockAttack {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
 /// A player places a block. The event comes after the placement rule of the block.
 ///
 /// Change `block` to place another state. Cancel the event to place nothing. The server sends

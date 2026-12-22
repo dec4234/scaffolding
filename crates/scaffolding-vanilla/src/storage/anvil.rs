@@ -247,6 +247,12 @@ impl ChunkLoader for AnvilChunkLoader {
 		}
 		let packet = anvil_chunk.to_packet(&self.anvil_dimension())?;
 		let mut chunk = Chunk::from_packet_data(pos, dimension, &packet.data)?;
+		// Older saves of this server have no block entity for a placed block that never had data,
+		// and the client does not draw an ender chest or a chest without one.
+		let added = scaffolding_core::instance::block_entity::add_missing_block_entities(&mut chunk);
+		if added > 0 {
+			debug!("Added {added} missing block entities to chunk {}, {}", pos.x, pos.z);
+		}
 		if let Some(tag) = anvil_chunk.other.get(SAVED_ENTITIES) {
 			let entities = Vec::try_from(tag.clone()).map_err(|e| anyhow::anyhow!("invalid saved entities in chunk {}, {}: {e:?}", pos.x, pos.z))?;
 			chunk.set_saved_entities(entities);

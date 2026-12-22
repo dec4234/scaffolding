@@ -10,19 +10,31 @@
 //! - A broken container drops its items. A broken shulker box drops one shulker box item that
 //!   has the items (the `container` component), and a placed shulker box item gets them back.
 //! - Like vanilla, many players can open one container at the same time. They share the items
-//!   (`MenuShare`), and each player sees the changes of the others. The open sound plays when
-//!   the first player opens the container, and the close sound when the last player closes it.
+//!   (`MenuShare`), and each player sees the changes of the others.
+//! - Each container block has a viewer count (vanilla `ContainerOpenersCounter`): the players
+//!   that opened its menu from this block. It changes when a menu opens or closes, and every 5
+//!   ticks a check removes the viewers that went away. The open sound plays when the count goes
+//!   from 0 to 1, and the close sound when it goes to 0. Chests, copper chests, ender chests and
+//!   shulker boxes send the count to the clients (block action 1), so the lid opens. A barrel has
+//!   `open=true` while it has viewers. The ender items are for each player, but the lid is for
+//!   each block.
+//! - Like vanilla `ShulkerBoxBlock.canOpen`, a shulker box does not open when a block is in the
+//!   way of its lid.
+//! - Copper chests (all oxidation states, also waxed) are chests with their own sounds. Two copper
+//!   chests join into a large chest.
 //! - When a menu closes, its items go back into the block entity, but only if no other change
 //!   (for example `GameContext::reset_instance`) replaced the block entity while the menu was
 //!   open.
 //!
 //! Dispensers, droppers and hoppers keep items, but do not move them.
 
+use crate::blocks::multi::chests_connect;
 use crate::blocks::play_block_sound;
 use crate::blocks::redstone::block_sound;
+use scaffolding_core::sandstone::protocol::game::world::block_physics::collision_shape;
 use scaffolding_core::entity::ai::Random;
-use scaffolding_core::event::{BlockBreak, BlockBreakByUpdate, BlockPlace, PlayerInteractBlock};
-use scaffolding_core::instance::block::{BlockPos, block_name, property};
+use scaffolding_core::event::{BlockBreak, BlockBreakByUpdate, BlockPlace, PlayerInteractBlock, ServerTick};
+use scaffolding_core::instance::block::{BlockPos, block_name, property, with_property};
 use scaffolding_core::instance::chunk::BlockEntity;
 use scaffolding_core::inventory::{Menu, MenuKind, MenuShare};
 use scaffolding_core::player::Hand;
@@ -32,7 +44,7 @@ use scaffolding_core::sandstone::protocol::game::player::inventory::components::
 use scaffolding_core::sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use scaffolding_core::sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use scaffolding_core::{Cancellable, GameContext, InstanceId, ItemStack, PlayerId, Priority, TextComponent, Vec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The number of slots of an ender chest.
 pub const ENDER_CHEST_SLOTS: usize = 27;
@@ -104,6 +116,7 @@ pub fn items_from_nbt(tag: &NbtTag, size: usize) -> Vec<Option<ItemStack>> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
 	Chest,
+	CopperChest,
 	Barrel,
 	ShulkerBox,
 	Dispenser,
@@ -123,6 +136,7 @@ impl Kind {
 			"hopper" => Kind::Hopper,
 			"ender_chest" => Kind::EnderChest,
 			_ if name.ends_with("shulker_box") => Kind::ShulkerBox,
+			_ if name.ends_with("copper_chest") => Kind::CopperChest,
 			_ => return None,
 		})
 	}
@@ -143,10 +157,20 @@ impl Kind {
 		}
 	}
 
+	/// True for the chests that join into a large chest.
+	fn is_chest(self) -> bool {
+		matches!(self, Kind::Chest | Kind::CopperChest)
+	}
+
+	/// True for the containers with a lid that the clients animate (block action 1).
+	fn has_lid(self) -> bool {
+		matches!(self, Kind::Chest | Kind::CopperChest | Kind::EnderChest | Kind::ShulkerBox)
+	}
+
 	/// The vanilla title (a translation key).
 	fn title(self) -> &'static str {
 		match self {
-			Kind::Chest => "container.chest",
+			Kind::Chest | Kind::CopperChest => "container.chest",
 			Kind::Barrel => "container.barrel",
 			Kind::ShulkerBox => "container.shulkerBox",
 			Kind::Dispenser => "container.dispenser",
@@ -156,9 +180,20 @@ impl Kind {
 		}
 	}
 
-	fn sound(self) -> Option<&'static str> {
+	/// The sound name of the open and close sounds of a state.
+	fn sound(self, state: i32) -> Option<&'static str> {
 		match self {
 			Kind::Chest => Some("chest"),
+			Kind::CopperChest => {
+				let name = block_name(state).unwrap_or_default();
+				Some(if name.contains("oxidized") {
+					"copper_chest_oxidized"
+				} else if name.contains("weathered") {
+					"copper_chest_weathered"
+				} else {
+					"copper_chest"
+				})
+			}
 			Kind::Barrel => Some("barrel"),
 			Kind::ShulkerBox => Some("shulker_box"),
 			Kind::EnderChest => Some("ender_chest"),
@@ -167,12 +202,15 @@ impl Kind {
 	}
 }
 
-/// The block entity type of a container block (the block name, and `shulker_box` for all
-/// shulker boxes).
+/// The block entity type of a container block (the block name, `shulker_box` for all shulker
+/// boxes and `chest` for all copper chests).
 fn block_entity_type(state: i32) -> Option<&'static str> {
 	let name = block_name(state)?.trim_start_matches("minecraft:");
 	if name.ends_with("shulker_box") {
 		return Some("shulker_box");
+	}
+	if name.ends_with("copper_chest") {
+		return Some("chest");
 	}
 	Some(name)
 }
@@ -219,6 +257,139 @@ struct OpenBlock {
 #[derive(Default)]
 struct OpenContainers(HashMap<(InstanceId, BlockPos), OpenBlock>);
 
+/// The viewers of one container block, and the count that the clients have.
+#[derive(Debug, Default)]
+struct Viewers {
+	players: HashSet<PlayerId>,
+	count: usize,
+}
+
+/// The viewer count of each container block (vanilla `ContainerOpenersCounter`).
+#[derive(Default)]
+struct ViewerCounts(HashMap<(InstanceId, BlockPos), Viewers>);
+
+/// The ticks between two checks for viewers that went away (vanilla: 5).
+const VIEWER_CHECK_INTERVAL: u64 = 5;
+
+/// The number of players that have the container block at `pos` open now. For an ender chest,
+/// these are the players that opened their ender chest from this block.
+pub fn viewer_count(ctx: &GameContext, instance: InstanceId, pos: BlockPos) -> usize {
+	ctx.resources.get::<ViewerCounts>().and_then(|v| v.0.get(&(instance, pos))).map_or(0, |v| v.count)
+}
+
+/// Add a viewer to a container block.
+fn add_viewer(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, player: PlayerId) {
+	let Some(counts) = ctx.resources.get_mut::<ViewerCounts>() else { return };
+	counts.0.entry((instance, pos)).or_default().players.insert(player);
+	apply_count(ctx, instance, pos);
+}
+
+/// Remove a viewer from a container block.
+fn remove_viewer(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, player: PlayerId) {
+	let Some(viewers) = ctx.resources.get_mut::<ViewerCounts>().and_then(|c| c.0.get_mut(&(instance, pos))) else { return };
+	viewers.players.remove(&player);
+	apply_count(ctx, instance, pos);
+}
+
+/// Show a new viewer count: the open sound when it goes from 0, the close sound when it goes to
+/// 0, the lid (block action 1 with the count) and the `open` state of a barrel.
+fn apply_count(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos) {
+	let Some(counts) = ctx.resources.get_mut::<ViewerCounts>() else { return };
+	let Some(viewers) = counts.0.get_mut(&(instance, pos)) else { return };
+	let (old, new) = (viewers.count, viewers.players.len());
+	viewers.count = new;
+	if new == 0 {
+		counts.0.remove(&(instance, pos));
+	}
+	if old == new {
+		return;
+	}
+	let Some(state) = ctx.instances.get(instance).and_then(|i| i.get_block(pos)) else { return };
+	let Some(kind) = Kind::of(state) else { return };
+	// Like vanilla `ChestBlockEntity.playSound`: a large chest plays its sounds once, from its
+	// `left` half.
+	let right_half = kind.is_chest()
+		&& property(state, "type") == Some("right")
+		&& other_half(state, pos).and_then(|o| ctx.instances.get(instance)?.get_block(o)).is_some_and(|o| chests_connect(o, state));
+	if (old == 0 || new == 0)
+		&& !right_half
+		&& let Some(sound) = kind.sound(state)
+	{
+		let action = if new == 0 { "close" } else { "open" };
+		play_block_sound(ctx, instance, pos, &block_sound(format!("minecraft:block.{sound}.{action}"), 0.5, pitch()), None);
+	}
+	if kind.has_lid() {
+		ctx.block_action(instance, pos, 1, u8::try_from(new).unwrap_or(u8::MAX));
+	}
+	if kind == Kind::Barrel
+		&& (old == 0 || new == 0)
+		&& let Some(open) = with_property(state, "open", if new > 0 { "true" } else { "false" })
+		&& let Some(world) = ctx.instances.get_mut(instance)
+	{
+		world.set_block(pos, open);
+	}
+}
+
+/// Every 5 ticks: remove the viewers that left, went to another instance or closed their menu,
+/// and the counts of the blocks that are no longer containers.
+fn check_viewers(ctx: &mut GameContext) {
+	let Some(counts) = ctx.resources.get_mut::<ViewerCounts>() else { return };
+	let keys: Vec<(InstanceId, BlockPos)> = counts.0.keys().copied().collect();
+	for (instance, pos) in keys {
+		let container = ctx.instances.get(instance).and_then(|i| i.get_block(pos)).and_then(Kind::of).is_some();
+		let gone: Vec<PlayerId> = ctx
+			.resources
+			.get::<ViewerCounts>()
+			.and_then(|c| c.0.get(&(instance, pos)))
+			.map(|v| {
+				v.players
+					.iter()
+					.copied()
+					.filter(|p| !container || ctx.players.get(*p).is_none_or(|p| p.instance() != instance || p.menu().is_none()))
+					.collect()
+			})
+			.unwrap_or_default();
+		if gone.is_empty() {
+			continue;
+		}
+		if let Some(viewers) = ctx.resources.get_mut::<ViewerCounts>().and_then(|c| c.0.get_mut(&(instance, pos))) {
+			for player in gone {
+				viewers.players.remove(&player);
+			}
+		}
+		if container {
+			apply_count(ctx, instance, pos);
+		} else if let Some(counts) = ctx.resources.get_mut::<ViewerCounts>() {
+			counts.0.remove(&(instance, pos));
+		}
+	}
+}
+
+/// True if a block is in the way of the lid of the shulker box at `pos` (vanilla
+/// `ShulkerBoxBlock.canOpen`): the lid moves half a block out of the `facing` side.
+fn shulker_lid_blocked(ctx: &GameContext, instance: InstanceId, pos: BlockPos, state: i32) -> bool {
+	let (dx, dy, dz) = match property(state, "facing") {
+		Some("down") => (0, -1, 0),
+		Some("north") => (0, 0, -1),
+		Some("south") => (0, 0, 1),
+		Some("west") => (-1, 0, 0),
+		Some("east") => (1, 0, 0),
+		_ => (0, 1, 0),
+	};
+	let Some(neighbor) = ctx.instances.get(instance).and_then(|i| i.get_block(pos.offset(dx, dy, dz))) else { return false };
+	// The part of the neighbor block that the lid uses, in the coordinates of the neighbor.
+	let axis = |d: i32| match d {
+		1 => (0.0, 0.5),
+		-1 => (0.5, 1.0),
+		_ => (0.0, 1.0),
+	};
+	let (lid_x, lid_y, lid_z) = (axis(dx), axis(dy), axis(dz));
+	const E: f64 = 1.0e-6;
+	collision_shape(neighbor).unwrap_or(&[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]).iter().any(|[x0, y0, z0, x1, y1, z1]| {
+		*x0 < lid_x.1 - E && *x1 > lid_x.0 + E && *y0 < lid_y.1 - E && *y1 > lid_y.0 + E && *z0 < lid_z.1 - E && *z1 > lid_z.0 + E
+	})
+}
+
 /// The players that have the container at `pos` open now.
 fn viewers(ctx: &GameContext, instance: InstanceId, pos: BlockPos) -> Vec<PlayerId> {
 	let Some(open) = ctx.resources.get::<OpenContainers>().and_then(|o| o.0.get(&(instance, pos))) else {
@@ -235,6 +406,13 @@ fn viewers(ctx: &GameContext, instance: InstanceId, pos: BlockPos) -> Vec<Player
 pub(crate) fn register_events(ctx: &mut GameContext) {
 	ctx.saved_attachments.register::<EnderChestItems>();
 	ctx.resources.insert(OpenContainers::default());
+	ctx.resources.insert(ViewerCounts::default());
+
+	ctx.events.listen::<ServerTick>().handle(|ctx, e| {
+		if e.tick.is_multiple_of(VIEWER_CHECK_INTERVAL) {
+			check_viewers(ctx);
+		}
+	});
 
 	ctx.events.listen::<PlayerInteractBlock>().priority(Priority::NORMAL).handle(|ctx, e| {
 		let Some(kind) = Kind::of(e.block) else { return };
@@ -311,6 +489,9 @@ pub fn set_container_items(ctx: &mut GameContext, instance: InstanceId, pos: Blo
 
 /// Open the container at `pos` for a player.
 fn open(ctx: &mut GameContext, player: PlayerId, instance: InstanceId, pos: BlockPos, state: i32, kind: Kind) {
+	if kind == Kind::ShulkerBox && shulker_lid_blocked(ctx, instance, pos, state) {
+		return;
+	}
 	if kind == Kind::EnderChest {
 		open_ender_chest(ctx, player, instance, pos);
 		return;
@@ -318,9 +499,9 @@ fn open(ctx: &mut GameContext, player: PlayerId, instance: InstanceId, pos: Bloc
 	let Some(world) = ctx.instances.get(instance) else { return };
 	// The block entity of a large chest: the `right` half has the top rows.
 	let mut blocks = vec![pos];
-	if kind == Kind::Chest
+	if kind.is_chest()
 		&& let Some(other) = other_half(state, pos)
-		&& world.get_block(other).is_some_and(|s| Kind::of(s) == Some(Kind::Chest) && block_name(s) == block_name(state))
+		&& world.get_block(other).is_some_and(|s| chests_connect(s, state))
 	{
 		if property(state, "type") == Some("right") {
 			blocks.push(other);
@@ -376,24 +557,23 @@ fn open(ctx: &mut GameContext, player: PlayerId, instance: InstanceId, pos: Bloc
 		menu.set(slot, item);
 	}
 	let size = kind.slots();
-	let menu = menu.on_close(move |ctx, _, menu| {
+	let menu = menu.on_close(move |ctx, viewer, menu| {
 		let items: Vec<Option<ItemStack>> = (0..menu.size()).map(|slot| menu.get(slot).cloned()).collect();
 		for part in &parts {
 			close_part(ctx, instance, share, part.pos, &items[part.first_slot..part.first_slot + size]);
 		}
-		// Like vanilla, the close sound plays when the last viewer closes the container.
 		let others = viewers(ctx, instance, pos).len();
-		if others == 0 {
-			if let Some(open) = ctx.resources.get_mut::<OpenContainers>() {
-				for part in &parts {
-					if open.0.get(&(instance, part.pos)).is_some_and(|o| o.share == share) {
-						open.0.remove(&(instance, part.pos));
-					}
+		if others == 0
+			&& let Some(open) = ctx.resources.get_mut::<OpenContainers>()
+		{
+			for part in &parts {
+				if open.0.get(&(instance, part.pos)).is_some_and(|o| o.share == share) {
+					open.0.remove(&(instance, part.pos));
 				}
 			}
-			if let Some(sound) = kind.sound() {
-				play_block_sound(ctx, instance, pos, &block_sound(format!("minecraft:block.{sound}.close"), 0.5, pitch()), None);
-			}
+		}
+		for part in &parts {
+			remove_viewer(ctx, instance, part.pos, viewer);
 		}
 	});
 	if first && let Some(open) = ctx.resources.get_mut::<OpenContainers>() {
@@ -409,9 +589,10 @@ fn open(ctx: &mut GameContext, player: PlayerId, instance: InstanceId, pos: Bloc
 		}
 	}
 	ctx.open_menu(player, menu);
-	// Like vanilla, the open sound plays when the first viewer opens the container.
-	if first && let Some(sound) = kind.sound() {
-		play_block_sound(ctx, instance, pos, &block_sound(format!("minecraft:block.{sound}.open"), 0.5, pitch()), None);
+	if ctx.players.get(player).is_some_and(|p| p.menu().is_some_and(|m| m.share() == Some(share))) {
+		for block in &blocks {
+			add_viewer(ctx, instance, *block, player);
+		}
 	}
 }
 
@@ -461,10 +642,12 @@ fn open_ender_chest(ctx: &mut GameContext, player: PlayerId, instance: InstanceI
 		if let Some(p) = ctx.players.get_mut(player) {
 			p.attachments_mut().insert(EnderChestItems(items));
 		}
-		play_block_sound(ctx, instance, pos, &block_sound("minecraft:block.ender_chest.close".into(), 0.5, pitch()), None);
+		remove_viewer(ctx, instance, pos, player);
 	});
 	ctx.open_menu(player, menu);
-	play_block_sound(ctx, instance, pos, &block_sound("minecraft:block.ender_chest.open".into(), 0.5, pitch()), None);
+	if ctx.players.get(player).is_some_and(|p| p.menu().is_some()) {
+		add_viewer(ctx, instance, pos, player);
+	}
 }
 
 /// The vanilla open and close pitch: 0.9 to 1.0.

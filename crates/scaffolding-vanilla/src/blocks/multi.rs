@@ -3,7 +3,7 @@
 use super::{facing, get, is_replaceable, same_block, set, set_facing, waterlog};
 use sandstone::protocol::game::world::block_states::AIR;
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
-use scaffolding_core::instance::block::{BlockPos, horizontal_facing, opposite, property, rotate_clockwise, rotate_counter_clockwise};
+use scaffolding_core::instance::block::{BlockPos, block_name, horizontal_facing, opposite, property, rotate_clockwise, rotate_counter_clockwise};
 use scaffolding_core::instance::placement::{BlockPlacementRule, PlacementState, UpdateState, UseState};
 
 /// Beds: the foot at the clicked position and the head one block in the direction that the
@@ -110,9 +110,16 @@ fn connected_direction(state: i32) -> Option<BlockFace> {
 }
 
 /// A single chest next to `pos` on `side` that faces `face` and can join a chest at `pos`.
+/// True if two chests join into a large chest: the same block, or two copper chests (all
+/// oxidation states, also waxed, join like vanilla `CopperChestBlock.chestCanConnectTo`).
+pub(crate) fn chests_connect(a: i32, b: i32) -> bool {
+	let copper = |s: i32| block_name(s).is_some_and(|n| n.ends_with("copper_chest"));
+	same_block(a, b) || (copper(a) && copper(b))
+}
+
 fn partner(state: &PlacementState, side: BlockFace, face: BlockFace) -> bool {
 	let n = get(state.instance, state.position.relative(side));
-	same_block(n, state.block) && chest_type(n) == "single" && facing(n) == Some(face)
+	chests_connect(n, state.block) && chest_type(n) == "single" && facing(n) == Some(face)
 }
 
 /// Chests face the player and join a single chest next to them with the same facing. A sneaking
@@ -128,7 +135,7 @@ impl BlockPlacementRule for ChestRule {
 			// Join the clicked chest, if it is single and not in a line with the click.
 			let toward = opposite(state.face);
 			let clicked = get(state.instance, state.position.relative(toward));
-			if same_block(clicked, state.block)
+			if chests_connect(clicked, state.block)
 				&& chest_type(clicked) == "single"
 				&& let Some(clicked_face) = facing(clicked)
 				&& clicked_face != state.face
@@ -159,7 +166,7 @@ impl BlockPlacementRule for ChestRule {
 		if let Some(toward) = connected_direction(block) {
 			// Stay double only while the other half is there.
 			let other = get(state.instance, state.position.relative(toward));
-			let paired = same_block(other, block) && facing(other) == Some(face) && connected_direction(other) == Some(opposite(toward));
+			let paired = chests_connect(other, block) && facing(other) == Some(face) && connected_direction(other) == Some(opposite(toward));
 			return if paired {
 				block
 			} else {
@@ -169,7 +176,7 @@ impl BlockPlacementRule for ChestRule {
 		// A single chest joins a new half that points at it.
 		for (side, kind) in [(rotate_clockwise(face), "left"), (rotate_counter_clockwise(face), "right")] {
 			let other = get(state.instance, state.position.relative(side));
-			if same_block(other, block) && facing(other) == Some(face) && connected_direction(other) == Some(opposite(side)) {
+			if chests_connect(other, block) && facing(other) == Some(face) && connected_direction(other) == Some(opposite(side)) {
 				return set(block, "type", kind);
 			}
 		}

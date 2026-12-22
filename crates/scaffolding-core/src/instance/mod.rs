@@ -10,6 +10,7 @@
 //! the instance of each new player in a `PlayerPreJoin` listener.
 
 pub mod block;
+pub mod block_entity;
 pub mod border;
 pub mod chunk;
 pub mod dimension;
@@ -918,15 +919,23 @@ impl Instance {
 	/// Set a block. This loads the chunk if necessary. At the end of the tick, the players that
 	/// have the chunk get the change.
 	///
+	/// A block that must have a block entity (for example a chest or an ender chest) gets its
+	/// empty block entity if it has none. If the block changes to another block, its old block
+	/// entity is removed first.
+	///
 	/// Returns false if `y` is outside the dimension or `state` is not a valid state ID.
 	pub fn set_block(&mut self, pos: BlockPos, state: i32) -> bool {
 		if !is_valid_state(state) || pos.y < self.dimension_type.min_y || pos.y >= self.dimension_type.min_y + self.dimension_type.height {
 			return false;
 		}
 		// The chunk records the change, so the encoded packet stays until the sync pass.
-		self.ensure_loaded(ChunkPos::of_block(pos.x, pos.z))
-			.set_block((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8, state)
-			.is_some()
+		let (x, z) = ((pos.x & 15) as u8, (pos.z & 15) as u8);
+		let chunk = self.ensure_loaded(ChunkPos::of_block(pos.x, pos.z));
+		if chunk.set_block(x, pos.y, z, state).is_none() {
+			return false;
+		}
+		block_entity::add_missing_block_entity(chunk, x, pos.y, z);
+		true
 	}
 
 	/// The Chunk Data and Update Light packet of a chunk. This loads the chunk (and with
@@ -1257,6 +1266,28 @@ mod tests {
 		chunk.set_block_entity(1, -60, 2, crate::instance::chunk::BlockEntity::empty("chest").unwrap());
 		let changes = instance.take_block_changes();
 		assert!(matches!(&changes[0].1[..], [Packet::BlockUpdate(_), Packet::BlockEntityData(p)] if p.location.x() == 17 && p.location.y() == -60));
+	}
+
+	#[test]
+	fn set_block_adds_the_block_entity() {
+		let mut instance = flat(DimensionType::OVERWORLD);
+		let state = |name: &str| crate::instance::block::default_state(name).unwrap();
+		let pos = BlockPos::new(3, -60, 4);
+		instance.set_block(pos, state("ender_chest"));
+		assert_eq!(instance.block_entity(pos).map(|e| e.kind()), Some("minecraft:ender_chest"));
+		let changes = instance.take_block_changes();
+		assert!(matches!(&changes[0].1[..], [Packet::BlockUpdate(_), Packet::BlockEntityData(_)]), "the client gets the block entity");
+
+		// Another state of the same block keeps the data, and another block removes it.
+		let mut data = sandstone::protocol_types::datatypes::nbt::NbtCompound::new_no_name();
+		data.add("CustomName", "name");
+		let mut entity = instance.block_entity(pos).unwrap().clone();
+		entity.data = data.clone();
+		instance.set_block_entity(pos, entity);
+		instance.set_block(pos, crate::instance::block::with_property(state("ender_chest"), "facing", "south").unwrap());
+		assert_eq!(instance.block_entity(pos).map(|e| &e.data), Some(&data));
+		instance.set_block(pos, STONE);
+		assert!(instance.block_entity(pos).is_none());
 	}
 
 	/// A generator that makes one entity with each chunk.

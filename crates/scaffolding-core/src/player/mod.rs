@@ -155,6 +155,8 @@ pub struct Player {
 	pub(crate) window: WindowSync,
 	/// The highest block change sequence that the server must acknowledge at the end of the tick.
 	pub(crate) block_ack: Option<i32>,
+	/// The block that the player digs now, for the crack that the other players see.
+	pub(crate) digging: Option<crate::game::dig::Dig>,
 	/// The ID of the last Synchronize Player Position that the client did not confirm. Vanilla
 	/// ignores movement packets until the client confirms the teleport.
 	pub pending_teleport: Option<i32>,
@@ -238,6 +240,7 @@ impl Player {
 			menu: None,
 			window: WindowSync::default(),
 			block_ack: None,
+			digging: None,
 			pending_teleport: None,
 			next_teleport_id: 1,
 			keep_alive: KeepAliveState::new(),

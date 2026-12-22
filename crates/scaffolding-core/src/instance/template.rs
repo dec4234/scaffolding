@@ -160,7 +160,8 @@ impl InstanceTemplate {
 	}
 
 	/// Set a block. This adds an air chunk if necessary. Returns false if `y` is outside the
-	/// dimension or `state` is not a valid state ID.
+	/// dimension or `state` is not a valid state ID. A block that must have a block entity gets
+	/// its empty block entity, as with `Instance::set_block`.
 	///
 	/// A change to a template does not change the instances that were made from it before.
 	pub fn set_block(&mut self, pos: BlockPos, state: i32) -> bool {
@@ -169,11 +170,13 @@ impl InstanceTemplate {
 			return false;
 		}
 		let chunk_pos = ChunkPos::of_block(pos.x, pos.z);
-		self.chunks
-			.entry(chunk_pos)
-			.or_insert_with(|| Chunk::new(chunk_pos, &dimension))
-			.set_block((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8, state)
-			.is_some()
+		let (x, z) = ((pos.x & 15) as u8, (pos.z & 15) as u8);
+		let chunk = self.chunks.entry(chunk_pos).or_insert_with(|| Chunk::new(chunk_pos, &dimension));
+		if chunk.set_block(x, pos.y, z, state).is_none() {
+			return false;
+		}
+		crate::instance::block_entity::add_missing_block_entity(chunk, x, pos.y, z);
+		true
 	}
 
 	/// Set the block entity of a block. This adds an air chunk if necessary. Returns false if `y`

@@ -5,7 +5,7 @@
 //! client keeps the server state of each predicted block: the new block if the server changed it,
 //! or the old block if a listener cancelled the change.
 
-use crate::event::{BlockBreak, BlockBreakByUpdate, BlockPlace, BlockUse, Event, PlayerInteractBlock, PlayerPickBlock};
+use crate::event::{BlockAttack, BlockBreak, BlockBreakByUpdate, BlockPlace, BlockUse, Event, PlayerInteractBlock, PlayerPickBlock};
 use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::instance::block::{ALL_FACES, BlockPos, block_for_item, block_name, is_air, opposite};
@@ -102,8 +102,37 @@ impl GameContext {
 			PlayerActionStatus::Stab => return,
 		};
 		player.ack_block_change(sequence);
+		match status {
+			PlayerActionStatus::StartedDigging => self.player_attack_block(id, pos, breaks),
+			PlayerActionStatus::CancelledDigging | PlayerActionStatus::FinishedDigging => self.end_dig(id),
+			_ => {}
+		}
 		if breaks {
+			self.end_dig(id);
 			self.player_break_block(id, pos);
+		}
+	}
+
+	/// The start of a dig: fire `BlockAttack` (not in creative mode), and start the crack that
+	/// the other players see if the block does not break at once.
+	fn player_attack_block(&mut self, id: PlayerId, pos: BlockPos, breaks: bool) {
+		let Some(player) = self.players.get(id) else { return };
+		if !matches!(player.game_mode, GameMode::Survival | GameMode::Adventure) || !within_reach(player, pos) || !player.chunks.has(ChunkPos::of_block(pos.x, pos.z)) {
+			return;
+		}
+		let instance = player.instance;
+		let survival = player.game_mode == GameMode::Survival;
+		let Some(block) = self.instances.get(instance).and_then(|i| i.get_block(pos)).filter(|b| !is_air(*b)) else { return };
+		self.fire(&mut BlockAttack {
+			player: id,
+			instance,
+			position: pos,
+			block,
+		});
+		// A listener can change the block (a note block does not, but other blocks can).
+		let block = self.instances.get(instance).and_then(|i| i.get_block(pos));
+		if survival && !breaks && let Some(block) = block.filter(|b| !is_air(*b)) {
+			self.start_dig(id, pos, block);
 		}
 	}
 
@@ -582,6 +611,51 @@ mod tests {
 		assert!(instance.is_chunk_loaded(ChunkPos::new(-1, 0)), "the changed chunk stays");
 		assert!(!instance.is_chunk_loaded(ChunkPos::new(-1, 1)), "an old chunk with no change unloads");
 		assert!(instance.is_chunk_loaded(ChunkPos::new(4, 2)), "a neighbor of the new view stays");
+	}
+
+	fn destroy_stages(sent: &[Packet]) -> Vec<i8> {
+		sent.iter()
+			.filter_map(|p| match p {
+				Packet::SetBlockDestroyStage(s) => Some(s.destroy_stage),
+				_ => None,
+			})
+			.collect()
+	}
+
+	#[test]
+	fn other_players_see_the_crack_of_a_survival_dig() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		let mut other_rx = add_player(&mut ctx, a);
+		ready(&mut ctx, player, &mut rx);
+		let digger = ctx.players.get_mut(player).unwrap();
+		digger.game_mode = GameMode::Survival;
+		digger.on_ground = true;
+		let attacks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+		let seen = attacks.clone();
+		ctx.events.listen::<BlockAttack>().handle(move |_, _| {
+			seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+		});
+		let pos = BlockPos::new(0, -61, 0);
+		// Dirt by hand: 1 / 0.5 / 30 = 1/15 of the block each tick.
+		ctx.instances.get_mut(a).unwrap().set_block(pos, DIRT);
+		packets(&mut other_rx);
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, pos, 1);
+		assert_eq!(attacks.load(std::sync::atomic::Ordering::Relaxed), 1, "a survival dig hits the block");
+		let mut stages = Vec::new();
+		for _ in 0..6 {
+			ctx.tick += 1;
+			ctx.tick_digs();
+			stages.extend(destroy_stages(&packets(&mut other_rx)));
+		}
+		assert!(stages.len() >= 3, "the crack grows: {stages:?}");
+		assert!(stages.windows(2).all(|w| w[0] < w[1]), "a stage is sent only when it changes: {stages:?}");
+		assert!(stages.iter().all(|s| (0..=9).contains(s)));
+		assert!(destroy_stages(&packets(&mut rx)).is_empty(), "the digger shows its own crack");
+		dig(&mut ctx, player, PlayerActionStatus::CancelledDigging, pos, 2);
+		assert_eq!(destroy_stages(&packets(&mut other_rx)), [-1], "a cancelled dig removes the crack");
+		ctx.tick += 1;
+		ctx.tick_digs();
+		assert!(destroy_stages(&packets(&mut other_rx)).is_empty());
 	}
 
 	#[test]

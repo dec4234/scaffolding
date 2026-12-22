@@ -18,7 +18,8 @@
 //! - `pick`: the pick block key (the middle mouse button) selects the item of a block in the
 //!   inventory. In creative mode, the player gets the item if the inventory does not have it.
 //! - `container`: chests, barrels, shulker boxes, dispensers, droppers, hoppers and ender
-//!   chests open and keep their items.
+//!   chests open and keep their items. The lids open for all players near them.
+//! - `animated`: note blocks, bells and decorated pots play their sounds and animations.
 //!
 //! Blocks with a `waterlogged` property and no other rule get `WaterloggedRule`: they are in
 //! water when the player places them in a water source.
@@ -36,6 +37,7 @@
 //!
 //! Use `register` to add the rules without the plugin. The listeners need the plugin.
 
+pub mod animated;
 pub mod attached;
 pub mod connect;
 pub mod container;
@@ -80,6 +82,7 @@ impl Plugin for BlocksPlugin {
 		item_frame::register_events(ctx);
 		pick::register_events(ctx);
 		container::register_events(ctx);
+		animated::register_events(ctx);
 		openable::register_events(ctx);
 		redstone::register_events(ctx);
 		register_break_events(ctx);
@@ -221,6 +224,8 @@ pub fn register(rules: &mut PlacementRules) -> usize {
 				}
 				None => 0,
 			}
+		} else if name == "note_block" {
+			rules.register(name, animated::NoteBlockRule) as usize
 		} else if name == "cocoa" {
 			rules.register(name, plant::CocoaRule) as usize
 		} else if name == "big_dripleaf" {
