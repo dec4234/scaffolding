@@ -14,8 +14,8 @@
 //!   removed.
 //!
 //! The point is an attachment (`RespawnPoint`) that the player store saves. A plugin can set
-//! it with `set_respawn_point`, for example for a `/spawnpoint` command (`forced` does not need
-//! a bed). The plugin does not add sleep (there is no day and night cycle yet), and it does not
+//! it with `set_respawn_point` (`forced` does not need a bed). The plugin registers the vanilla
+//! `/spawnpoint` command (see `commands::spawnpoint_command`), which sets a forced point. The plugin does not add sleep (there is no day and night cycle yet), and it does not
 //! check for monsters near the bed.
 
 use crate::explosion;
@@ -111,6 +111,7 @@ impl Plugin for RespawnPlugin {
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		ctx.saved_attachments.register::<RespawnPoint>();
+		ctx.commands.register(crate::commands::spawnpoint_command());
 		ctx.events.listen::<PlayerInteractBlock>().ignore_cancelled().handle(interact);
 		// After `LevelPlugin` (LOW), which selects the world spawn.
 		ctx.events.listen::<PlayerRespawn>().priority(Priority::NORMAL).handle(respawn);

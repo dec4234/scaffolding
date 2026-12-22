@@ -155,6 +155,19 @@ fn select_many(ctx: &GameContext, sender: CommandSender, kind: char, options: &[
 	Ok(matches)
 }
 
+/// An `ArgumentType::Entity` argument (a name, a UUID or a selector) with no server suggestions.
+/// With server suggestions the client asks the server and shows only those, so it does not offer
+/// `@a`, `@e`, `@p`, `@r`, `@s`, `@n` or the selector options. Without them the client makes the
+/// vanilla suggestions, with the names of the online players.
+pub(crate) fn entity_argument(name: &str, single: bool) -> CommandNode {
+	argument(
+		name,
+		ArgumentType::Entity {
+			single,
+		},
+	)
+}
+
 /// An `ArgumentType::Players` argument that suggests the names of the online players.
 pub(crate) fn players_argument(name: &str) -> CommandNode {
 	argument(name, ArgumentType::Players).suggests(|ctx, _, _| ctx.players.values().map(|p| p.name.clone()).collect())

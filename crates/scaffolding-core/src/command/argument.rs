@@ -45,6 +45,9 @@ pub enum ArgumentType {
 	ResourceOrTagKey(Identifier),
 	/// A resource ID or tag in a registry available to the client.
 	ResourceOrTag(Identifier),
+	/// A namespaced resource ID in the given registry, with no tags (`minecraft:resource`), for
+	/// example an entity type in `/summon`. The value is a `String` with the namespace.
+	Resource(Identifier),
 	/// Three coordinates. `~` is relative to the position of the sender and `^` to the direction
 	/// that the sender looks, for example `~ ~1 ~` or `^ ^ ^5`.
 	Position,
@@ -132,6 +135,7 @@ impl ArgumentType {
 			ArgumentType::Rotation => Parser::MinecraftRotation,
 			ArgumentType::ResourceOrTagKey(registry) => Parser::MinecraftResourceOrTagKey(registry.clone()),
 			ArgumentType::ResourceOrTag(registry) => Parser::MinecraftResourceOrTag(registry.clone()),
+			ArgumentType::Resource(registry) => Parser::MinecraftResource(registry.clone()),
 			ArgumentType::Position | ArgumentType::Coordinates => Parser::MinecraftVec3,
 			ArgumentType::Vec2 => Parser::MinecraftVec2,
 			ArgumentType::Item => Parser::MinecraftItemStack,
@@ -189,15 +193,22 @@ impl ArgumentValue {
 	}
 }
 
-pub(crate) struct ResourceOrTagArgument(pub Parser);
+/// `ResourceOrTagKey`, `ResourceOrTag` and `Resource`. `tags` is false for `Resource`.
+pub(crate) struct ResourceOrTagArgument {
+	pub parser: Parser,
+	pub tags: bool,
+}
 
 impl sc::ArgumentType<SourceType> for ResourceOrTagArgument {
 	fn parser(&self) -> Parser {
-		self.0.clone()
+		self.parser.clone()
 	}
 
 	fn read(&self, _source: &Source, rest: &str) -> Result<(usize, sc::ArgumentValue), ArgumentError> {
-		let (prefix, id) = rest.strip_prefix('#').map_or(("", rest), |id| ("#", id));
+		let (prefix, id) = match rest.strip_prefix('#') {
+			Some(id) if self.tags => ("#", id),
+			_ => ("", rest),
+		};
 		let end = id.find(|c: char| !matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/' | ':')).unwrap_or(id.len());
 		let id = &id[..end];
 		let value = id

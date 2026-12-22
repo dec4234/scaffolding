@@ -317,6 +317,11 @@ impl VanillaLevel {
 		self.default_instance
 	}
 
+	/// The seed of the level.
+	pub fn seed(&self) -> i64 {
+		self.level_data.seed
+	}
+
 	/// The current `level.dat` data: the time and the spawn point of the default instance now.
 	pub fn level_data(&self, ctx: &GameContext) -> LevelData {
 		let mut data = self.level_data.clone();

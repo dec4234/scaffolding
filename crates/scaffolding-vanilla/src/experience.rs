@@ -65,6 +65,60 @@ impl Experience {
 		}
 	}
 
+	/// Add or remove points, as the vanilla `/xp add <amount> points`. The level goes up or
+	/// down to match. If the points go below level 0, all values become 0. The total changes by
+	/// `amount` and stays at 0 or more.
+	pub fn add_points(&mut self, amount: i32) {
+		let all = points_to_reach(self.level) + i64::from(self.points.max(0)) + i64::from(amount);
+		if all < 0 {
+			*self = Self::default();
+			return;
+		}
+		// The highest level whose start is not more than `all`.
+		let (mut low, mut high) = (0, MAX_LEVEL);
+		while low < high {
+			let middle = low + (high - low + 1) / 2;
+			if points_to_reach(middle) <= all {
+				low = middle;
+			} else {
+				high = middle - 1;
+			}
+		}
+		self.level = low;
+		self.points = i32::try_from(all - points_to_reach(low)).unwrap_or(i32::MAX).min(points_for_level(low) - 1);
+		self.total = self.total.saturating_add(amount).max(0);
+	}
+
+	/// Add or remove levels, as the vanilla `/xp add <amount> levels`. The bar keeps its
+	/// progress. Below level 0, all values become 0.
+	pub fn add_levels(&mut self, amount: i32) {
+		let level = i64::from(self.level) + i64::from(amount);
+		if level < 0 {
+			*self = Self::default();
+			return;
+		}
+		let progress = f64::from(self.points.max(0)) / f64::from(points_for_level(self.level));
+		self.level = i32::try_from(level).unwrap_or(MAX_LEVEL).min(MAX_LEVEL);
+		let cost = points_for_level(self.level);
+		self.points = ((progress * f64::from(cost)).floor() as i32).clamp(0, cost - 1);
+	}
+
+	/// Set the level, as the vanilla `/xp set <amount> levels`. The bar keeps its progress.
+	pub fn set_level(&mut self, level: i32) {
+		let difference = i64::from(level.max(0)) - i64::from(self.level);
+		self.add_levels(i32::try_from(difference).unwrap_or(if difference < 0 { i32::MIN } else { i32::MAX }));
+	}
+
+	/// Set the points in the current level, as the vanilla `/xp set <amount> points`. Returns
+	/// false (and changes nothing) if the points are negative or fill the bar of the level.
+	pub fn set_points(&mut self, points: i32) -> bool {
+		if points < 0 || points >= points_for_level(self.level) {
+			return false;
+		}
+		self.points = points;
+		true
+	}
+
 	fn packet(&self) -> Packet {
 		Packet::SetExperience(SetExperiencePacket::new(self.progress(), VarInt(self.level), VarInt(self.total)))
 	}
@@ -125,14 +179,30 @@ pub fn send_bar(ctx: &GameContext, player: PlayerId) {
 	}
 }
 
-/// The vanilla points to go from `level` to the next level.
+/// The highest level: the points for the next level of a higher level are more than `i32::MAX`.
+pub const MAX_LEVEL: i32 = 30 + (i32::MAX - 112) / 9;
+
+/// The vanilla points to go from `level` to the next level. The value stays at `i32::MAX` or
+/// less.
 pub fn points_for_level(level: i32) -> i32 {
 	if level >= 30 {
-		112 + (level - 30) * 9
+		112i32.saturating_add((level - 30).saturating_mul(9))
 	} else if level >= 15 {
 		37 + (level - 15) * 5
 	} else {
-		7 + level * 2
+		7 + level.max(0) * 2
+	}
+}
+
+/// The vanilla points to go from level 0 to the start of `level`.
+pub fn points_to_reach(level: i32) -> i64 {
+	let level = i64::from(level.max(0));
+	if level >= 31 {
+		(9 * level * level - 325 * level + 4440) / 2
+	} else if level >= 16 {
+		(5 * level * level - 81 * level + 720) / 2
+	} else {
+		level * level + 6 * level
 	}
 }
 
@@ -292,6 +362,44 @@ pub fn drop_player_experience(ctx: &mut GameContext, player: PlayerId) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn points_to_reach_is_the_sum_of_the_costs() {
+		let mut sum = 0i64;
+		for level in 0..200 {
+			assert_eq!(points_to_reach(level), sum, "level {level}");
+			sum += i64::from(points_for_level(level));
+		}
+		assert_eq!(points_to_reach(30), 1395);
+		assert_eq!(points_for_level(MAX_LEVEL), 112 + (MAX_LEVEL - 30) * 9);
+		assert_eq!(points_for_level(i32::MAX), i32::MAX);
+	}
+
+	#[test]
+	fn signed_points_and_levels_match_vanilla() {
+		let mut xp = Experience::default();
+		xp.add_points(17);
+		assert_eq!((xp.level, xp.points, xp.total), (2, 1, 17));
+		xp.add_points(-2);
+		assert_eq!((xp.level, xp.points, xp.total), (1, 8, 15));
+		xp.add_points(-100);
+		assert_eq!(xp, Experience::default());
+
+		// Extreme values do not overflow or loop for a long time.
+		xp.add_points(i32::MAX);
+		assert_eq!(points_to_reach(xp.level) + i64::from(xp.points), i64::from(i32::MAX));
+		xp.add_levels(i32::MAX);
+		assert_eq!(xp.level, MAX_LEVEL);
+		assert!(xp.points < points_for_level(MAX_LEVEL));
+		xp.add_levels(i32::MIN);
+		assert_eq!(xp, Experience::default());
+
+		xp.set_level(10);
+		assert!(xp.set_points(26));
+		assert!(!xp.set_points(27));
+		xp.set_level(20);
+		assert_eq!((xp.level, xp.points), (20, 62 * 26 / 27));
+	}
 
 	#[test]
 	fn levels_use_the_vanilla_costs() {

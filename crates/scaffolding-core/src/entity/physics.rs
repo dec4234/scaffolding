@@ -219,7 +219,13 @@ impl Physics {
 				physics.pushable = false;
 			}
 			"snowball" | "egg" | "ender_pearl" | "potion" | "splash_potion" | "lingering_potion" | "experience_bottle" => {
-				physics.gravity = 0.03;
+				// Vanilla `ThrowableProjectile` has 0.03, a thrown potion 0.05 and an experience
+				// bottle 0.07.
+				physics.gravity = match name {
+					"potion" | "splash_potion" | "lingering_potion" => 0.05,
+					"experience_bottle" => 0.07,
+					_ => 0.03,
+				};
 				physics.vertical_drag = 0.99;
 				physics.horizontal_drag = 0.99;
 				physics.step_height = 0.0;

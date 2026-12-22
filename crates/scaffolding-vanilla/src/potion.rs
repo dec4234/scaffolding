@@ -264,15 +264,22 @@ pub fn splash(ctx: &mut GameContext, instance: InstanceId, impact: Vec3, item: &
 	};
 	world_event(ctx, instance, impact, event, color_of(item) as i32);
 	for (target, position) in living_targets(ctx, instance) {
-		if (position.x - impact.x).abs() > 4.0 || (position.y - impact.y).abs() > 2.0 || (position.z - impact.z).abs() > 4.0 {
+		let (width, height) = match target {
+			EntityRef::Player(_) => (0.6, 1.8),
+			EntityRef::Entity(id) => ctx.entities.get(id).map_or((0.0, 0.0), |e| e.entity_type().size()),
+		};
+		// Vanilla: the bounding box of the target touches the box of the potion (0.25 wide) made
+		// larger by 4 to the sides and 2 up and down. A potion that hits the top of a player is
+		// more than 2 blocks above the feet.
+		let (reach_side, reach_up) = (4.0 + 0.125 + width / 2.0, 2.0 + 0.125);
+		if (position.x - impact.x).abs() > reach_side
+			|| (position.z - impact.z).abs() > reach_side
+			|| position.y > impact.y + reach_up
+			|| position.y + height < impact.y - reach_up
+		{
 			continue;
 		}
 		// Vanilla measures from the impact to the middle of the bounding box.
-		let height = if matches!(target, EntityRef::Player(_)) {
-			1.8
-		} else {
-			ctx.entities.get(target.as_entity().unwrap()).map_or(0.0, |e| e.entity_type().size().1)
-		};
 		let middle = Vec3::new(position.x, position.y + height / 2.0, position.z);
 		let distance_sq = (middle.x - impact.x).powi(2) + (middle.y - impact.y).powi(2) + (middle.z - impact.z).powi(2);
 		if distance_sq >= 16.0 {

@@ -44,7 +44,7 @@ pub use config::{
 pub use entity::npc::{NpcClick, NpcClickKind, NpcLook, NpcNameTag, PlayerNpc};
 pub use entity::{Entity, EntityBehavior, EntityId, EntityRef, EntityType, PerViewerFacing};
 pub use event::{Cancellable, Event, EventBus, Priority};
-pub use game::GameContext;
+pub use game::{GameContext, SaveReport};
 #[cfg(feature = "timings")]
 pub use game::timings::memory::TrackingAllocator;
 pub use instance::block::BlockPos;

@@ -11,3 +11,9 @@
   - inside player inventory menu? hotbar menu?
 - anti-cheat
 - misc
+  - pet sit
+  - villager reaction to bell + raids
+  - cacti need to break entirely
+- duplication glitches
+  - pots
+  - chests

@@ -16,6 +16,7 @@ pub(crate) mod path;
 mod physics;
 mod pregen;
 mod save;
+pub use save::SaveReport;
 #[cfg(feature = "timings")]
 pub mod timings;
 mod ui;

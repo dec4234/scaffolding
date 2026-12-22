@@ -11,7 +11,7 @@ use crate::instance::{InstanceId, SaveBatch, SavePolicy, SaveResult};
 use crate::player::store::{PlayerStore, SavedPlayer};
 use crate::player::{Player, PlayerId};
 use log::{debug, error, info, warn};
-use std::collections::{HashMap, VecDeque, hash_map::Entry};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -25,13 +25,49 @@ enum ChunkSave {
 	Pregen,
 }
 
+/// The ID of one save job.
+type JobId = u64;
+
+/// The result of `GameContext::save_all_then`, when all its writes are complete.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SaveReport {
+	/// The player saves that the call started.
+	pub players: usize,
+	/// The player saves that failed (the log has the errors).
+	pub failed_players: usize,
+	/// The instances that the call saved.
+	pub instances: usize,
+	/// The changed chunks that the call wrote or tried to write.
+	pub chunks: usize,
+	/// The chunks that failed. They stay changed, so the next save tries again.
+	pub failed_chunks: usize,
+}
+
+impl SaveReport {
+	/// True if no write failed.
+	pub fn is_ok(&self) -> bool {
+		self.failed_players == 0 && self.failed_chunks == 0
+	}
+}
+
+type SaveCallback = Box<dyn FnOnce(&mut GameContext, SaveReport) + Send>;
+
+/// A `save_all_then` call that waits for its jobs.
+struct SaveWaiter {
+	jobs: HashSet<JobId>,
+	report: SaveReport,
+	then: SaveCallback,
+}
+
 /// The state of the saves that run now.
 pub(crate) struct Saves {
 	store: Option<Arc<dyn PlayerStore>>,
 	/// The number of save jobs that did not come back yet.
 	in_flight: usize,
+	next_job: JobId,
+	waiters: Vec<SaveWaiter>,
 	/// A queue exists while one job for the instance is running. New copies wait in submission order.
-	chunk_queues: HashMap<InstanceId, VecDeque<(SaveBatch, ChunkSave)>>,
+	chunk_queues: HashMap<InstanceId, VecDeque<(JobId, SaveBatch, ChunkSave)>>,
 	/// The player data that is in a save now, with the number of the save.
 	pending_players: HashMap<Uuid, (u64, Arc<SavedPlayer>)>,
 	next_player_save: u64,
@@ -44,6 +80,8 @@ impl Default for Saves {
 		Self {
 			store: None,
 			in_flight: 0,
+			next_job: 0,
+			waiters: Vec::new(),
 			chunk_queues: HashMap::new(),
 			pending_players: HashMap::new(),
 			next_player_save: 0,
@@ -72,8 +110,14 @@ impl GameContext {
 	/// when the chunks are on disk. Returns false (and fires nothing) if the instance does not
 	/// exist or cannot save (no loader, or `SavePolicy::Never`).
 	pub fn save_instance(&mut self, id: InstanceId) -> bool {
+		self.start_instance_save(id).is_some()
+	}
+
+	/// Start a full save of an instance. `None` if it cannot save, `Some(None)` if it has no
+	/// changed chunks, or the job of the save.
+	fn start_instance_save(&mut self, id: InstanceId) -> Option<Option<(JobId, usize)>> {
 		if !self.instances.get(id).is_some_and(|i| i.can_save()) {
-			return false;
+			return None;
 		}
 		self.fire(&mut InstanceSave {
 			instance: id,
@@ -92,10 +136,10 @@ impl GameContext {
 				chunks: 0,
 				failed: 0,
 			});
-			return true;
+			return Some(None);
 		};
-		self.spawn_chunk_save(id, batch, ChunkSave::Full);
-		true
+		let chunks = batch.chunks.len();
+		Some(Some((self.spawn_chunk_save(id, batch, ChunkSave::Full), chunks)))
 	}
 
 	/// Reset an instance for the next round of a game: its blocks go back to its template (see
@@ -132,7 +176,11 @@ impl GameContext {
 	/// Save the data of one online player. Returns false if the player is not online or the
 	/// server has no player store.
 	pub fn save_player(&mut self, id: PlayerId) -> bool {
-		let Some(player) = self.players.get(id) else { return false };
+		self.start_player_save(id).is_some()
+	}
+
+	fn start_player_save(&mut self, id: PlayerId) -> Option<JobId> {
+		let player = self.players.get(id)?;
 		let data = SavedPlayer::of(player, &self.instances, &self.saved_attachments);
 		let (uuid, name) = (player.uuid, player.name.clone());
 		self.spawn_player_save(uuid, name, data)
@@ -140,10 +188,67 @@ impl GameContext {
 
 	/// Save the players, then each instance that can save.
 	pub fn save_all(&mut self) {
-		self.save_players();
+		self.save_all_then(|_, _| {});
+	}
+
+	/// The same as `save_all`, and call `then` on the game loop when all the writes that this
+	/// call started are complete (or now, if it started none). The report has the number of
+	/// failed writes. Saves that other calls started do not change the time of the call.
+	///
+	/// ```ignore
+	/// ctx.save_all_then(|ctx, report| info!("Saved {} chunks, {} failed", report.chunks, report.failed_chunks));
+	/// ```
+	pub fn save_all_then(&mut self, then: impl FnOnce(&mut GameContext, SaveReport) + Send + 'static) {
+		let mut jobs = HashSet::new();
+		let mut report = SaveReport::default();
+		let players: Vec<PlayerId> = self.players.iter().map(|(id, _)| id).collect();
+		for id in players {
+			if let Some(job) = self.start_player_save(id) {
+				jobs.insert(job);
+				report.players += 1;
+			}
+		}
 		let ids: Vec<InstanceId> = self.instances.iter().map(|(id, _)| id).collect();
 		for id in ids {
-			self.save_instance(id);
+			match self.start_instance_save(id) {
+				Some(Some((job, chunks))) => {
+					jobs.insert(job);
+					report.instances += 1;
+					report.chunks += chunks;
+				}
+				Some(None) => report.instances += 1,
+				None => {}
+			}
+		}
+		if jobs.is_empty() {
+			then(self, report);
+			return;
+		}
+		self.saves.waiters.push(SaveWaiter {
+			jobs,
+			report,
+			then: Box::new(then),
+		});
+	}
+
+	/// A job is complete: add its failures to the waiters, and call the waiters with no jobs left.
+	fn finish_job(&mut self, job: JobId, failed_players: usize, failed_chunks: usize) {
+		let mut done = Vec::new();
+		let mut i = 0;
+		while i < self.saves.waiters.len() {
+			let waiter = &mut self.saves.waiters[i];
+			if waiter.jobs.remove(&job) {
+				waiter.report.failed_players += failed_players;
+				waiter.report.failed_chunks += failed_chunks;
+			}
+			if waiter.jobs.is_empty() {
+				done.push(self.saves.waiters.swap_remove(i));
+			} else {
+				i += 1;
+			}
+		}
+		for waiter in done {
+			(waiter.then)(self, waiter.report);
 		}
 	}
 
@@ -204,18 +309,25 @@ impl GameContext {
 		self.spawn_chunk_save(id, batch, ChunkSave::Pregen);
 	}
 
-	fn spawn_chunk_save(&mut self, id: InstanceId, batch: SaveBatch, kind: ChunkSave) {
-		self.saves.in_flight += 1;
-		match self.saves.chunk_queues.entry(id) {
-			Entry::Occupied(mut entry) => entry.get_mut().push_back((batch, kind)),
-			Entry::Vacant(entry) => {
-				entry.insert(VecDeque::new());
-				self.run_chunk_save(id, batch, kind);
-			}
-		}
+	fn next_job(&mut self) -> JobId {
+		self.saves.next_job = self.saves.next_job.wrapping_add(1);
+		self.saves.next_job
 	}
 
-	fn run_chunk_save(&mut self, id: InstanceId, batch: SaveBatch, kind: ChunkSave) {
+	fn spawn_chunk_save(&mut self, id: InstanceId, batch: SaveBatch, kind: ChunkSave) -> JobId {
+		let job = self.next_job();
+		self.saves.in_flight += 1;
+		match self.saves.chunk_queues.entry(id) {
+			Entry::Occupied(mut entry) => entry.get_mut().push_back((job, batch, kind)),
+			Entry::Vacant(entry) => {
+				entry.insert(VecDeque::new());
+				self.run_chunk_save(id, job, batch, kind);
+			}
+		}
+		job
+	}
+
+	fn run_chunk_save(&mut self, id: InstanceId, job: JobId, batch: SaveBatch, kind: ChunkSave) {
 		let SaveBatch {
 			loader,
 			chunks,
@@ -254,8 +366,8 @@ impl GameContext {
 				} else {
 					results.iter().filter(|(_, _, r)| r.is_err()).count()
 				};
-				if let Some((batch, kind)) = ctx.saves.chunk_queues.get_mut(&id).and_then(VecDeque::pop_front) {
-					ctx.run_chunk_save(id, batch, kind);
+				if let Some((next, batch, kind)) = ctx.saves.chunk_queues.get_mut(&id).and_then(VecDeque::pop_front) {
+					ctx.run_chunk_save(id, next, batch, kind);
 				} else {
 					ctx.saves.chunk_queues.remove(&id);
 				}
@@ -268,12 +380,14 @@ impl GameContext {
 					ChunkSave::Pregen => ctx.finish_pregen_batch(id, failed),
 					ChunkSave::Unload => {}
 				}
+				ctx.finish_job(job, 0, failed);
 			},
 		);
 	}
 
-	fn spawn_player_save(&mut self, uuid: Uuid, name: String, data: SavedPlayer) -> bool {
-		let Some(store) = self.saves.store.clone() else { return false };
+	fn spawn_player_save(&mut self, uuid: Uuid, name: String, data: SavedPlayer) -> Option<JobId> {
+		let store = self.saves.store.clone()?;
+		let job = self.next_job();
 		self.saves.next_player_save += 1;
 		let number = self.saves.next_player_save;
 		let data = Arc::new(data);
@@ -292,12 +406,14 @@ impl GameContext {
 				if ctx.saves.pending_players.get(&uuid).is_some_and(|(n, _)| *n == number) {
 					ctx.saves.pending_players.remove(&uuid);
 				}
+				let failed = usize::from(result.is_err());
 				if let Err(e) = result {
 					error!("Cannot save the player data of {name} ({uuid}): {e}");
 				}
+				ctx.finish_job(job, failed, 0);
 			},
 		);
-		true
+		Some(job)
 	}
 
 	/// Wait until all save jobs are complete. The shutdown uses this.
@@ -383,6 +499,33 @@ mod tests {
 		assert!(ctx.save_instance(id));
 		ctx.wait_for_saves().await;
 		assert_eq!(loader.save_count(), 3);
+	}
+
+	#[tokio::test]
+	async fn save_all_then_reports_when_the_writes_are_complete() {
+		#[derive(Default)]
+		struct Reports(Vec<SaveReport>);
+		let mut ctx = GameContext::new(ServerConfig::default());
+		let loader = Arc::new(MemoryChunkLoader::new());
+		let id = ctx.instances.add(instance(&loader, SavePolicy::OnUnload));
+		ctx.instances.get_mut(id).unwrap().set_block(BlockPos::new(1, -60, 1), STONE);
+		ctx.instances.get_mut(id).unwrap().set_block(BlockPos::new(40, -60, 1), STONE);
+
+		ctx.save_all_then(|ctx, report| ctx.resources.get_or_insert_with(Reports::default).0.push(report));
+		assert!(ctx.resources.get::<Reports>().is_none(), "the writes are not complete yet");
+		ctx.wait_for_saves().await;
+		let expected = SaveReport {
+			instances: 1,
+			chunks: 2,
+			..SaveReport::default()
+		};
+		assert_eq!(ctx.resources.get::<Reports>().unwrap().0, [expected]);
+
+		// Nothing changed: the callback runs now.
+		ctx.save_all_then(|ctx, report| ctx.resources.get_or_insert_with(Reports::default).0.push(report));
+		let reports = &ctx.resources.get::<Reports>().unwrap().0;
+		assert_eq!(reports.len(), 2);
+		assert!(reports[1].is_ok() && reports[1].chunks == 0 && reports[1].instances == 1);
 	}
 
 	#[tokio::test]

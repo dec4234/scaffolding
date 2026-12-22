@@ -382,3 +382,254 @@ fn time_needs_level_2() {
 	let instance = ctx.players.get(alex).unwrap().instance();
 	assert_eq!(ctx.instances.get(instance).unwrap().time().time_of_day(), scaffolding_core::instance::time::NOON);
 }
+
+#[test]
+fn setworldspawn_moves_the_spawn_of_the_instance() {
+	let (mut ctx, players) = setup(&["Alex"]);
+	let alex = players[0].0;
+	let instance = ctx.players.get(alex).unwrap().instance();
+	let spawn = |ctx: &GameContext| ctx.instances.get(instance).unwrap().spawn;
+
+	assert_eq!(
+		ctx.execute_remote_command("setworldspawn 10 -61 -3.5 90 0"),
+		["Set the world spawn point to 10, -61, -4 [90] in minecraft:overworld"]
+	);
+	let s = spawn(&ctx);
+	assert_eq!((s.x, s.y, s.z, s.yaw), (10, -61, -4, 90.0));
+	assert_eq!(ctx.execute_remote_command("setworldspawn 0 -65 0")[0], "That position is out of this world!");
+	assert_eq!(ctx.execute_remote_command("setworldspawn ~ ~ ~")[0], "Relative coordinates (~ and ^) need a player as the sender");
+
+	// Without a position, the block of the player.
+	ctx.set_permission_level(alex, 2);
+	ctx.execute_command(CommandSender::Player(alex), "setworldspawn");
+	let s = spawn(&ctx);
+	assert_eq!((s.x, s.y, s.z), (0, -60, 0));
+	assert!(ctx.execute_remote_command("seed")[0].starts_with("There is no vanilla level"));
+}
+
+#[test]
+fn spawnpoint_sets_a_forced_respawn_point() {
+	let (mut ctx, players) = setup(&["Alex", "Bob"]);
+	let (alex, bob) = (players[0].0, players[1].0);
+	ctx.commands.register(super::spawnpoint_command());
+
+	assert_eq!(
+		ctx.execute_remote_command("spawnpoint @a 5 -60 5 ~ ~"),
+		["Set spawn point to 5, -60, 5 [0] in minecraft:overworld for 2 players"]
+	);
+	for player in [alex, bob] {
+		let point = crate::respawn::respawn_point(&ctx, player).unwrap();
+		assert_eq!((point.position, point.forced), (scaffolding_core::BlockPos::new(5, -60, 5), true));
+	}
+	ctx.set_permission_level(alex, 2);
+	ctx.execute_command(CommandSender::Player(alex), "spawnpoint");
+	assert_eq!(crate::respawn::respawn_point(&ctx, alex).unwrap().position, scaffolding_core::BlockPos::new(0, -60, 0));
+	assert_eq!(ctx.execute_remote_command("spawnpoint")[0], "Only a player can use this command");
+}
+
+#[cfg(feature = "mobs")]
+#[test]
+fn summon_makes_vanilla_mobs() {
+	use crate::mobs::{MobKind, MobState};
+	let (mut ctx, _) = setup(&["Alex"]);
+	assert_eq!(ctx.execute_remote_command("summon minecraft:zombie 3 -60 4"), ["Summoned new zombie"]);
+	let (_, zombie) = ctx.entities.iter().find(|(_, e)| e.get::<MobState>().is_some()).unwrap();
+	assert_eq!(zombie.get::<MobState>().unwrap().kind, MobKind::Zombie);
+	// As in vanilla, a whole number is the center of the block.
+	assert_eq!(zombie.position(), Vec3::new(3.5, -60.0, 4.5));
+	assert!(!zombie.get::<MobState>().unwrap().persistent);
+
+	// Without a position, the console uses the spawn of the overworld. Animals stay.
+	assert_eq!(ctx.execute_remote_command("summon cow"), ["Summoned new cow"]);
+	let cow = ctx.entities.iter().filter_map(|(_, e)| e.get::<MobState>()).find(|s| s.kind == MobKind::Cow).unwrap();
+	assert!(cow.persistent);
+	assert_eq!(ctx.execute_remote_command("summon lightning_bolt 0 -60 0"), ["Summoned new lightning_bolt"]);
+
+	assert_eq!(ctx.execute_remote_command("summon player 0 -60 0"), ["Summoning player is not supported yet"]);
+	assert_eq!(ctx.execute_remote_command("summon zombie 0 30000000 0"), ["Invalid position for summon"]);
+	assert!(!ctx.execute_remote_command("summon #minecraft:zombies")[0].starts_with("Summoned"));
+}
+
+#[test]
+fn kill_uses_the_death_pipeline_and_removes_nonliving_entities() {
+	let (mut ctx, players) = setup(&["Alex", "Bob"]);
+	let (alex, bob) = (players[0].0, players[1].0);
+	ctx.players.get_mut(bob).unwrap().game_mode = GameMode::Creative;
+	let instance = ctx.players.get(alex).unwrap().instance();
+	let item = ctx.spawn_item(instance, Vec3::new(1.0, -60.0, 1.0), ItemStack::of("diamond").unwrap(), Vec3::default()).unwrap();
+
+	assert_eq!(ctx.execute_remote_command("kill Alex"), ["Killed Alex"]);
+	assert!(ctx.health(alex).unwrap().is_dead());
+	// The game mode does not protect a player, and a dead player does not count.
+	assert_eq!(ctx.execute_remote_command("kill @a"), ["Killed Bob"]);
+	assert!(ctx.health(bob).unwrap().is_dead());
+	// The client translates the name of the entity type.
+	assert_eq!(ctx.execute_remote_command("kill @e[type=item]"), ["Killed entity.minecraft.item"]);
+	assert!(!ctx.entities.contains(item));
+	assert_eq!(ctx.execute_remote_command("kill @e[type=item]"), ["No entities matched"]);
+	assert_eq!(ctx.execute_remote_command("kill"), ["Only a player can use this command"]);
+}
+
+#[test]
+fn entity_arguments_let_the_client_suggest_selectors() {
+	let (ctx, players) = setup(&["Alex", "Bob"]);
+	let sender = CommandSender::Player(players[0].0);
+	// The server gives no suggestions, so the client makes its own, with `@a`, `@e` and the others.
+	for text in ["/kill ", "/effect give ", "/effect clear ", "/tp ", "/tp Alex ", "/teleport Alex 0 0 0 facing entity "] {
+		assert!(ctx.commands.suggest(&ctx, sender, text).matches.is_empty(), "{text}");
+	}
+}
+
+#[test]
+fn effect_gives_and_clears_effects() {
+	use crate::effects::{self, EffectType, INFINITE};
+	let (mut ctx, players) = setup(&["Alex", "Bob"]);
+	let (alex, bob) = (players[0].0, players[1].0);
+
+	assert_eq!(ctx.execute_remote_command("effect give Alex minecraft:speed"), ["Applied effect Speed to Alex"]);
+	let speed = effects::effect(&ctx, alex, EffectType::SPEED).unwrap();
+	assert_eq!((speed.duration, speed.amplifier, speed.show_particles), (600, 0, true));
+
+	assert_eq!(ctx.execute_remote_command("effect give @a jump_boost 5 2 true"), ["Applied effect Jump Boost to 2 targets"]);
+	let jump = effects::effect(&ctx, bob, EffectType::JUMP_BOOST).unwrap();
+	assert_eq!((jump.duration, jump.amplifier, jump.show_particles), (100, 2, false));
+
+	ctx.execute_remote_command("effect give Bob night_vision infinite 1");
+	assert_eq!(effects::effect(&ctx, bob, EffectType::NIGHT_VISION).unwrap().duration, INFINITE);
+	// A weaker effect does not replace a stronger one.
+	assert!(ctx.execute_remote_command("effect give Bob jump_boost 30 0")[0].starts_with("Unable to apply this effect"));
+	assert_eq!(ctx.execute_remote_command("effect give Alex not_an_effect")[0], "Unknown effect: minecraft:not_an_effect");
+
+	assert_eq!(ctx.execute_remote_command("effect clear Alex speed"), ["Removed effect Speed from Alex"]);
+	assert!(!effects::has_effect(&ctx, alex, EffectType::SPEED));
+	assert_eq!(ctx.execute_remote_command("effect clear Alex speed"), ["Target doesn't have the requested effect"]);
+	assert_eq!(ctx.execute_remote_command("effect clear @a"), ["Removed every effect from 2 targets"]);
+	assert!(effects::effects(&ctx, bob).is_empty());
+	assert_eq!(ctx.execute_remote_command("effect clear Bob"), ["Target has no effects to remove"]);
+}
+
+#[test]
+fn weather_sets_all_sky_instances_and_ends_after_the_duration() {
+	let (mut ctx, players) = setup(&["Alex"]);
+	let overworld = ctx.players.get(players[0].0).unwrap().instance();
+	let nether = ctx.instances.add(Instance::new(
+		DimensionType::THE_NETHER,
+		FlatGenerator::new(&DimensionType::THE_NETHER, &[], "minecraft:nether_wastes"),
+	));
+	let targets = |ctx: &GameContext, id| {
+		let weather = ctx.instances.get(id).unwrap().weather();
+		(weather.rain_target(), weather.thunder_target())
+	};
+
+	assert_eq!(ctx.execute_remote_command("weather thunder"), ["Set the weather to rain & thunder"]);
+	assert_eq!(targets(&ctx, overworld), (true, true));
+	assert_eq!(targets(&ctx, nether), (false, false), "the nether has no weather");
+	assert_eq!(ctx.execute_remote_command("weather clear"), ["Set the weather to clear"]);
+	assert_eq!(targets(&ctx, overworld), (false, false));
+
+	assert_eq!(ctx.execute_remote_command("weather rain 3t"), ["Set the weather to rain"]);
+	for _ in 0..2 {
+		testing::tick(&mut ctx);
+	}
+	assert_eq!(targets(&ctx, overworld), (true, false));
+	testing::tick(&mut ctx);
+	assert_eq!(targets(&ctx, overworld), (false, false), "the rain stops after 3 ticks");
+
+	// A new command replaces the old duration.
+	ctx.execute_remote_command("weather rain 2");
+	ctx.execute_remote_command("weather thunder");
+	for _ in 0..5 {
+		testing::tick(&mut ctx);
+	}
+	assert_eq!(targets(&ctx, overworld), (true, true));
+	assert!(ctx.execute_remote_command("weather rain 0")[0].contains("must not be less than 1"));
+}
+
+#[test]
+fn experience_adds_sets_and_queries() {
+	use crate::experience::experience;
+	let (mut ctx, players) = setup(&["Alex", "Bob"]);
+	let (alex, bob) = (players[0].0, players[1].0);
+	let values = |ctx: &GameContext, p| {
+		let xp = experience(ctx, p);
+		(xp.level, xp.points, xp.total)
+	};
+
+	assert_eq!(ctx.execute_remote_command("xp add Alex 10"), ["Gave 10 experience points to Alex"]);
+	assert_eq!(values(&ctx, alex), (1, 3, 10));
+	assert_eq!(ctx.execute_remote_command("experience add @a 5 levels"), ["Gave 5 experience levels to 2 players"]);
+	assert_eq!(values(&ctx, bob), (5, 0, 0));
+	// Level 6 costs 19 points, and the bar keeps 3/9 of it.
+	assert_eq!(values(&ctx, alex), (6, 6, 10));
+	assert_eq!(ctx.execute_remote_command("xp query Alex levels"), ["Alex has 6 experience levels"]);
+	assert_eq!(ctx.execute_remote_command("xp query Alex points"), ["Alex has 6 experience points"]);
+
+	// Negative points go down through the levels: level 5 costs 17.
+	ctx.execute_remote_command("xp add Alex -10 points");
+	assert_eq!(values(&ctx, alex), (5, 13, 0));
+	ctx.execute_remote_command("xp add Alex -100 levels");
+	assert_eq!(values(&ctx, alex), (0, 0, 0));
+
+	assert_eq!(ctx.execute_remote_command("xp set Bob 30 levels"), ["Set 30 experience levels on Bob"]);
+	assert_eq!(values(&ctx, bob), (30, 0, 0));
+	assert_eq!(ctx.execute_remote_command("xp set Bob 111"), ["Set 111 experience points on Bob"]);
+	assert_eq!(
+		ctx.execute_remote_command("xp set Bob 112 points"),
+		["Unable to set experience points above the maximum points for the player's current level"]
+	);
+	// One player can take the points, so the command works for that player.
+	assert_eq!(ctx.execute_remote_command("xp set @a 8 points"), ["Set 8 experience points on Bob"]);
+	assert!(ctx.execute_remote_command("xp set Bob -1")[0].contains("must not be less than 0"));
+	assert_eq!(ctx.execute_remote_command("xp query Nobody points"), ["No player was found"]);
+}
+
+#[test]
+fn save_all_replies_now_when_nothing_can_save() {
+	let (mut ctx, _) = setup(&["Alex"]);
+	assert_eq!(ctx.execute_remote_command("save-all"), ["Saving the game (this may take a moment!)", "Saved the game"]);
+	assert_eq!(ctx.execute_remote_command("save-all flush").len(), 2);
+}
+
+#[tokio::test]
+async fn save_all_replies_again_when_the_writes_are_complete() {
+	use scaffolding_core::instance::SavePolicy;
+	use scaffolding_core::instance::block::BlockPos;
+	use scaffolding_core::instance::loader::MemoryChunkLoader;
+	use std::sync::Arc;
+	let (mut ctx, mut players) = setup(&["Alex"]);
+	let (alex, client) = &mut players[0];
+	let alex = *alex;
+	let loader = Arc::new(MemoryChunkLoader::new());
+	let stone = scaffolding_core::instance::block::default_state("minecraft:stone").unwrap();
+	let generator = FlatGenerator::new(&DimensionType::OVERWORLD, &[FlatLayer::new(stone, 4)], "minecraft:plains");
+	let saved = ctx.instances.add(
+		Instance::new(DimensionType::OVERWORLD, generator)
+			.with_shared_loader(loader.clone())
+			.with_save_policy(SavePolicy::OnUnload),
+	);
+	ctx.instances.get_mut(saved).unwrap().set_block(BlockPos::new(1, -60, 1), stone);
+	ctx.set_permission_level(alex, 4);
+	client.packets();
+
+	let chat = |client: &mut TestClient| -> Vec<String> {
+		client
+			.packets()
+			.into_iter()
+			.filter_map(|p| match p {
+				scaffolding_core::sandstone::protocol::packets::Packet::SystemChatMessage(m) => Some(format!("{:?}", m.content)),
+				_ => None,
+			})
+			.collect()
+	};
+	ctx.execute_command(CommandSender::Player(alex), "save-all");
+	let queued = chat(client);
+	assert_eq!(queued.len(), 1);
+	assert!(queued[0].contains("Saving the game"));
+	assert_eq!(loader.len(), 0, "the write is not complete yet");
+
+	testing::wait_for_saves(&mut ctx).await;
+	assert_eq!(loader.len(), 1);
+	let done = chat(client);
+	assert_eq!(done.len(), 1);
+	assert!(done[0].contains("Saved the game"));
+}

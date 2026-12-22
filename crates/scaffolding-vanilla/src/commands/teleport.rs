@@ -1,4 +1,4 @@
-use super::target::{command_origin, entity_location, one_entity, select};
+use super::target::{command_origin, entity_argument, entity_location, one_entity, select};
 use scaffolding_core::command::{ArgumentType, CommandNode, Commands, argument, literal};
 use scaffolding_core::entity::ai::{eye_height, yaw_of};
 use scaffolding_core::sandstone::game::command::Coordinates;
@@ -36,16 +36,6 @@ pub fn teleport_command(name: &str) -> CommandNode {
 				.then(location),
 		)
 		.requires_permission_or_level("scaffolding.command.teleport", 2)
-}
-
-fn entity_argument(name: &str, single: bool) -> CommandNode {
-	argument(
-		name,
-		ArgumentType::Entity {
-			single,
-		},
-	)
-	.suggests(|ctx, _, _| ctx.players.values().map(|p| p.name.clone()).collect())
 }
 
 fn to_entity(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
@@ -114,7 +104,7 @@ fn resolve_position(coordinates: &Coordinates, origin: Location) -> Vec3 {
 	Vec3::new(x, y, z)
 }
 
-fn angle(text: &str, base: f32) -> Result<f32, CommandError> {
+pub(super) fn angle(text: &str, base: f32) -> Result<f32, CommandError> {
 	let (text, offset) = match text.strip_prefix('~') {
 		Some("") => return Ok(base),
 		Some(text) => (text, base),

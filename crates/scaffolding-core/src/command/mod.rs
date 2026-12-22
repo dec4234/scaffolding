@@ -515,8 +515,16 @@ impl Commands {
 						predicate: true,
 					},
 				),
-				ty @ (ArgumentType::ResourceOrTagKey(_) | ArgumentType::ResourceOrTag(_)) => {
-					let id = g.add_typed_argument(parent, name, ResourceOrTagArgument(ty.parser()));
+				ty @ (ArgumentType::ResourceOrTagKey(_) | ArgumentType::ResourceOrTag(_) | ArgumentType::Resource(_)) => {
+					let tags = !matches!(ty, ArgumentType::Resource(_));
+					let id = g.add_typed_argument(
+						parent,
+						name,
+						ResourceOrTagArgument {
+							parser: ty.parser(),
+							tags,
+						},
+					);
 					if let Some(provider) = suggestions.take() {
 						self.resource_suggestions.insert(id, provider);
 					}
