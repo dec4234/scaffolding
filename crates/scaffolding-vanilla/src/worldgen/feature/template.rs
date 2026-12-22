@@ -307,6 +307,7 @@ mod tests {
 					},
 					sea_level: 63,
 					has_skylight: true,
+					fast_lava: false,
 					uncached_biome: &|_, _, _| 0,
 					random: None,
 					templates: Some(&templates),

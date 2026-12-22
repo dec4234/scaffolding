@@ -8,7 +8,10 @@
 //! # 1. Download the vanilla server jar (the SHA-1 is checked) and extract its worldgen data and
 //! #    its classes (the game jar and its libraries, for StageDump.java).
 //! cargo run -p scaffolding-testbeds --bin worldgen_reference -- fetch
-//! # 2. Run the vanilla server once for each reference seed and load the reference chunks. Then
+//! # 2. Run the vanilla server once for each reference seed and load the reference chunks, with
+//! #    `/tick freeze` (no ticks) and one background thread. A JFR recording gives the order of the
+//! #    chunk decorations (`chunk_order.txt`, from ChunkOrder.java), and the Nether comparison
+//! #    replays it, so each Nether row must be exact. Then
 //! #    run StageDump.java (no server) for the Overworld and Nether stage references and router probes.
 //! #    `--accept-eula` writes `eula=true`: you accept the Minecraft EULA (https://aka.ms/MinecraftEULA).
 //! cargo run -p scaffolding-testbeds --bin worldgen_reference -- generate --accept-eula
@@ -52,10 +55,10 @@ use scaffolding::vanilla::worldgen::feature::TerrainSource;
 use scaffolding::vanilla::worldgen::nether::NetherGenerator;
 use scaffolding::vanilla::worldgen::overworld::OverworldGenerator;
 use scaffolding::vanilla::worldgen::reference::{
-	BlockTags, DimensionReport, FOSSIL_STAGE_FILE, HeightmapRules, NETHER_LOOKUPS_FILE, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA,
-	STAGES_FILE, STRUCTURE_DUMP_JAVA, STRUCTURES_FILE, SeedReport, SpawnCheck, Stage, StageReference, StructureDumpDimension, check_biome_feature_data, check_density_function_data,
-	check_heightmap_tag_data, check_material_data, check_nether_data, check_noise_data, check_noise_settings_data, check_pool_data, check_spawn_target_data, check_structure_data,
-	compare_nether_probes, compare_probes, dimension_type, parse_probes, parse_structure_dump, read_reference_entities, try_line,
+	BlockTags, CHUNK_ORDER_FILE, CHUNK_ORDER_JAVA, DecorationOrder, DimensionReport, FOSSIL_STAGE_FILE, HeightmapRules, NETHER_LOOKUPS_FILE, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS,
+	ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, STRUCTURE_DUMP_JAVA, STRUCTURES_FILE, SeedReport, SpawnCheck, Stage, StageReference, StructureDumpDimension, check_biome_feature_data,
+	check_density_function_data, check_heightmap_tag_data, check_material_data, check_nether_data, check_noise_data, check_noise_settings_data, check_pool_data, check_spawn_target_data,
+	check_structure_data, compare_nether_probes, compare_probes, dimension_type, parse_probes, parse_structure_dump, read_reference_entities, try_line,
 };
 use scaffolding::vanilla::worldgen::seed::parse_seed;
 use scaffolding::vanilla::worldgen::structure::beardifier::Beardifier;
@@ -236,8 +239,10 @@ struct Server {
 impl Server {
 	fn start(java: &str, jar: &Path, dir: &Path) -> anyhow::Result<Self> {
 		let log = std::fs::File::create(dir.join("server-output.log"))?;
+		// One background thread: the server generates the chunks one step at a time, so the
+		// recorded order of the decorations is the order of their blocks.
 		let mut child = Command::new(java)
-			.args(["-Xms1G", "-Xmx3G", "-jar"])
+			.args(["-Xms1G", "-Xmx3G", "-Dmax.bg.threads=1", "-jar"])
 			.arg(jar)
 			.arg("--nogui")
 			.current_dir(dir)
@@ -309,6 +314,7 @@ fn complete_marker() -> String {
 	format!(
 		"{TARGET_VERSION}
 areas {}
+frozen, with the decoration order
 ",
 		sha1_hex(format!("{REFERENCE_AREAS:?}").as_bytes())
 	)
@@ -404,6 +410,15 @@ fn make_world(jar: &Path, dir: &Path, seed_text: &str, options: &Options) -> any
 
 	let mut server = Server::start(&options.java, jar, dir)?;
 	server.wait_for("Done (", Duration::from_secs(600))?;
+	// No ticks: lava does not flow, nylium and vines do not change, and the structure mobs stay
+	// where the generation put them. The chunks still load and generate.
+	server.command("tick freeze")?;
+	server.wait_for("frozen", Duration::from_secs(60))?;
+	// The JFR recording has an event for each generation step of each chunk (`ChunkOrder.java`).
+	let debug_dir = dir.join("debug");
+	let old_recordings = jfr_recordings(&debug_dir)?;
+	server.command("jfr start")?;
+	server.wait_for("JFR profiling started", Duration::from_secs(60))?;
 	for area in REFERENCE_AREAS {
 		let (x1, z1, x2, z2) = area.block_bounds();
 		server.command(&format!("execute in {} run forceload add {x1} {z1} {x2} {z2}", area.dimension))?;
@@ -425,13 +440,62 @@ fn make_world(jar: &Path, dir: &Path, seed_text: &str, options: &Options) -> any
 		println!("  {waiting} reference chunks are not finished yet");
 		std::thread::sleep(Duration::from_secs(3));
 	}
+	server.command("jfr stop")?;
+	server.wait_for("JFR profiling stopped", Duration::from_secs(120))?;
 	for key in [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER, DimensionKey::THE_END] {
 		server.command(&format!("execute in {key} run forceload remove all"))?;
 	}
 	server.stop()?;
+	let recording = jfr_recordings(&debug_dir)?
+		.into_iter()
+		.find(|path| !old_recordings.contains(path))
+		.context("the server wrote no JFR recording")?;
+	write_chunk_order(options, &recording, &dir.join(CHUNK_ORDER_FILE))?;
 	let _ = std::fs::remove_dir_all(dir.join("check"));
 	std::fs::write(&complete, complete_marker())?;
 	println!("  all reference chunks are finished");
+	Ok(())
+}
+
+/// The JFR recordings in the `debug` folder of a reference server.
+fn jfr_recordings(debug_dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
+	if !debug_dir.exists() {
+		return Ok(Vec::new());
+	}
+	let mut found = Vec::new();
+	for entry in std::fs::read_dir(debug_dir)? {
+		let path = entry?.path();
+		if path.extension().is_some_and(|e| e == "jfr") {
+			found.push(path);
+		}
+	}
+	found.sort();
+	Ok(found)
+}
+
+/// Run `ChunkOrder.java` (with the Java source launcher) on a JFR recording of the reference
+/// server, and remove the recording.
+fn write_chunk_order(options: &Options, recording: &Path, out: &Path) -> anyhow::Result<()> {
+	let tool = recording.with_file_name("ChunkOrder.java");
+	std::fs::write(&tool, CHUNK_ORDER_JAVA)?;
+	let status = Command::new(&options.java)
+		.arg(&tool)
+		.arg(recording)
+		.arg(out)
+		.status()
+		.with_context(|| format!("start `{}`", options.java))?;
+	if !status.success() || !out.exists() {
+		bail!("ChunkOrder failed for {}: {status}", recording.display());
+	}
+	std::fs::remove_file(recording)?;
+	let text = std::fs::read_to_string(out)?;
+	let nether = DecorationOrder::parse(&text, DimensionKey::THE_NETHER).map_err(|e| anyhow::anyhow!("{}: {e}", out.display()))?;
+	println!(
+		"  decoration order: {} Nether chunks on {} thread(s), {} overlapping pairs",
+		nether.chunks.len(),
+		nether.threads,
+		nether.overlaps.len()
+	);
 	Ok(())
 }
 
@@ -736,9 +800,16 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 			let dimension = dimension_type(key).expect("a vanilla dimension");
 			let seed = report.level_seed.or(report.parsed_seed).context("the reference world has no seed")?;
 			if key == DimensionKey::THE_NETHER && options.generator == "vanilla" {
-				let (dimension_report, probes) = compare_nether_stages(&dir, &storage, &dimension, seed, &rules, templates.clone())?;
+				let (dimension_report, probes, replayed) = compare_nether_stages(&dir, &storage, &dimension, seed, &rules, templates.clone())?;
+				if replayed {
+					println!("Seed `{seed_text}`: the Nether candidate replays the decoration order of the reference server");
+				}
+				// With the recorded decoration order and no ticks, each row must match.
 				nether_failed |= !probes.differences.is_empty()
 					|| dimension_report.stages.iter().any(|row| {
+						if replayed {
+							return !row.is_exact();
+						}
 						let minimum = NETHER_MINIMUM_ROWS.iter().find(|(name, _)| *name == row.name).map(|(_, minimum)| *minimum);
 						match minimum {
 							Some(minimum) => (row.matched as f64) < minimum * row.total as f64,
@@ -845,6 +916,10 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 	Ok(())
 }
 
+/// `NETHER_INFORMATIONAL_ROWS` and `NETHER_MINIMUM_ROWS` apply only to a reference world with no
+/// recorded decoration order (from an older testbed, with ticks). With a recorded order, each
+/// Nether row must be exact.
+///
 /// The Nether rows that can differ from vanilla for a correct candidate, so they do not fail the
 /// comparison. The reference server ticked the finished chunks, so the mobs moved and some died,
 /// and the blocks of the structure pieces can differ for the causes of
@@ -881,7 +956,7 @@ fn compare_nether_stages(
 	seed: i64,
 	rules: &HeightmapRules,
 	templates: Option<Arc<StructureTemplates>>,
-) -> anyhow::Result<(DimensionReport, ProbeCheck)> {
+) -> anyhow::Result<(DimensionReport, ProbeCheck, bool)> {
 	let (stages, probes) = load_stages(dir, dimension, seed)?.context("Nether stage references are required (run `stages`)")?;
 	let mut generator = NetherGenerator::new(seed, *dimension);
 	generator.set_structure_templates(templates.clone());
@@ -922,38 +997,27 @@ fn compare_nether_stages(
 		generator.fill_noise(FOSSIL_CHUNK, &mut from_starts, &generator.beardifier(FOSSIL_CHUNK));
 		report.compare_fossil_noise("structure starts", &plain, &adapted, &candidate_plain, &from_starts)?;
 	}
-	// The same chunks from new generators in other request orders. The features of neighbor
-	// chunks overlap, and the chunk that is decorated first sets the block first. The reference
-	// server generated the chunks on several threads, so its order is not known. A difference is
-	// a difference of the decoration order if one of these orders gives the vanilla block.
+	// The features of neighbor chunks overlap, and the chunk that is decorated first sets the
+	// block first. The reference server records its decoration order (`ChunkOrder.java`), and the
+	// candidate decorates the chunks in the same order. Then each block must be the same.
 	let chunks = stage_chunks(dimension.name);
-	let other_orders: Vec<HashMap<scaffolding::ChunkPos, Chunk>> = std::thread::scope(|scope| {
-		let workers: Vec<_> = request_orders(&chunks)
-			.into_iter()
-			.map(|order| {
-				let templates = templates.clone();
-				scope.spawn(move || {
-					let mut generator = NetherGenerator::new(seed, *dimension);
-					generator.set_structure_templates(templates);
-					if let Order::Decorate(decorations) = &order {
-						for pos in decorations {
-							generator.decorate_chunk(*pos);
-						}
-					}
-					order
-						.requests()
-						.into_iter()
-						.map(|pos| {
-							let mut chunk = Chunk::new(pos, dimension);
-							generator.generate(pos, &mut chunk);
-							(pos, chunk)
-						})
-						.collect::<HashMap<_, _>>()
-				})
-			})
-			.collect();
-		workers.into_iter().map(|w| w.join().unwrap_or_default()).collect()
-	});
+	let recorded = read_decoration_order(dir, dimension.name)?;
+	if let Some(order) = &recorded {
+		// The cache keeps every chunk: a chunk that the cache removes is restored with its
+		// neighbors decorated again in a fixed order, not in the recorded order.
+		generator.features_mut().set_cache_capacity(usize::MAX);
+		for pos in &order.chunks {
+			generator.decorate_chunk(*pos);
+		}
+	}
+	// Without a recorded order (a world of an older testbed), the same chunks from new generators
+	// in other request orders. A difference is a difference of the decoration order if one of
+	// these orders gives the vanilla block.
+	let other_orders: Vec<HashMap<scaffolding::ChunkPos, Chunk>> = if recorded.is_some() {
+		Vec::new()
+	} else {
+		other_order_chunks(&chunks, seed, dimension, &templates)
+	};
 	// The references of each finished vanilla chunk.
 	let region_dir = storage.region_dir(&DimensionKey::new(dimension.name));
 	let mut entity_totals = BTreeMap::new();
@@ -991,7 +1055,61 @@ fn compare_nether_stages(
 	}
 	report.compare_entity_totals(&entity_totals);
 	compare_structure_dump(dir, dimension.name, Some((generator.structures(), &generator as &dyn StructureSource)), &mut report)?;
-	Ok((report, probes))
+	Ok((report, probes, recorded.is_some()))
+}
+
+/// The chunks of the reference areas from new generators in the orders of `request_orders`, each
+/// order on its own thread.
+fn other_order_chunks(
+	chunks: &[scaffolding::ChunkPos],
+	seed: i64,
+	dimension: &scaffolding::instance::dimension::DimensionType,
+	templates: &Option<Arc<StructureTemplates>>,
+) -> Vec<HashMap<scaffolding::ChunkPos, Chunk>> {
+	std::thread::scope(|scope| {
+		let workers: Vec<_> = request_orders(chunks)
+			.into_iter()
+			.map(|order| {
+				let templates = templates.clone();
+				scope.spawn(move || {
+					let mut generator = NetherGenerator::new(seed, *dimension);
+					generator.set_structure_templates(templates);
+					if let Order::Decorate(decorations) = &order {
+						for pos in decorations {
+							generator.decorate_chunk(*pos);
+						}
+					}
+					order
+						.requests()
+						.into_iter()
+						.map(|pos| {
+							let mut chunk = Chunk::new(pos, dimension);
+							generator.generate(pos, &mut chunk);
+							(pos, chunk)
+						})
+						.collect::<HashMap<_, _>>()
+				})
+			})
+			.collect();
+		workers.into_iter().map(|w| w.join().unwrap_or_default()).collect()
+	})
+}
+
+/// The recorded decoration order of one level of a reference world, if the world has one. An
+/// order with decorations of near chunks at the same time cannot be replayed.
+fn read_decoration_order(dir: &Path, level: &str) -> anyhow::Result<Option<DecorationOrder>> {
+	let path = dir.join(CHUNK_ORDER_FILE);
+	if !path.exists() {
+		return Ok(None);
+	}
+	let order = DecorationOrder::parse(&std::fs::read_to_string(&path)?, level).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+	if order.chunks.is_empty() {
+		return Ok(None);
+	}
+	if let Some((a, b)) = order.overlaps.first() {
+		bail!("{}: the decorations of {a:?} and {b:?} ran at the same time, so the order is not known", path.display());
+	}
+	Ok(Some(order))
 }
 
 /// The chunks in an order from a seed (a Fisher-Yates shuffle with a fixed generator).

@@ -260,10 +260,9 @@ pub trait PieceOps {
 			return;
 		}
 		let state = rotate_state(mirror_state(state, base.mirror), base.rotation);
+		// Vanilla also schedules a fluid tick for a block with a fluid. The tick runs only when
+		// the level ticks the chunk, so the generated fluid does not flow yet.
 		region.set_block(wx, wy, wz, state);
-		if crate::worldgen::reference::has_fluid(region.block(wx, wy, wz)) {
-			region.schedule_fluid_tick(wx, wy, wz);
-		}
 		if is_shape_check_block(state) {
 			region.mark_post_processing(wx, wy, wz);
 		}

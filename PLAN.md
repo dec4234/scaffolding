@@ -89,28 +89,29 @@
 - Improve kick message delivery during packet floods.
 - See [PLAN2.md](PLAN2.md) and [TODO.md](TODO.md) for the extended backlog.
 
-# Nether generation differences
+# Nether generation
 
-The Nether generator for 26.3 matches vanilla exactly in the biome, noise, surface, and carver stages, the four heightmaps, the structure tries, starts, boxes, and references, and the block entity types, loot tables, and spawners. The finished chunks are not identical to the saved vanilla chunks. `worldgen_reference compare --generator vanilla --dimension the_nether` explains 99.7% (`12345`), 97.7% (`-8712331004995642117`), and 99.6% (`1808671882`) of the different blocks, and it fails below 97%. See [FEATURES.md](FEATURES.md) steps 4 to 6 for the full data.
+The Nether generator for 26.3 matches vanilla exactly. `worldgen_reference compare --generator vanilla --dimension the_nether` checks 236 chunks in each of the three reference seeds, and each row is exact: the biome, noise, surface, and carver stages, all block states of the finished chunks, the four heightmaps, the structure tries, starts, boxes, references, and piece blocks, the block entities with their loot tables and spawners, and the structure mobs with their block positions. Any difference fails the comparison. See [FEATURES.md](FEATURES.md) for the stages.
 
-## Differences that remain
+## How the comparison is exact
 
-- **Decoration order.** Most differences come from this cause. The features of a chunk can extend into its neighbors, and each feature reads the blocks that the features before it placed. `count_on_every_layer` counts floors from the top, so the hat of a huge fungus from a neighbor chunk moves the fungi below it. The result thus depends on the order in which chunks are decorated.
-  - Why it is difficult: the reference server decorates on many threads, and it also decorates three rings of chunks around each area for light. Thus its order is not known and is not repeatable. The testbed tries other orders (shuffles, sweeps, and request orders) and accepts a block if one order gives the vanilla block. These orders cannot cover all the orders that vanilla can use, so some fungi stay in other positions. The generator is not incorrect here. With the reverse order, the Scaffolding generator itself changes 133 blocks in 28 of 64 chunks.
-- **Vanilla ticks after generation.** The reference server ticks the chunks before they are saved. Lava from springs and lakes flows, covered nylium turns into netherrack, and vines grow. The comparison explains these blocks. It does not simulate the ticks.
-- **Mob positions.** The structure mobs (piglins, brutes, hoglins) move during the ticks on the reference server, so their positions do not match. The counts match over each bastion box, but the bridge bastion has one more piglin than vanilla.
-- **One red mushroom.** At `-294, 53, 261` in the seed `Scaffolding`, Scaffolding places a red mushroom in a structure piece and vanilla does not. This is the only unexplained block in the structure pieces (1 of 72). The cause is not known. It can be a decoration order effect that the tested orders do not reproduce, or a survival check difference.
+- **No ticks.** The reference server runs `/tick freeze` before it loads the reference chunks. Lava does not flow, nylium and vines do not change, and the mobs stay where the generation put them. The chunks still generate, and the postprocessing of each chunk still runs.
+- **The vanilla decoration order.** The features of neighbor chunks overlap, so the order of the decorations changes the blocks. The reference server runs with one background thread (`-Dmax.bg.threads=1`) and records a JFR event for each generation step of each chunk. `ChunkOrder.java` writes these steps to `chunk_order.txt`, and the comparison checks that no two decorations of near chunks ran at the same time. The candidate decorates the 820 Nether chunks in the same order, with a feature cache that keeps all chunks (a removed chunk is restored with its neighbors decorated again in a fixed order).
 
 ## Problems that were difficult to find (fixed)
 
+- **Scheduled fluid ticks.** Springs, the geode cracks, and structure pieces schedule a fluid tick in vanilla. The tick runs only when the level ticks the chunk, so a generated spring is a source that does not flow yet. Scaffolding ran these ticks in the postprocessing, so its springs flowed one block. Only the marked blocks of the terrain and the features get a postprocessing fluid tick.
+- **Fast lava.** In the Nether, lava looks 4 blocks for a hole and loses 1 level for each block (`LavaFluid.isFastLava`). The postprocessing used the Overworld lava.
+- **Mushroom light.** The postprocessing breaks a mushroom with a block light of 13 or more, unless it stands on a block of `overrides_mushroom_light_requirement`. Only a light source within 2 blocks can give 13, so the check looks only there.
+- **Soul sand and mud.** Their collision shape is lower than a full block, but they support other blocks as a full block (`getBlockSupportShape`). Fortress fences connect to soul sand, and mushrooms stand on it. With this fix and the mushroom light, the red mushroom at `-294, 53, 261` of the seed `Scaffolding` (the last unexplained block of the structure pieces) is correct.
 - **Biome ties in structure checks.** Vanilla's `RTree` keeps the last biome result of each thread, and that result decides an exact tie between two biomes. One fossil start in the seed `12345` had such a tie. The structure biome check now also keeps the last result of the thread.
 - **Fossil terrain adaptation.** Vanilla expands the fossil piece bounds by 24 blocks for `beard_thin`. Without this expansion, the noise near fossils was different.
 - **Plant survival.** In vanilla, a full cube block survives on any block, and a mushroom in a dimension with no skylight survives on any solid block. Scaffolding needed these rules to place the same plants as vanilla.
 - **Carver mask.** In 26.3, `nether_cave` is a `minecraft:cave` carver with its own configuration. The mask covers Y 1 to 120, skips only the `uncarvable` tag (bedrock), and uses the disabled aquifer: lava below Y 32 and air above it. Only surface rule lava gets marked for postprocessing.
 - **Level layout.** The 26.3 level layout keeps the Nether regions in `dimensions/minecraft/the_nether/region`, not in `DIM-1`.
 
-## Ideas to close the gaps
+## What remains
 
-- Run the reference server without ticks (for example, with `randomTickSpeed 0` and no mob AI) to remove the tick differences.
-- Record the chunk decoration order on the reference server and use it in the testbed.
-- Trace the red mushroom with `FeatureDump.java` on the chunks around `-294, 53, 261`.
+- The finished chunks depend on the decoration order, as in vanilla. A Scaffolding server decorates in the order of its requests, so a world is not the same block for block as a vanilla world of the same seed. Milestone 16 in [PLAN2.md](PLAN2.md) has the work to make the order fixed.
+- Scaffolding does not run the scheduled fluid ticks after the generation, so springs do not flow on a Scaffolding server.
+- The postprocessing has no sky light, so in the Overworld a mushroom does not break in bright light.

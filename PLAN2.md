@@ -16,7 +16,8 @@ show the purpose of Scaffolding. The other milestones can go in any order.
 ## 16: World generation follow-ups
 
 - Make feature output the same for all request orders and worker counts.
-- Close the Nether gaps that PLAN.md lists.
+- Done: the Nether gaps are closed. The Nether comparison replays the decoration order of the
+  frozen reference server, and all its rows are exact in the three seeds (see PLAN.md).
 
 ## 17: HTTP admin API (optional)
 

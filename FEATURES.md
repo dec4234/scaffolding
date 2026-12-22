@@ -287,3 +287,38 @@ reference areas, regenerate the saved vanilla chunks with the existing
 `generate` command after accepting the Minecraft EULA. Extend the existing
 `bench` command to select the Nether and report per-stage and finished-chunk
 costs alongside the Overworld baseline.
+
+## 7. Close the gaps
+
+- [x] Remove the vanilla ticks from the reference: the reference server runs
+  `/tick freeze` before it loads the reference chunks.
+- [x] Record the decoration order of the reference server and replay it. The
+  server runs with one background thread (`-Dmax.bg.threads=1`) and a JFR
+  recording (`/jfr start`). `ChunkOrder.java` writes the generation steps of
+  each chunk to `chunk_order.txt`, and `DecorationOrder` keeps the `features`
+  steps of the Nether and checks that no two decorations of near chunks ran at
+  the same time. The candidate decorates the chunks in this order, with a
+  feature cache that keeps all chunks.
+- [x] Find the cause of each difference that stays, and require exact rows.
+  [Chunk order tool](crates/scaffolding-vanilla/src/worldgen/testdata/ChunkOrder.java) · [Postprocessing](crates/scaffolding-vanilla/src/worldgen/feature/postprocess.rs)
+
+In each of the three seeds, the reference server decorated 820 Nether chunks,
+with no two near decorations at the same time. With the replayed order, 66
+blocks still differed. They had three causes, and each one was a difference
+from vanilla:
+
+- Springs, geode cracks, and structure pieces schedule a fluid tick, which runs
+  only when the level ticks. Scaffolding ran it in the postprocessing (38 lava
+  blocks). The postprocessing of the Nether also used the Overworld lava, not
+  the fast lava of the Nether.
+- The postprocessing did not break mushrooms with a block light of 13 or more,
+  and mushrooms did not stand on soul sand (14 blocks).
+- Soul sand and mud support other blocks as a full block, so fortress fences
+  connect to them (14 blocks).
+
+After these fixes, each row of the Nether comparison is exact in the three
+seeds, also the red mushroom at `-294, 53, 261` of the seed `Scaffolding` and
+the block positions of all structure mobs.
+With a recorded order, the comparison fails for any difference. A world of an
+older testbed has no recorded order, and the comparison then uses the other
+orders and the tick causes of step 5.

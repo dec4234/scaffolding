@@ -714,11 +714,9 @@ impl Piece {
 		self.generate_box(region, c, 5, 5, 5, 7, 5, 7, bricks, bricks, false);
 		self.generate_box(region, c, 6, 1, 6, 6, 4, 6, AIR, AIR, false);
 		self.place_block(region, bricks, 6, 0, 6, c);
+		// Vanilla also schedules a fluid tick for the lava. It runs only when the level ticks the
+		// chunk, so the generated lava does not flow yet.
 		self.place_block(region, st("minecraft:lava"), 6, 5, 6, c);
-		let (wx, wy, wz) = self.base.world_pos(6, 5, 6);
-		if c.is_inside(wx, wy, wz) {
-			region.schedule_fluid_tick(wx, wy, wz);
-		}
 	}
 
 	/// `CastleStalkRoom.postProcess`.

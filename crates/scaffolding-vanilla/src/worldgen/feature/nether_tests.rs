@@ -107,6 +107,7 @@ fn nether_features_match_vanilla() {
 			},
 			sea_level: dimension.sea_level,
 			has_skylight: dimension.has_skylight,
+			fast_lava: crate::worldgen::feature::fast_lava(&dimension),
 			uncached_biome: &|_, _, _| 0,
 			random: None,
 			templates: None,

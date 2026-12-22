@@ -182,13 +182,10 @@ impl Geode {
 					let provider = if shell >= filling {
 						&self.filling
 					} else if crack_points.is_some_and(|points| points.into_iter().map(|p| contribution(p, self.crack_point_offset)).sum::<f64>() >= crack) {
+						// Vanilla also schedules a fluid tick for each fluid next to the crack.
+						// These ticks run only when the level ticks the chunk, after the
+						// generation, so the fluids do not flow into the crack yet.
 						set_unless_protected(region, pos, AIR, &self.protected);
-						for face in ALL_FACES {
-							let (x, y, z) = relative(pos, face);
-							if Fluid::of(region.block(x, y, z)) != Fluid::Empty {
-								region.schedule_fluid_tick(x, y, z);
-							}
-						}
 						continue;
 					} else if shell >= inner {
 						let use_alternate = f64::from(random.next_float()) < self.alternate_chance;
@@ -549,6 +546,7 @@ mod tests {
 					},
 					sea_level: 63,
 					has_skylight: true,
+					fast_lava: false,
 					uncached_biome: &|_, _, _| 0,
 					random: None,
 					templates: None,

@@ -23,11 +23,11 @@ use super::{PostProcessPos, Region};
 use crate::blocks::{BlockReader, neighbor_update};
 use crate::worldgen::reference::has_fluid;
 use crate::worldgen::structure::processor::in_tag;
-use sandstone::protocol::game::world::block_physics::collision_shape;
+use sandstone::protocol::game::world::block_physics::{collision_shape, light_dampening, light_emission, light_occlusion};
 use sandstone::protocol::game::world::block_states::{AIR, LAVA, STONE, WATER};
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
 use scaffolding_core::ChunkPos;
-use scaffolding_core::instance::block::{BlockPos, block_info, block_name, default_state, is_air, property, with_property};
+use scaffolding_core::instance::block::{ALL_FACES, BlockPos, block_info, block_name, default_state, is_air, property, with_property};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -195,8 +195,8 @@ impl FluidState {
 	}
 }
 
-/// The settings of one flowing fluid in the overworld (`WaterFluid` and `LavaFluid`, no fast
-/// lava, the default source conversion game rules: water yes, lava no).
+/// The settings of one flowing fluid (`WaterFluid` and `LavaFluid`, with the default source
+/// conversion game rules: water yes, lava no).
 struct Fluid {
 	kind: Kind,
 	slope_find_distance: i32,
@@ -215,6 +215,14 @@ const LAVA_FLUID: Fluid = Fluid {
 	kind: Kind::Lava,
 	slope_find_distance: 2,
 	drop_off: 2,
+	converts_to_source: false,
+};
+
+/// Lava where it flows fast (`LavaFluid.isFastLava`, the Nether).
+const FAST_LAVA_FLUID: Fluid = Fluid {
+	kind: Kind::Lava,
+	slope_find_distance: 4,
+	drop_off: 1,
 	converts_to_source: false,
 };
 
@@ -297,9 +305,11 @@ fn can_pass_through_wall(direction: BlockFace, from: i32, to: i32) -> bool {
 }
 
 impl Fluid {
-	fn for_kind(kind: Kind) -> Option<&'static Fluid> {
+	/// The settings of a fluid. With `fast_lava` (the Nether), lava has the settings of water.
+	fn for_kind(kind: Kind, fast_lava: bool) -> Option<&'static Fluid> {
 		match kind {
 			Kind::Water => Some(&WATER_FLUID),
+			Kind::Lava if fast_lava => Some(&FAST_LAVA_FLUID),
 			Kind::Lava => Some(&LAVA_FLUID),
 			Kind::Empty => None,
 		}
@@ -449,7 +459,7 @@ fn face_order(face: BlockFace) -> u8 {
 impl Writer<'_, '_> {
 	/// `FlowingFluid.tick`.
 	fn fluid_tick(&mut self, pos: Pos, mut state: i32, mut fluid: FluidState) {
-		let Some(kind) = Fluid::for_kind(fluid.kind) else { return };
+		let Some(kind) = Fluid::for_kind(fluid.kind, self.region.fast_lava) else { return };
 		if !fluid.source {
 			let new = kind.new_liquid(self, pos, self.block(pos));
 			if new.kind == Kind::Empty {
@@ -597,8 +607,21 @@ pub(crate) fn update_from_neighbour_shapes(region: &Region, (x, y, z): Pos, stat
 	}
 	match block_name(state) {
 		Some("minecraft:glow_lichen" | "minecraft:sculk_vein" | "minecraft:resin_clump") => multiface_update(region, (x, y, z), state),
-		// The mushrooms need the light level, which Scaffolding does not have here.
-		Some("minecraft:brown_mushroom" | "minecraft:red_mushroom") => state,
+		// `MushroomBlock.canSurvive`: on a block of `overrides_mushroom_light_requirement`, or on a
+		// solid block with a raw brightness below 13. Scaffolding has no sky light here, so in a
+		// dimension with skylight the mushroom stays. Without skylight, the brightness is the block
+		// light, and only the light sources within 2 blocks can give 13 or more.
+		Some("minecraft:brown_mushroom" | "minecraft:red_mushroom") => {
+			let below = region.block(x, y - 1, z);
+			let survives = region.has_skylight()
+				|| in_tag("minecraft:overrides_mushroom_light_requirement", below)
+				|| (near_block_light(region, (x, y, z)) < 13 && crate::worldgen::structure::piece::is_solid_render(below));
+			if survives {
+				state
+			} else {
+				AIR
+			}
+		}
 		_ if is_plant(state) && !can_survive(state, region, (x, y, z)) => {
 			if FluidState::of(state).kind == Kind::Water && property(state, "waterlogged").is_some() {
 				WATER
@@ -608,6 +631,50 @@ pub(crate) fn update_from_neighbour_shapes(region: &Region, (x, y, z): Pos, stat
 		}
 		_ => state,
 	}
+}
+
+/// The block light at a block from the light sources at most 2 steps away, as the vanilla light
+/// engine spreads it: each step into a block costs the light dampening of that block (at least
+/// 1), and no light goes between two faces that together cover the whole face. Each step costs at
+/// least 1 and a source gives at most 15, so a source 3 or more steps away gives 12 or less. The
+/// result is thus exact if it is 13 or more.
+fn near_block_light(region: &Region, pos: Pos) -> u8 {
+	let block = |p: Pos| region.block(p.0, p.1, p.2);
+	let emission = |state: i32| light_emission(state).unwrap_or(0);
+	let cost = |state: i32| light_dampening(state).unwrap_or(15).max(1);
+	let target = block(pos);
+	let mut level = emission(target);
+	for face in ALL_FACES {
+		let near = relative(pos, face);
+		let near_state = block(near);
+		if light_occludes(near_state, target, opposite(face)) {
+			continue;
+		}
+		let mut near_level = emission(near_state);
+		for far_face in ALL_FACES {
+			let far = relative(near, far_face);
+			if far == pos {
+				continue;
+			}
+			let far_state = block(far);
+			if !light_occludes(far_state, near_state, opposite(far_face)) {
+				near_level = near_level.max(emission(far_state).saturating_sub(cost(near_state)));
+			}
+		}
+		level = level.max(near_level.saturating_sub(cost(target)));
+	}
+	level
+}
+
+/// `LightEngine.shapeOccludes`: light cannot go from `from` to `to` in the direction `direction`
+/// if the face of `from` toward `to` and the opposite face of `to` together cover all of it.
+/// Only the blocks that use their shape for light (slabs, stairs) have faces.
+fn light_occludes(from: i32, to: i32, direction: BlockFace) -> bool {
+	let (Some(from_faces), Some(to_faces)) = (light_occlusion(from), light_occlusion(to)) else {
+		return false;
+	};
+	let (a, b) = (&from_faces[face_order(direction) as usize], &to_faces[face_order(opposite(direction)) as usize]);
+	a.iter().zip(b).all(|(a, b)| a | b == u64::MAX)
 }
 
 /// The plants whose shape update is the survival check of `VegetationBlock` and its subtypes.

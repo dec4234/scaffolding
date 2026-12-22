@@ -357,6 +357,12 @@ fn post_process_offset(state: i32) -> Option<i32> {
 /// biome ID.
 pub type UncachedBiome<'a> = &'a dyn Fn(i32, i32, i32) -> i32;
 
+/// Lava flows fast in a dimension (vanilla `isFastLava`, the environment attribute
+/// `fast_lava`): only the Nether.
+pub(crate) fn fast_lava(dimension: &DimensionType) -> bool {
+	dimension.name == DimensionType::THE_NETHER.name
+}
+
 /// The `WorldGenRegion` of one chunk: the chunk and its 8 neighbors.
 pub struct Region<'a> {
 	center: ChunkPos,
@@ -372,6 +378,9 @@ pub struct Region<'a> {
 	/// The dimension has skylight. Without it, the unlit chunks of the decoration have a raw
 	/// brightness of 0.
 	has_skylight: bool,
+	/// Lava flows fast (vanilla `isFastLava`, the Nether): it flows 4 blocks to find a hole, and
+	/// it loses 1 level for each block, not 2.
+	fast_lava: bool,
 	uncached_biome: UncachedBiome<'a>,
 	random: Option<Random>,
 	/// The structure templates for the template features, if the generator has them.
@@ -502,12 +511,6 @@ impl Region<'_> {
 			}
 			self.mark_post_processing(x, y + dy, z);
 		}
-	}
-
-	/// Vanilla `scheduleTick` for the fluid at a block, with no delay. Scaffolding has no scheduled
-	/// ticks during the generation, so the block gets one fluid tick in the postprocessing.
-	pub fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32) {
-		self.mark_post_processing(x, y, z);
 	}
 
 	/// The block entity at a block, if its chunk is in the region.
@@ -897,6 +900,7 @@ impl FeatureStage {
 			context: self.context,
 			sea_level: self.dimension.sea_level,
 			has_skylight: self.dimension.has_skylight,
+			fast_lava: fast_lava(&self.dimension),
 			uncached_biome: &uncached,
 			random: None,
 			templates: source.structure_templates(),
@@ -1056,6 +1060,7 @@ impl FeatureStage {
 			context: self.context,
 			sea_level: self.dimension.sea_level,
 			has_skylight: self.dimension.has_skylight,
+			fast_lava: fast_lava(&self.dimension),
 			uncached_biome: &uncached,
 			random: None,
 			templates: source.structure_templates(),

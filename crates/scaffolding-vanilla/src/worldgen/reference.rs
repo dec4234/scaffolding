@@ -1414,6 +1414,69 @@ pub const STRUCTURE_DUMP_JAVA: &str = include_str!("testdata/StructureDump.java"
 /// The name of the file that `StructureDump.java` writes.
 pub const STRUCTURES_FILE: &str = "structures.txt";
 
+/// The source of `ChunkOrder.java`, which the testbed runs with the Java source launcher to read
+/// the chunk generation steps from the JFR recording of the reference server.
+pub const CHUNK_ORDER_JAVA: &str = include_str!("testdata/ChunkOrder.java");
+
+/// The name of the file that `ChunkOrder.java` writes, in the folder of the seed.
+pub const CHUNK_ORDER_FILE: &str = "chunk_order.txt";
+
+/// The decoration order of one level of the reference server, from `ChunkOrder.java`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DecorationOrder {
+	/// The chunks in the order in which their `features` step started.
+	pub chunks: Vec<ChunkPos>,
+	/// The pairs of decorations of near chunks (with overlapping 3 x 3 regions) that ran at the
+	/// same time. If this is not empty, the order of their blocks is not known.
+	pub overlaps: Vec<(ChunkPos, ChunkPos)>,
+	/// The number of threads that ran the decorations.
+	pub threads: usize,
+}
+
+impl DecorationOrder {
+	/// Parse the output of `ChunkOrder.java` for one level (such as `minecraft:the_nether`).
+	/// Each line is `<level> <status> <x> <z> <thread> <start ns> <end ns>`, sorted by start.
+	pub fn parse(text: &str, level: &str) -> Result<Self, String> {
+		let mut steps = Vec::new();
+		let mut threads = BTreeSet::new();
+		for (number, line) in text.lines().enumerate() {
+			if line.starts_with('#') || line.trim().is_empty() {
+				continue;
+			}
+			let parts: Vec<&str> = line.split_whitespace().collect();
+			let [line_level, status, x, z, thread, start, end] = parts[..] else {
+				return Err(format!("line {}: expected 7 fields, got {}", number + 1, parts.len()));
+			};
+			// The status is `features` or `minecraft:features`.
+			if line_level != level || status.trim_start_matches("minecraft:") != "features" {
+				continue;
+			}
+			let number_of = |text: &str| text.parse::<i64>().map_err(|e| format!("line {}: `{text}`: {e}", number + 1));
+			let pos = ChunkPos::new(number_of(x)? as i32, number_of(z)? as i32);
+			threads.insert(number_of(thread)?);
+			steps.push((pos, number_of(start)?, number_of(end)?));
+		}
+		let mut overlaps = Vec::new();
+		for (i, (a, a_start, a_end)) in steps.iter().enumerate() {
+			for (b, b_start, _) in &steps[i + 1..] {
+				// The steps are sorted by start, so the next ones start after `a_end` if none of
+				// them ran with `a`.
+				if b_start >= a_end {
+					break;
+				}
+				if b_start >= a_start && (a.x - b.x).abs() <= 2 && (a.z - b.z).abs() <= 2 {
+					overlaps.push((*a, *b));
+				}
+			}
+		}
+		Ok(Self {
+			chunks: steps.into_iter().map(|(pos, _, _)| pos).collect(),
+			overlaps,
+			threads: threads.len(),
+		})
+	}
+}
+
 /// The vanilla structure data of one dimension from `StructureDump.java`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StructureDumpDimension {
@@ -2973,6 +3036,23 @@ mod tests {
 	use super::*;
 	use sandstone::protocol::game::world::block_states::{AIR, BEDROCK, GRASS_BLOCK, OAK_LEAVES, STONE, WATER};
 	use scaffolding_core::instance::generator::{ChunkGenerator, FlatGenerator, FlatLayer, biome_id};
+
+	#[test]
+	fn decoration_order_keeps_the_features_of_one_level() {
+		let text = "# ChunkOrder 6 steps\n\
+			minecraft:the_nether minecraft:carvers 0 0 72 0 10\n\
+			minecraft:the_nether minecraft:features 1 0 72 20 30\n\
+			minecraft:overworld minecraft:features 5 5 72 30 40\n\
+			minecraft:the_nether minecraft:features -1 2 72 40 50\n\
+			minecraft:the_nether minecraft:features 0 0 63 45 55\n\
+			minecraft:the_nether minecraft:features 9 9 63 46 47\n";
+		let order = DecorationOrder::parse(text, "minecraft:the_nether").unwrap();
+		assert_eq!(order.chunks, vec![ChunkPos::new(1, 0), ChunkPos::new(-1, 2), ChunkPos::new(0, 0), ChunkPos::new(9, 9)]);
+		assert_eq!(order.threads, 2);
+		// (-1, 2) and (0, 0) ran at the same time and are near. (9, 9) is far from both.
+		assert_eq!(order.overlaps, vec![(ChunkPos::new(-1, 2), ChunkPos::new(0, 0))]);
+		assert!(DecorationOrder::parse("minecraft:the_nether minecraft:features 0 0\n", "minecraft:the_nether").is_err());
+	}
 
 	fn tags() -> BlockTags {
 		let mut tags = BlockTags::default();

@@ -175,30 +175,40 @@ fn shape(state: i32) -> &'static [[f64; 6]] {
 	collision_shape(state).unwrap_or(FULL)
 }
 
+/// The shape that supports other blocks (vanilla `getBlockSupportShape`): the collision shape,
+/// except for soul sand and mud. Their collision shape is lower than a full block, but they
+/// support other blocks as a full block, so a fence connects to them and a torch hangs on them.
+fn support_shape(state: i32) -> &'static [[f64; 6]] {
+	match crate::instance::block::block_name(state) {
+		Some("minecraft:soul_sand" | "minecraft:mud") => FULL,
+		_ => shape(state),
+	}
+}
+
 /// True if the collision shape of `state` is one full block (vanilla
 /// `isCollisionShapeFullBlock`).
 pub fn is_full_block(state: i32) -> bool {
 	shape(state) == FULL
 }
 
-/// True if the collision shape of `state` touches the whole `face` (vanilla `isFaceSturdy`). A
+/// True if the support shape of `state` touches the whole `face` (vanilla `isFaceSturdy`). A
 /// torch, a sign or a button can hang on a sturdy face, and a fence connects to it.
 pub fn is_face_sturdy(state: i32, face: BlockFace) -> bool {
 	face_covers(state, face, [0.0, 0.0, 1.0, 1.0])
 }
 
-/// True if the collision shape of `state` touches the center of `face` (vanilla
+/// True if the support shape of `state` touches the center of `face` (vanilla
 /// `canSupportCenter`). A standing torch or a lantern needs this.
 pub fn can_support_center(state: i32, face: BlockFace) -> bool {
 	face_covers(state, face, [7.0 / 16.0, 7.0 / 16.0, 9.0 / 16.0, 9.0 / 16.0])
 }
 
-/// True if the collision shape of `state` touches all of `region` on `face`. `region` is
+/// True if the support shape of `state` touches all of `region` on `face`. `region` is
 /// `[min_a, min_b, max_a, max_b]` from 0 to 1, where `(a, b)` is `(x, z)` for the top and the
 /// bottom, `(x, y)` for north and south, and `(z, y)` for west and east. The check uses points
 /// 1/16 block apart, the size of one pixel.
 pub fn face_covers(state: i32, face: BlockFace, region: [f64; 4]) -> bool {
-	let boxes = shape(state);
+	let boxes = support_shape(state);
 	if boxes.is_empty() {
 		return false;
 	}

@@ -86,8 +86,9 @@ impl Spring {
 		if states.clone().filter(|&state| self.valid_blocks.contains(state)).count() != self.rock_count || states.filter(|&state| is_air(state)).count() != self.hole_count {
 			return false;
 		}
+		// Vanilla also schedules a fluid tick here. The tick runs only when the level ticks the
+		// chunk, so the generated spring is a source that does not flow yet.
 		region.set_block(x, y, z, self.state);
-		region.schedule_fluid_tick(x, y, z);
 		true
 	}
 }
