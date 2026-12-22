@@ -237,6 +237,12 @@ pub(crate) fn tick(ai: &mut Ai, s: &MobState) {
 		let st = st.clone();
 		send_data(ai, &st);
 	}
+	// A villager that was saved while it slept wakes up when it cannot go on with its sleep (it is
+	// day, its bed is gone, or another goal walks it). Else it walks around in the sleeping pose.
+	// While the `Sleep` goal sleeps, it holds the move flag and stops the navigator.
+	if s.sleeping && (!Sleep::wants(ai) || Sleep::bed(ai).is_none() || !ai.mob.navigator.is_done()) {
+		wake_up(ai);
+	}
 	if s.timer > 0 {
 		if let Some(st) = state_mut(ai) {
 			st.timer -= 1;
@@ -432,36 +438,66 @@ impl Sleep {
 		if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
 			let (yaw, pitch) = (e.yaw(), e.pitch());
 			e.teleport(Vec3::new(bed.x as f64 + 0.5, bed.y as f64 + 0.6875, bed.z as f64 + 0.5), yaw, pitch);
-			e.set_velocity(Vec3::default());
 			e.metadata_mut().set(scaffolding_core::entity::meta::index::POSE, MetadataValue::Pose(Pose::Sleeping));
 			e.metadata_mut().set(
 				scaffolding_core::entity::meta::index::SLEEPING_POSITION,
 				MetadataValue::OptionalPosition(PrefixedOptional::new(Some(Position::new(bed.x as i64, bed.y as i64, bed.z as i64)))),
 			);
 		}
+		hold_still(ai);
 	}
 
 	fn wake_up(&mut self, ai: &mut Ai) {
-		if !self.sleeping {
-			return;
-		}
 		self.sleeping = false;
-		let bed = Self::bed(ai);
-		if let Some(bed) = bed {
-			Self::set_occupied(ai, bed, false);
+		wake_up(ai);
+	}
+}
+
+/// A sleeping villager does not move and other entities do not push it (vanilla
+/// `LivingEntity.isImmobile` and `isPushable`).
+fn hold_still(ai: &mut Ai) {
+	ai.stop_walking();
+	if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
+		e.set_velocity(Vec3::default());
+		if let Some(p) = e.physics_mut() {
+			p.pushable = false;
 		}
-		if let Some(st) = state_mut(ai) {
-			st.sleeping = false;
+	}
+}
+
+/// Wake a sleeping villager: free its bed, stand it up next to the bed, and let other entities
+/// push it again. The bed is the one in the sleeping position, so that a villager that was saved
+/// while it slept also wakes up correctly. Does nothing if the villager does not sleep.
+fn wake_up(ai: &mut Ai) {
+	let Some(s) = state(ai) else { return };
+	let slept_at = ai.ctx.entities.get(ai.entity).and_then(|e| match e.metadata().get(scaffolding_core::entity::meta::index::SLEEPING_POSITION) {
+		Some(MetadataValue::OptionalPosition(p)) => p.value().map(|p| BlockPos::new(p.x() as i32, p.y() as i32, p.z() as i32)),
+		_ => None,
+	});
+	let posed = ai.ctx.entities.get(ai.entity).is_some_and(|e| e.metadata().pose() == Pose::Sleeping);
+	if !s.sleeping && !posed && slept_at.is_none() {
+		return;
+	}
+	let bed = slept_at.or_else(|| Sleep::bed(ai));
+	if let Some(bed) = bed
+		&& is_bed_head(ai, bed)
+	{
+		Sleep::set_occupied(ai, bed, false);
+	}
+	if let Some(st) = state_mut(ai) {
+		st.sleeping = false;
+	}
+	let stand = bed.and_then(|b| (0..8).find_map(|i| standable(ai, b.x + [1, -1, 0, 0, 1, -1, 1, -1][i], b.y, b.z + [0, 0, 1, -1, 1, 1, -1, -1][i], 1)));
+	if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
+		e.metadata_mut().set(scaffolding_core::entity::meta::index::POSE, MetadataValue::Pose(Pose::Standing));
+		e.metadata_mut()
+			.set(scaffolding_core::entity::meta::index::SLEEPING_POSITION, MetadataValue::OptionalPosition(PrefixedOptional::new(None)));
+		if let Some(p) = e.physics_mut() {
+			p.pushable = true;
 		}
-		let stand = bed.and_then(|b| (0..8).find_map(|i| standable(ai, b.x + [1, -1, 0, 0, 1, -1, 1, -1][i], b.y, b.z + [0, 0, 1, -1, 1, 1, -1, -1][i], 1)));
-		if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
-			e.metadata_mut().set(scaffolding_core::entity::meta::index::POSE, MetadataValue::Pose(Pose::Standing));
-			e.metadata_mut()
-				.set(scaffolding_core::entity::meta::index::SLEEPING_POSITION, MetadataValue::OptionalPosition(PrefixedOptional::new(None)));
-			if let Some(stand) = stand {
-				let (yaw, pitch) = (e.yaw(), e.pitch());
-				e.teleport(stand, yaw, pitch);
-			}
+		if let Some(stand) = stand {
+			let (yaw, pitch) = (e.yaw(), e.pitch());
+			e.teleport(stand, yaw, pitch);
 		}
 	}
 }
@@ -481,8 +517,11 @@ impl Goal for Sleep {
 
 	fn start(&mut self, ai: &mut Ai) {
 		self.ticks = 0;
-		self.sleeping = false;
-		if let Some(bed) = Self::bed(ai) {
+		// A villager that was saved while it slept goes on with its sleep.
+		self.sleeping = state(ai).is_some_and(|s| s.sleeping);
+		if !self.sleeping
+			&& let Some(bed) = Self::bed(ai)
+		{
 			ai.walk_to_new(Vec3::new(bed.x as f64 + 0.5, bed.y as f64, bed.z as f64 + 0.5), 0.5);
 		}
 	}
@@ -491,10 +530,7 @@ impl Goal for Sleep {
 		self.ticks += 1;
 		let Some(bed) = Self::bed(ai) else { return };
 		if self.sleeping {
-			ai.stop_walking();
-			if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
-				e.set_velocity(Vec3::default());
-			}
+			hold_still(ai);
 			return;
 		}
 		let p = ai.position();

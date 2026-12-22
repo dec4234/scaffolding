@@ -5,7 +5,7 @@ use super::*;
 use crate::survival::SurvivalPlugin;
 use scaffolding_core::entity::ai::Random;
 use scaffolding_core::entity::damage::{DamageSource, DamageType};
-use scaffolding_core::entity::meta::EntityFlag;
+use scaffolding_core::entity::meta::{EntityFlag, Pose};
 use scaffolding_core::instance::dimension::DimensionType;
 use scaffolding_core::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding_core::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, STONE};
@@ -1259,9 +1259,58 @@ fn a_villager_takes_a_job_and_sleeps_in_its_bed() {
 	let bed = w.ctx.instances.get(w.instance).unwrap().get_block(head).unwrap();
 	assert_eq!(property(bed, "occupied"), Some("true"));
 
+	// Other entities do not push it out of the bed.
+	w.ticks(2);
+	let before = w.ctx.entities.get(villager).unwrap().position();
+	let other = w.spawn(MobKind::Villager, before.x + 0.2, before.z);
+	w.ticks(40);
+	let after = w.ctx.entities.get(villager).unwrap().position();
+	assert!((after.x - before.x).abs() < 1e-6 && (after.z - before.z).abs() < 1e-6, "a sleeping villager does not move: {before:?} -> {after:?}");
+	w.ctx.remove_entity(other);
+
 	w.ctx.instances.get_mut(w.instance).unwrap().time_mut().set_time_of_day(100);
 	w.ticks(5);
 	assert!(!mob_state(&w.ctx, villager).unwrap().sleeping, "it wakes up in the morning");
+	let bed = w.ctx.instances.get(w.instance).unwrap().get_block(head).unwrap();
+	assert_eq!(property(bed, "occupied"), Some("false"));
+	let e = w.ctx.entities.get(villager).unwrap();
+	assert_eq!(e.metadata().pose(), Pose::Standing);
+	assert!(e.physics().unwrap().pushable, "it can be pushed again");
+}
+
+#[test]
+fn a_villager_saved_while_it_sleeps_wakes_up_in_the_day() {
+	use scaffolding_core::instance::block::{property, with_property};
+	use scaffolding_core::sandstone::protocol::game::world::block_states::RED_BED;
+
+	let mut w = World::new();
+	let head = BlockPos::new(8, FLOOR as i32, 3);
+	{
+		let world = w.ctx.instances.get_mut(w.instance).unwrap();
+		world.time_mut().set_time_of_day(13000);
+		world.set_block(head, with_property(RED_BED, "part", "head").unwrap());
+		world.set_block(BlockPos::new(8, FLOOR as i32, 4), RED_BED);
+	}
+	let villager = w.spawn(MobKind::Villager, 6.5, 0.5);
+	let mut slept = false;
+	for _ in 0..800 {
+		w.ticks(1);
+		if mob_state(&w.ctx, villager).unwrap().sleeping {
+			slept = true;
+			break;
+		}
+	}
+	assert!(slept, "the villager sleeps at night");
+
+	// A reload gives the villager new goals, but the state and the metadata stay.
+	let state = mob_state(&w.ctx, villager).unwrap().clone();
+	w.ctx.entities.get_mut(villager).unwrap().set_behavior(mob_ai(&state));
+	w.ctx.instances.get_mut(w.instance).unwrap().time_mut().set_time_of_day(3000);
+	w.ticks(5);
+	assert!(!mob_state(&w.ctx, villager).unwrap().sleeping, "it wakes up");
+	let e = w.ctx.entities.get(villager).unwrap();
+	assert_eq!(e.metadata().pose(), Pose::Standing, "it does not walk around in the sleeping pose");
+	assert!(e.physics().unwrap().pushable);
 	let bed = w.ctx.instances.get(w.instance).unwrap().get_block(head).unwrap();
 	assert_eq!(property(bed, "occupied"), Some("false"));
 }
