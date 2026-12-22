@@ -186,9 +186,12 @@ impl Goal for MobTick {
 			MobKind::Creeper => tick_creeper(ai, &s),
 			MobKind::ZombieVillager => tick_cure(ai, &s),
 			MobKind::Zombie | MobKind::Husk => tick_drowning(ai, &s),
-			MobKind::Drowned => tick_drowned(ai),
+			MobKind::Drowned => super::water::tick_drowned(ai),
 			MobKind::Witch => tick_witch(ai, &s),
-			_ => {}
+			MobKind::Squid | MobKind::Cod | MobKind::Salmon => super::water::tick_water_animal(ai, &s),
+			MobKind::Villager | MobKind::WanderingTrader => super::villager::tick(ai, &s),
+			MobKind::SnowGolem => super::golem::tick_snow_golem(ai),
+			_ => super::passive::tick(ai, &s),
 		}
 	}
 }
@@ -268,17 +271,6 @@ fn tick_drowning(ai: &mut Ai, s: &MobState) {
 	}
 	if water_ticks >= DROWNING_TICKS {
 		set_meta(ai, index::ZOMBIE_DROWNED_CONVERSION, MetadataValue::Boolean(true));
-	}
-}
-
-/// A drowned in water swims up to a target that is higher (vanilla `DrownedMoveControl`).
-fn tick_drowned(ai: &mut Ai) {
-	let Some(target) = ai.target() else { return };
-	let Some((_, t)) = ai.ctx.position_of(target) else { return };
-	let Some(e) = ai.ctx.entities.get_mut(ai.entity) else { return };
-	if e.physics().is_some_and(|p| p.in_water()) && t.y > e.position().y + 0.5 {
-		let v = e.velocity();
-		e.set_velocity(Vec3::new(v.x, v.y.max(0.0) + 0.04, v.z));
 	}
 }
 
@@ -665,6 +657,13 @@ impl Breed {
 				st.love = 0;
 				st.love_cause = None;
 			}
+		}
+		if matches!(s.kind, MobKind::Turtle | MobKind::Frog) {
+			// A turtle or a frog lays eggs (`passive`) in place of a baby.
+			if let Some(st) = state_mut(ai) {
+				st.has_egg = true;
+			}
+			return;
 		}
 		let (instance, p) = (ai.instance(), ai.position());
 		let baby = create_baby(s.kind, p);

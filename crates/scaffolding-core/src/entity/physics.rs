@@ -225,6 +225,13 @@ impl Physics {
 				physics.step_height = 0.0;
 				physics.pushable = false;
 			}
+			"llama_spit" => {
+				physics.gravity = 0.06;
+				physics.vertical_drag = 0.99;
+				physics.horizontal_drag = 0.99;
+				physics.step_height = 0.0;
+				physics.pushable = false;
+			}
 			_ if name.ends_with("minecart") || name.ends_with("boat") || name.ends_with("raft") => {
 				physics.gravity = 0.04;
 				physics.vertical_drag = 0.95;

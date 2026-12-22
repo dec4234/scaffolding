@@ -23,6 +23,8 @@ enum Kind {
 	Pearl,
 	SplashPotion,
 	LingeringPotion,
+	/// The spit of a llama (1 damage).
+	Spit,
 }
 
 struct Flight {
@@ -73,6 +75,20 @@ pub fn throw_potion(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity
 	launch_from_mob(ctx, owner, Kind::SplashPotion, item.copy_with_count(1), from, velocity, 0.0)
 }
 
+/// Throw a snowball from a mob (a snow golem): a `snowball` entity at `from` with the velocity
+/// `velocity`. Like a snowball of a player, it does 3 damage to a blaze and none to other mobs.
+#[cfg(feature = "mobs")]
+pub fn throw_snowball(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity: Vec3) -> Option<EntityId> {
+	launch_from_mob(ctx, owner, Kind::Snowball, ItemStack::of("snowball")?, from, velocity, 0.0)
+}
+
+/// Spit from a llama: a `llama_spit` entity at `from` with the velocity `velocity` that does 1
+/// damage on a hit (vanilla `LlamaSpit`).
+#[cfg(feature = "mobs")]
+pub fn spit(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity: Vec3) -> Option<EntityId> {
+	launch_from_mob(ctx, owner, Kind::Spit, ItemStack::of("snowball")?, from, velocity, 1.0)
+}
+
 /// Throw a trident from a mob (a drowned): a `trident` entity at `from` with the velocity
 /// `velocity` that does `damage` on a hit. A trident from a mob does not drop as an item.
 #[cfg(feature = "mobs")]
@@ -86,6 +102,8 @@ fn launch_from_mob(ctx: &mut GameContext, owner: EntityId, kind: Kind, item: Ite
 		Kind::Arrow => "arrow",
 		Kind::Trident => "trident",
 		Kind::SplashPotion => "splash_potion",
+		Kind::Snowball => "snowball",
+		Kind::Spit => "llama_spit",
 		_ => return None,
 	};
 	let instance = ctx.entities.get(owner)?.instance();
@@ -99,7 +117,7 @@ fn launch_from_mob(ctx: &mut GameContext, owner: EntityId, kind: Kind, item: Ite
 		.with_data(network_id)
 		.with_physics(Physics::for_type(ty).with_pushable(false).with_step_height(0.0));
 	entity.set_velocity(velocity);
-	if kind == Kind::SplashPotion {
+	if matches!(kind, Kind::SplashPotion | Kind::Snowball) {
 		entity.metadata_mut().set(THROWN_ITEM, MetadataValue::Slot(item.to_slot()));
 	}
 	let id = ctx.spawn_entity(instance, entity)?;
@@ -273,6 +291,7 @@ fn launch_entity(ctx: &mut GameContext, owner: PlayerId, kind: Kind, item: ItemS
 		Kind::Pearl => "ender_pearl",
 		Kind::SplashPotion => "splash_potion",
 		Kind::LingeringPotion => "lingering_potion",
+		Kind::Spit => "llama_spit",
 	};
 	let ty = EntityType::from_name(name)?;
 	let pitch_offset = if matches!(kind, Kind::SplashPotion | Kind::LingeringPotion) {
@@ -494,6 +513,11 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 				&& ctx.entities.get(victim).is_some_and(|e| e.entity_type().name() == "minecraft:blaze")
 			{
 				ctx.damage(victim, 3.0, DamageSource::indirect(DamageType::THROWN, id, Some(owner)).with_position(from));
+			}
+		}
+		Kind::Spit => {
+			if let Some((_, victim)) = target {
+				ctx.damage(victim, damage, DamageSource::indirect(DamageType::MOB_PROJECTILE, id, Some(owner)).with_position(from));
 			}
 		}
 		Kind::SplashPotion => {

@@ -133,12 +133,17 @@ work when those milestones are done.
 
 Done when: CI runs from a clean checkout and reports the scenario that failed.
 
-## 15. Follow-up passive entity AI
-- Fish do not suffocate on land.
-- Tropical fish, pufferfish, dolphins and glow squid are not in this milestone.
-- The drowned does not go to the beach at night.
-- Squid seem to not swim normally like in vanilla minecraft. They are also way too active.
-- villagers, iron golems, all other passive mobs need their AI, same as vanilla minecraft
+## 15: Mob follow-ups that remain
+
+- Tropical fish, pufferfish, dolphins and glow squid.
+- Villager trades, gossip, reputation, breeding and the full brain (villages, raids, panic
+  memory). Villagers now sleep, work, meet and claim beds and job sites in an approximate form.
+- Riding, taming and breeding of horses, donkeys, mules, llamas and camels (milestone 27).
+- Bee hives and nests, pollination and crop growth. Bees now wander and sting only.
+- Random block ticks, so turtle eggs and frog spawn hatch at once in place of a block.
+- Panda genes, cat variants, sniffer seeds and the other variants that need a protocol check.
+- Check the new entity metadata indexes (pets, fox, polar bear, armadillo, axolotl, golems,
+  villager data) with a vanilla client in the `mobs` testbed.
 
 ## 26: Survival progression
 

@@ -95,11 +95,81 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 		(MobKind::Drowned, 100),
 	];
 	const CREATURES: &[(MobKind, u32)] = &[(MobKind::Sheep, 12), (MobKind::Pig, 10), (MobKind::Chicken, 10), (MobKind::Cow, 8)];
-	const MEADOW: &[(MobKind, u32)] = &[(MobKind::Sheep, 2)];
-	const CHERRY: &[(MobKind, u32)] = &[(MobKind::Pig, 1), (MobKind::Sheep, 2)];
+	const PLAINS: &[(MobKind, u32)] = &[
+		(MobKind::Sheep, 12),
+		(MobKind::Pig, 10),
+		(MobKind::Chicken, 10),
+		(MobKind::Cow, 8),
+		(MobKind::Horse, 5),
+		(MobKind::Donkey, 1),
+	];
+	const SAVANNA: &[(MobKind, u32)] = &[
+		(MobKind::Sheep, 12),
+		(MobKind::Pig, 10),
+		(MobKind::Chicken, 10),
+		(MobKind::Cow, 8),
+		(MobKind::Horse, 1),
+		(MobKind::Donkey, 1),
+		(MobKind::Armadillo, 10),
+	];
+	const SAVANNA_PLATEAU: &[(MobKind, u32)] = &[
+		(MobKind::Sheep, 12),
+		(MobKind::Pig, 10),
+		(MobKind::Chicken, 10),
+		(MobKind::Cow, 8),
+		(MobKind::Horse, 1),
+		(MobKind::Donkey, 1),
+		(MobKind::Llama, 8),
+		(MobKind::Armadillo, 10),
+	];
+	const FOREST: &[(MobKind, u32)] = &[(MobKind::Sheep, 12), (MobKind::Pig, 10), (MobKind::Chicken, 10), (MobKind::Cow, 8), (MobKind::Wolf, 5)];
+	const FLOWER_FOREST: &[(MobKind, u32)] = &[(MobKind::Sheep, 12), (MobKind::Pig, 10), (MobKind::Chicken, 10), (MobKind::Cow, 8), (MobKind::Rabbit, 4)];
+	const TAIGA: &[(MobKind, u32)] = &[
+		(MobKind::Sheep, 12),
+		(MobKind::Pig, 10),
+		(MobKind::Chicken, 10),
+		(MobKind::Cow, 8),
+		(MobKind::Wolf, 8),
+		(MobKind::Rabbit, 4),
+		(MobKind::Fox, 8),
+	];
+	const SNOWY: &[(MobKind, u32)] = &[(MobKind::Rabbit, 10), (MobKind::PolarBear, 1)];
+	const GROVE: &[(MobKind, u32)] = &[(MobKind::Wolf, 8), (MobKind::Rabbit, 4), (MobKind::Fox, 8)];
+	const SNOWY_SLOPES: &[(MobKind, u32)] = &[(MobKind::Rabbit, 4), (MobKind::Goat, 5)];
+	const PEAKS: &[(MobKind, u32)] = &[(MobKind::Goat, 5)];
+	const DESERT_CREATURES: &[(MobKind, u32)] = &[(MobKind::Rabbit, 4), (MobKind::Camel, 1)];
+	const BADLANDS: &[(MobKind, u32)] = &[(MobKind::Armadillo, 6)];
+	const JUNGLE: &[(MobKind, u32)] = &[
+		(MobKind::Sheep, 12),
+		(MobKind::Pig, 10),
+		(MobKind::Chicken, 20),
+		(MobKind::Cow, 8),
+		(MobKind::Parrot, 40),
+		(MobKind::Panda, 1),
+		(MobKind::Ocelot, 2),
+	];
+	const BAMBOO_JUNGLE: &[(MobKind, u32)] = &[
+		(MobKind::Sheep, 12),
+		(MobKind::Pig, 10),
+		(MobKind::Chicken, 20),
+		(MobKind::Cow, 8),
+		(MobKind::Parrot, 40),
+		(MobKind::Panda, 80),
+		(MobKind::Ocelot, 2),
+	];
+	const SWAMP: &[(MobKind, u32)] = &[(MobKind::Sheep, 12), (MobKind::Pig, 10), (MobKind::Chicken, 10), (MobKind::Cow, 8), (MobKind::Frog, 10)];
+	const MANGROVE: &[(MobKind, u32)] = &[(MobKind::Frog, 10)];
+	const MUSHROOM: &[(MobKind, u32)] = &[(MobKind::Mooshroom, 8)];
+	const WINDSWEPT: &[(MobKind, u32)] = &[(MobKind::Sheep, 12), (MobKind::Pig, 10), (MobKind::Chicken, 10), (MobKind::Cow, 8), (MobKind::Llama, 5)];
+	const BEACH: &[(MobKind, u32)] = &[(MobKind::Turtle, 5)];
+	const MEADOW: &[(MobKind, u32)] = &[(MobKind::Donkey, 1), (MobKind::Rabbit, 2), (MobKind::Sheep, 2)];
+	const CHERRY: &[(MobKind, u32)] = &[(MobKind::Pig, 1), (MobKind::Rabbit, 2), (MobKind::Sheep, 2)];
 	let b = biome.trim_start_matches("minecraft:");
 	let nether = matches!(b, "nether_wastes" | "soul_sand_valley" | "crimson_forest" | "warped_forest" | "basalt_deltas");
 	let end = b == "the_end" || b.starts_with("end_") || b == "small_end_islands" || b == "the_void";
+	if category == MobCategory::Creature && b == "mushroom_fields" {
+		return MUSHROOM;
+	}
 	if nether || end || matches!(b, "deep_dark" | "mushroom_fields") {
 		return &[];
 	}
@@ -107,6 +177,11 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 	let ocean = b.contains("ocean");
 	match category {
 		MobCategory::Misc => &[],
+		MobCategory::Ambient => &[(MobKind::Bat, 10)],
+		MobCategory::Axolotls => match b {
+			"lush_caves" => &[(MobKind::Axolotl, 10)],
+			_ => &[],
+		},
 		MobCategory::WaterCreature => match b {
 			_ if river => &[(MobKind::Squid, 2)],
 			"ocean" | "deep_ocean" | "frozen_ocean" | "deep_frozen_ocean" => &[(MobKind::Squid, 1)],
@@ -132,8 +207,26 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 		MobCategory::Creature => match b {
 			"meadow" => MEADOW,
 			"cherry_grove" => CHERRY,
-			_ if b.contains("ocean") || b.contains("river") || b.contains("beach") || b.contains("badlands") || b.starts_with("snowy") || b.contains("peaks") => &[],
-			"desert" | "stony_shore" | "ice_spikes" | "grove" | "dripstone_caves" | "lush_caves" => &[],
+			"plains" | "sunflower_plains" => PLAINS,
+			"savanna" | "windswept_savanna" => SAVANNA,
+			"savanna_plateau" => SAVANNA_PLATEAU,
+			"forest" => FOREST,
+			"flower_forest" => FLOWER_FOREST,
+			"taiga" | "old_growth_pine_taiga" | "old_growth_spruce_taiga" | "snowy_taiga" => TAIGA,
+			"snowy_plains" | "ice_spikes" | "frozen_ocean" | "deep_frozen_ocean" => SNOWY,
+			"grove" => GROVE,
+			"snowy_slopes" => SNOWY_SLOPES,
+			"frozen_peaks" | "jagged_peaks" => PEAKS,
+			"desert" => DESERT_CREATURES,
+			"badlands" | "wooded_badlands" | "eroded_badlands" => BADLANDS,
+			"jungle" | "sparse_jungle" => JUNGLE,
+			"bamboo_jungle" => BAMBOO_JUNGLE,
+			"swamp" => SWAMP,
+			"mangrove_swamp" => MANGROVE,
+			"windswept_hills" | "windswept_gravelly_hills" | "windswept_forest" => WINDSWEPT,
+			"beach" => BEACH,
+			_ if b.contains("ocean") || b.contains("river") || b.contains("beach") || b.starts_with("snowy") || b.contains("peaks") => &[],
+			"stony_shore" | "dripstone_caves" | "lush_caves" => &[],
 			_ => CREATURES,
 		},
 	}
@@ -154,6 +247,8 @@ pub(crate) fn tick(ctx: &mut GameContext, tick: u64) {
 		}
 		spawn_category(ctx, instance, MobCategory::WaterCreature, &rules);
 		spawn_category(ctx, instance, MobCategory::WaterAmbient, &rules);
+		spawn_category(ctx, instance, MobCategory::Ambient, &rules);
+		spawn_category(ctx, instance, MobCategory::Axolotls, &rules);
 		if tick.is_multiple_of(CREATURE_INTERVAL) {
 			spawn_category(ctx, instance, MobCategory::Creature, &rules);
 		}
@@ -373,8 +468,33 @@ pub fn can_spawn_at(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, 
 	let (Some(sky), Some(block)) = (world.sky_light(pos), world.block_light(pos)) else { return false };
 	match kind.category() {
 		MobCategory::Monster => dark_enough(ctx, instance, sky, block, rules),
-		MobCategory::Creature => block_name(floor) == Some("minecraft:grass_block") && sky.max(block) > 8,
-		MobCategory::WaterCreature | MobCategory::WaterAmbient | MobCategory::Misc => false,
+		MobCategory::Creature => block_name(floor).is_some_and(|f| spawns_on(kind, f)) && sky.max(block) > 8,
+		MobCategory::Ambient => {
+			// Vanilla `Bat.checkBatSpawnRules`: under the sea level, in the dark.
+			let sea = world.dimension_type.sea_level;
+			pos.y < sea && (sky.max(block) as u32) <= random(ctx).below(4)
+		}
+		MobCategory::WaterCreature | MobCategory::WaterAmbient | MobCategory::Axolotls | MobCategory::Misc => false,
+	}
+}
+
+/// The blocks that an animal spawns on (the vanilla tags `animals_spawnable_on`,
+/// `rabbits_spawnable_on`, `goats_spawnable_on` and the others).
+pub fn spawns_on(kind: MobKind, floor: &str) -> bool {
+	let f = floor.trim_start_matches("minecraft:");
+	let snow = matches!(f, "snow" | "snow_block" | "powder_snow");
+	match kind {
+		MobKind::Rabbit => matches!(f, "grass_block" | "sand") || snow,
+		MobKind::PolarBear => matches!(f, "grass_block" | "ice" | "packed_ice") || snow,
+		MobKind::Goat => matches!(f, "stone" | "packed_ice" | "gravel" | "grass_block") || snow,
+		MobKind::Fox => matches!(f, "grass_block" | "podzol" | "coarse_dirt") || snow,
+		MobKind::Parrot => f == "grass_block" || f.ends_with("_leaves") || f.ends_with("_log"),
+		MobKind::Ocelot => f == "grass_block" || f.ends_with("_leaves"),
+		MobKind::Mooshroom => f == "mycelium",
+		MobKind::Frog => matches!(f, "grass_block" | "mud" | "mangrove_roots" | "muddy_mangrove_roots"),
+		MobKind::Camel | MobKind::Turtle => f == "sand",
+		MobKind::Armadillo => matches!(f, "grass_block" | "red_sand" | "coarse_dirt") || f.ends_with("terracotta"),
+		_ => f == "grass_block",
 	}
 }
 
@@ -400,6 +520,10 @@ fn can_spawn_in_water(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos
 		return false;
 	}
 	let sea = world.dimension_type.sea_level;
+	if kind == MobKind::Axolotl {
+		// Vanilla `Axolotl.checkAxolotlSpawnRules`: clay below.
+		return block_name(floor) == Some("minecraft:clay");
+	}
 	if kind != MobKind::Drowned {
 		// Vanilla `WaterAnimal.checkSurfaceWaterAnimalSpawnRules`.
 		return (sea - 13..=sea).contains(&pos.y) && is_water(floor) && is_water(top);

@@ -432,7 +432,14 @@ fn biome_spawn_lists() {
 	assert!(spawn_entries("minecraft:mushroom_fields", MobCategory::Monster).is_empty());
 	assert!(spawn_entries("minecraft:deep_ocean", MobCategory::Creature).is_empty());
 	assert!(spawn_entries("minecraft:nether_wastes", MobCategory::Monster).is_empty());
-	assert!(spawn_entries("minecraft:desert", MobCategory::Creature).is_empty());
+	// The desert has only rabbits and camels.
+	assert!(
+		spawn_entries("minecraft:desert", MobCategory::Creature)
+			.iter()
+			.all(|(k, _)| matches!(k, MobKind::Rabbit | MobKind::Camel))
+	);
+	assert_eq!(spawn_entries("minecraft:lush_caves", MobCategory::Axolotls), &[(MobKind::Axolotl, 10)]);
+	assert_eq!(spawn_entries("minecraft:mushroom_fields", MobCategory::Creature), &[(MobKind::Mooshroom, 8)]);
 }
 
 #[test]
@@ -1014,4 +1021,374 @@ fn experience_is_saved_and_sent_again_after_a_respawn() {
 	assert!(level > 0);
 	let bar = packets[respawn..].iter().any(|p| matches!(p, Packet::SetExperience(x) if x.level.0 == level));
 	assert!(bar, "the client gets the bar after the respawn");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Passive mobs, golems, villagers and water mobs (milestone 15)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn all_mobs_spawn_and_tick() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	for (i, kind) in MobKind::ALL.into_iter().enumerate() {
+		let angle = i as f64 / MobKind::ALL.len() as f64 * std::f64::consts::TAU;
+		w.spawn(kind, 12.0 * angle.cos(), 12.0 * angle.sin());
+	}
+	// The mobs hunt each other (wolves, foxes, golems), so only check that all of them tick.
+	w.ticks(200);
+	let alive = MobKind::ALL.into_iter().filter(|k| !w.mobs(*k).is_empty()).count();
+	assert!(alive > 30, "{alive} kinds are still there");
+}
+
+#[test]
+fn a_fish_on_land_flops_and_suffocates() {
+	let mut w = World::new();
+	let cod = w.spawn(MobKind::Cod, 5.5, 5.5);
+	let mut jumped = false;
+	for _ in 0..40 {
+		w.ticks(1);
+		jumped |= w.ctx.entities.get(cod).unwrap().position().y > FLOOR + 0.1;
+	}
+	assert!(jumped, "the fish flops on the ground");
+	assert_eq!(w.ctx.health(cod).unwrap().current(), w.ctx.health(cod).unwrap().max(), "it has air for 300 ticks");
+	w.ticks(300);
+	let h = w.ctx.health(cod);
+	assert!(h.is_none_or(|h| h.current() < h.max()), "it suffocates after 300 ticks of air");
+}
+
+#[test]
+fn a_fish_and_a_squid_in_water_keep_their_air() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	pool(&mut w);
+	let cod = w.spawn(MobKind::Cod, 11.5, 0.5);
+	let squid = w.spawn(MobKind::Squid, 10.5, -1.5);
+	let start = w.ctx.entities.get(squid).unwrap().position();
+	w.ticks(400);
+	assert_eq!(w.ctx.health(cod).unwrap().current(), w.ctx.health(cod).unwrap().max());
+	assert_eq!(w.ctx.health(squid).unwrap().current(), w.ctx.health(squid).unwrap().max());
+	assert_eq!(mob_state(&w.ctx, squid).unwrap().air, water::WATER_MOB_AIR);
+	let end = w.ctx.entities.get(squid).unwrap().position();
+	let moved = (end.x - start.x).hypot(end.z - start.z);
+	assert!(moved > 0.3, "the squid swims: {moved}");
+}
+
+#[test]
+fn a_squid_out_of_water_falls_and_suffocates() {
+	let mut w = World::new();
+	let squid = spawn(&mut w.ctx, w.instance, MobKind::Squid, Vec3::new(5.5, FLOOR + 3.0, 5.5)).unwrap();
+	w.ticks(30);
+	let e = w.ctx.entities.get(squid).unwrap();
+	assert!((e.position().x - 5.5).abs() < 1.0e-6 && (e.position().z - 5.5).abs() < 1.0e-6, "no move on X and Z out of water");
+	assert!(e.position().y < FLOOR + 0.1, "it falls");
+	w.ticks(320);
+	let h = w.ctx.health(squid);
+	assert!(h.is_none_or(|h| h.current() < h.max()));
+}
+
+/// A pond 3 blocks deep with land on the east side at the height of the water (stone), at the
+/// sea level of the instance.
+fn pond(w: &mut World) {
+	use scaffolding_core::sandstone::protocol::game::world::block_states::WATER;
+	let world = w.ctx.instances.get_mut(w.instance).unwrap();
+	world.dimension_type.sea_level = FLOOR as i32 + 3;
+	for x in 7..=20 {
+		for z in -4..=4 {
+			for y in FLOOR as i32..FLOOR as i32 + 3 {
+				// Walls on three sides, and land on the east side.
+				let solid = x == 7 || z == -4 || z == 4 || x >= 15;
+				let state = if solid {
+					STONE
+				} else {
+					WATER
+				};
+				world.set_block(BlockPos::new(x, y, z), state);
+			}
+		}
+	}
+}
+
+#[test]
+fn a_drowned_walks_out_to_land_at_night() {
+	let mut w = World::with(MobsPlugin::new().natural_spawning(false).sky_darkness(11));
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	pond(&mut w);
+	let drowned = w.spawn(MobKind::Drowned, 11.5, 0.5);
+	let mut on_land = false;
+	for _ in 0..1500 {
+		w.ticks(1);
+		let e = w.ctx.entities.get(drowned).unwrap();
+		if !e.physics().unwrap().in_water() && e.position().y >= FLOOR + 2.9 && e.on_ground() {
+			on_land = true;
+			break;
+		}
+	}
+	assert!(on_land, "the drowned left the water: {:?}", w.ctx.entities.get(drowned).unwrap().position());
+}
+
+#[test]
+fn an_iron_golem_kills_monsters_and_defends_villagers() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	let golem = w.spawn(MobKind::IronGolem, 6.5, 0.5);
+	let zombie = w.spawn(MobKind::Zombie, 10.5, 0.5);
+	let mut hurt = false;
+	for _ in 0..300 {
+		w.ticks(1);
+		if w.ctx.health(zombie).is_none_or(|h| h.current() < h.max() || h.is_dead()) {
+			hurt = true;
+			break;
+		}
+	}
+	assert!(hurt, "the golem attacks the zombie");
+
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Survival);
+	let villager = w.spawn(MobKind::Villager, 4.5, 4.5);
+	w.ctx.damage(villager, 1.0, DamageSource::player_attack(w.player));
+	let target = w.ctx.entities.get_mut(golem).unwrap().ai_mut().unwrap().mob.target();
+	assert_eq!(target, Some(EntityRef::Player(w.player)), "the golem attacks the player that hurt a villager");
+
+	// An iron ingot heals the golem.
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	w.ctx.health_mut(golem).unwrap().set(50.0);
+	w.ctx.players.get_mut(w.player).unwrap().inventory_mut().set(36, ItemStack::of("iron_ingot"));
+	golem::interact(&mut w.ctx, golem, w.player, Hand::Main);
+	assert_eq!(w.ctx.health(golem).unwrap().current(), 75.0);
+}
+
+#[test]
+fn a_snow_golem_throws_snowballs_at_monsters() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	w.spawn(MobKind::SnowGolem, 6.5, 0.5);
+	w.spawn(MobKind::Zombie, 12.5, 0.5);
+	let snowball = EntityType::from_name("snowball").unwrap();
+	let mut thrown = false;
+	for _ in 0..200 {
+		w.ticks(1);
+		if w.ctx.entities.iter().any(|(_, e)| e.entity_type() == snowball) {
+			thrown = true;
+			break;
+		}
+	}
+	assert!(thrown);
+	assert!(golem::melts_in("minecraft:desert") && !golem::melts_in("minecraft:plains"));
+	assert!(golem::leaves_snow_in("minecraft:taiga") && !golem::leaves_snow_in("minecraft:plains"));
+}
+
+#[test]
+fn a_wolf_is_tamed_with_bones_sits_and_follows() {
+	let mut w = World::new();
+	let wolf = w.spawn(MobKind::Wolf, 3.5, 0.5);
+	let uuid = w.ctx.players.get(w.player).unwrap().uuid;
+	for _ in 0..60 {
+		w.ctx.players.get_mut(w.player).unwrap().inventory_mut().set(36, ItemStack::of("bone"));
+		passive::interact(&mut w.ctx, wolf, w.player, Hand::Main);
+		w.ticks(1);
+		if mob_state(&w.ctx, wolf).unwrap().owner.is_some() {
+			break;
+		}
+	}
+	let s = mob_state(&w.ctx, wolf).unwrap();
+	assert_eq!(s.owner, Some(uuid), "a bone tames the wolf (1 in 3)");
+	assert!(s.sitting);
+	assert_eq!(w.ctx.health(wolf).unwrap().max(), 40.0);
+	let e = w.ctx.entities.get(wolf).unwrap();
+	assert_eq!(e.metadata().get(passive::meta::TAME_FLAGS), Some(&MetadataValue::Byte(passive::TAMED | passive::SITTING)));
+
+	// An empty hand: the wolf stands up and follows.
+	w.ctx.players.get_mut(w.player).unwrap().inventory_mut().set(36, None);
+	assert!(passive::interact(&mut w.ctx, wolf, w.player, Hand::Main));
+	assert!(!mob_state(&w.ctx, wolf).unwrap().sitting);
+	w.ctx.players.get_mut(w.player).unwrap().teleport(Vec3::new(25.5, FLOOR, 0.5), 0.0, 0.0);
+	testing::confirm_teleport(&mut w.ctx, w.player);
+	w.ticks(100);
+	let p = w.ctx.entities.get(wolf).unwrap().position();
+	assert!((p.x - 25.5).hypot(p.z - 0.5) < 10.0, "the wolf follows (or teleports to) its owner: {p:?}");
+}
+
+#[test]
+fn villager_schedule() {
+	use villager::{Activity, activity};
+	assert_eq!(activity(1000, false), Activity::Idle);
+	assert_eq!(activity(3000, false), Activity::Work);
+	assert_eq!(activity(10000, false), Activity::Meet);
+	assert_eq!(activity(13000, false), Activity::Rest);
+	assert_eq!(activity(4000, true), Activity::Play);
+	assert_eq!(villager::profession_of("minecraft:composter"), Some(villager::FARMER));
+	assert_eq!(villager::profession_of("minecraft:stone"), None);
+	assert_eq!(villager::villager_type("minecraft:snowy_taiga"), 4);
+	assert_eq!(villager::villager_type("minecraft:plains"), 2);
+}
+
+#[test]
+fn a_villager_takes_a_job_and_sleeps_in_its_bed() {
+	use scaffolding_core::instance::block::{property, with_property};
+	use scaffolding_core::sandstone::protocol::game::world::block_states::{COMPOSTER, RED_BED};
+
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	let head = BlockPos::new(8, FLOOR as i32, 3);
+	let foot = BlockPos::new(8, FLOOR as i32, 4);
+	{
+		let world = w.ctx.instances.get_mut(w.instance).unwrap();
+		world.time_mut().set_time_of_day(3000);
+		world.set_block(head, with_property(RED_BED, "part", "head").unwrap());
+		world.set_block(foot, RED_BED);
+		world.set_block(BlockPos::new(4, FLOOR as i32, -3), COMPOSTER);
+	}
+	let villager = w.spawn(MobKind::Villager, 6.5, 0.5);
+	w.ticks(250);
+	let s = mob_state(&w.ctx, villager).unwrap();
+	assert_eq!(s.home, Some([head.x, head.y, head.z]), "it claims the bed");
+	assert_eq!(s.profession, villager::FARMER, "the composter makes a farmer");
+	let data = w.ctx.entities.get(villager).unwrap().metadata().get(villager::VILLAGER_DATA).cloned();
+	assert!(matches!(data, Some(MetadataValue::VillagerData(d)) if d.profession.0 == villager::FARMER));
+
+	w.ctx.instances.get_mut(w.instance).unwrap().time_mut().set_time_of_day(13000);
+	let mut slept = false;
+	for _ in 0..600 {
+		w.ticks(1);
+		if mob_state(&w.ctx, villager).unwrap().sleeping {
+			slept = true;
+			break;
+		}
+	}
+	assert!(slept, "the villager sleeps at night");
+	let bed = w.ctx.instances.get(w.instance).unwrap().get_block(head).unwrap();
+	assert_eq!(property(bed, "occupied"), Some("true"));
+
+	w.ctx.instances.get_mut(w.instance).unwrap().time_mut().set_time_of_day(100);
+	w.ticks(5);
+	assert!(!mob_state(&w.ctx, villager).unwrap().sleeping, "it wakes up in the morning");
+	let bed = w.ctx.instances.get(w.instance).unwrap().get_block(head).unwrap();
+	assert_eq!(property(bed, "occupied"), Some("false"));
+}
+
+#[test]
+fn a_fox_sleeps_in_the_shade_in_the_day() {
+	let mut w = World::with_lighting(MobsPlugin::new().natural_spawning(false), Lighting::Calculated);
+	let world = w.ctx.instances.get_mut(w.instance).unwrap();
+	for x in 20..=26 {
+		for z in -3..=3 {
+			world.set_block(BlockPos::new(x, FLOOR as i32 + 2, z), STONE);
+		}
+	}
+	let fox = w.spawn(MobKind::Fox, 23.5, 0.5);
+	w.ctx.entities.get_mut(fox).unwrap().physics_mut().unwrap();
+	let mut slept = false;
+	for _ in 0..100 {
+		w.ticks(1);
+		let flags = w.ctx.entities.get(fox).unwrap().metadata().get(passive::meta::FOX_FLAGS).cloned();
+		if flags == Some(MetadataValue::Byte(passive::FOX_SLEEPING)) {
+			slept = true;
+			break;
+		}
+	}
+	assert!(slept, "the fox sleeps under the roof");
+}
+
+#[test]
+fn turtles_and_frogs_lay_eggs_that_hatch() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	let world = w.ctx.instances.get_mut(w.instance).unwrap();
+	for x in 3..=9 {
+		for z in 3..=9 {
+			world.set_block(BlockPos::new(x, FLOOR as i32 - 1, z), scaffolding_core::sandstone::protocol::game::world::block_states::SAND);
+		}
+	}
+	let turtle = w.spawn(MobKind::Turtle, 6.5, 6.5);
+	w.ticks(2);
+	mob_state_mut(&mut w.ctx, turtle).unwrap().has_egg = true;
+	w.ticks(300);
+	assert!(!mob_state(&w.ctx, turtle).unwrap().has_egg, "the turtle laid its eggs");
+	assert!(w.mobs(MobKind::Turtle).len() > 1, "baby turtles");
+
+	let tadpole = w.spawn(MobKind::Tadpole, -5.5, -5.5);
+	mob_state_mut(&mut w.ctx, tadpole).unwrap().age = -2;
+	w.ticks(3);
+	assert!(w.mobs(MobKind::Tadpole).is_empty());
+	assert_eq!(w.mobs(MobKind::Frog).len(), 1, "the tadpole became a frog");
+}
+
+#[test]
+fn an_armadillo_rolls_up_and_takes_less_damage() {
+	let mut w = World::new();
+	let armadillo = w.spawn(MobKind::Armadillo, 5.5, 5.5);
+	w.ctx.damage(armadillo, 1.0, DamageSource::player_attack(w.player));
+	w.ticks(3);
+	let s = mob_state(&w.ctx, armadillo).unwrap();
+	assert!(passive::armadillo_rolled(s));
+	let before = w.ctx.health(armadillo).unwrap().current();
+	w.ctx.health_mut(armadillo).unwrap().set(before);
+	w.ticks(20);
+	let before = w.ctx.health(armadillo).unwrap().current();
+	let taken = w.ctx.damage(armadillo, 5.0, DamageSource::generic());
+	assert_eq!(taken, Some(2.0), "(5 - 1) / 2");
+	assert_eq!(w.ctx.health(armadillo).unwrap().current(), before - 2.0);
+}
+
+#[test]
+fn a_mooshroom_gives_stew_and_becomes_a_cow() {
+	let mut w = World::new();
+	let mooshroom = w.spawn(MobKind::Mooshroom, 5.5, 5.5);
+	w.ctx.players.get_mut(w.player).unwrap().inventory_mut().set(36, ItemStack::of("bowl"));
+	assert!(passive::interact(&mut w.ctx, mooshroom, w.player, Hand::Main));
+	let held = w.ctx.players.get(w.player).unwrap().inventory().get(36).map(|i| i.name().to_string());
+	assert_eq!(held.as_deref(), Some("minecraft:mushroom_stew"));
+	w.ctx.players.get_mut(w.player).unwrap().inventory_mut().set(36, ItemStack::of("shears"));
+	assert!(passive::interact(&mut w.ctx, mooshroom, w.player, Hand::Main));
+	w.ticks(1);
+	assert!(w.mobs(MobKind::Mooshroom).is_empty());
+	assert_eq!(w.mobs(MobKind::Cow).len(), 1);
+	assert!(w.items().iter().any(|i| i == "minecraft:red_mushroom"));
+}
+
+#[test]
+fn a_horse_does_not_breed_untamed_but_food_heals_it() {
+	let mut w = World::new();
+	let horse = w.spawn(MobKind::Horse, 5.5, 5.5);
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	w.ctx.players.get_mut(w.player).unwrap().inventory_mut().set(36, ItemStack::of("golden_carrot"));
+	interact(&mut w.ctx, horse, w.player, Hand::Main, MobKind::Horse.food());
+	assert_eq!(mob_state(&w.ctx, horse).unwrap().love, 0);
+	let max = w.ctx.health(horse).unwrap().max();
+	w.ctx.health_mut(horse).unwrap().set(max - 5.0);
+	interact(&mut w.ctx, horse, w.player, Hand::Main, MobKind::Horse.food());
+	assert_eq!(w.ctx.health(horse).unwrap().current(), max - 3.0);
+}
+
+#[test]
+fn a_generated_villager_in_the_air_falls_and_has_physics() {
+	use scaffolding_core::instance::chunk::GeneratedEntity;
+	let mut w = World::new();
+	let ty = MobKind::Villager.entity_type();
+	let mut baby = GeneratedEntity::new(ty, Vec3::new(4.5, FLOOR + 10.0, 4.5));
+	baby.data.add("Age", NbtTag::Int(-24000));
+	let instance = w.ctx.instances.get_mut(w.instance).unwrap();
+	instance.add_generated_entity(GeneratedEntity::new(ty, Vec3::new(2.5, FLOOR + 10.0, 2.5)));
+	instance.add_generated_entity(baby);
+	w.ticks(60);
+	let villagers = w.mobs(MobKind::Villager);
+	assert_eq!(villagers.len(), 2);
+	for id in villagers {
+		let e = w.ctx.entities.get(id).unwrap();
+		assert!(e.physics().is_some(), "a generated villager has physics");
+		assert!((e.position().y - FLOOR).abs() < 0.1, "a generated villager falls to the floor: {:?}", e.position());
+		if e.get::<MobState>().unwrap().is_baby() {
+			assert!(e.physics().unwrap().height < 1.0, "a baby villager is small");
+		}
+	}
+}
+
+#[test]
+fn a_saved_mob_with_no_physics_gets_physics_when_it_loads() {
+	let saved = create(MobKind::Villager, Vec3::default());
+	let nbt = save_mob(&saved).unwrap();
+	let mut entity = Entity::new(MobKind::Villager.entity_type(), Vec3::default());
+	assert!(entity.physics().is_none());
+	load_mob(&mut entity, &nbt).unwrap();
+	assert!(entity.physics().is_some());
 }

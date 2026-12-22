@@ -1,6 +1,6 @@
-//! Manual test for the vanilla mobs (milestones 15.4 and 15): the goal sets of the zombie,
-//! skeleton, creeper, spider, cow, pig, sheep, chicken, witch, drowned, squid and fish, their
-//! drops, and natural spawning. It uses `MobsPlugin`, `SurvivalPlugin`, `PvpPlugin` and
+//! Manual test for the vanilla mobs (milestones 15.4 and 15): the goal sets of all the mobs of
+//! `MobKind` (monsters, animals, pets, golems, villagers and water mobs), their drops, and
+//! natural spawning. It uses `MobsPlugin`, `SurvivalPlugin`, `PvpPlugin` and
 //! `DeathPlugin` from `scaffolding-vanilla`.
 //!
 //! Usage: `cargo run -p scaffolding-testbeds --bin mobs`, then in the game (survival mode):
@@ -15,6 +15,16 @@
 //!   from near), and drinks healing when it is hurt. `/drowned`: it attacks you in the day only
 //!   in water (the pool north of the spawn), and at night on land too. `/squid`, `/cod`,
 //!   `/salmon`: put them in the pool. A zombie in the pool becomes a drowned after 45 seconds.
+//! - Each other mob of `MobKind` has a command with its name (`/wolf`, `/iron_golem`, `/fox`,
+//!   `/axolotl` and the others). Squid and fish suffocate on land: put them in the pool. At
+//!   night (`/clock night`) a drowned in the pool swims up and walks out to the land.
+//! - Pets: right-click a wolf with a bone, a cat or an ocelot with cod, a parrot with seeds (from
+//!   `/kit`). Hearts show that it is tame. Right-click a tame pet with an empty hand: it sits or
+//!   stands up. It follows you, and attacks what you attack.
+//! - `/village`: a bed, a composter and a bell 5 blocks south of you. A `/villager` claims the
+//!   bed and the composter (it becomes a farmer, with a new look). Use `/clock day`, `/clock noon`
+//!   and `/clock night` to see it work, meet at the bell and sleep in the bed. Hit a villager: an
+//!   `/iron_golem` near it attacks you. A right-click with an iron ingot heals the golem.
 //! - `/door`: a wall with an oak door 4 blocks east of you. `/breaker`: a zombie that can break
 //!   doors (only some natural zombies can). In hard difficulty (`/difficulty`), it breaks the
 //!   door to get to you (cracks, then the door goes). A villager opens the door and closes it
@@ -27,7 +37,7 @@
 //! - Mobs that you kill drop experience orbs that fly to you; `/xp` shows your level. Explosions
 //!   drop some of the blocks that they break.
 //! - `/kit`: wheat, carrots, seeds, shears, a bucket, flint and steel, a sword, a bow and arrows,
-//!   golden apples.
+//!   golden apples, bones, cod, iron ingots and bowls (for a mooshroom).
 //!   Hold the food: the animals follow you. Right-click two adults of one kind with their food:
 //!   hearts, then a baby. Shear a sheep, milk a cow, ignite a creeper.
 //! - `/babies`: two babies of each animal. They follow the adults and grow up in 20 minutes.
@@ -45,7 +55,7 @@ use scaffolding::instance::dimension::DimensionType;
 use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding::player::gamemode::GameMode;
 use scaffolding::plugin::builtin::LoggingPlugin;
-use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_DOOR, STONE_BRICKS, WATER};
+use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, BELL, COMPOSTER, DIRT, GRASS_BLOCK, OAK_DOOR, RED_BED, STONE_BRICKS, WATER};
 use scaffolding::vanilla::effects::{Effect, EffectType, add_effect};
 use scaffolding::vanilla::lightning::{LightningOptions, strike};
 use scaffolding::vanilla::mobs::spawning::count;
@@ -142,6 +152,31 @@ impl Plugin for MobsTestbed {
 			world.set_block(BlockPos::new(x, TOP + 1, z), with_property(door, "half", "upper").ok_or("No door state")?);
 			tell(ctx, cmd, "A wall with a door. Stand on one side and spawn a zombie or a villager on the other.")
 		}));
+		ctx.commands.register(literal("village").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let (x, z) = (position.x.floor() as i32, position.z.floor() as i32 + 5);
+			let world = ctx.instances.get_mut(instance).ok_or("No world")?;
+			let head = with_property(RED_BED, "part", "head").ok_or("No bed state")?;
+			world.set_block(BlockPos::new(x, TOP, z), head);
+			world.set_block(BlockPos::new(x, TOP, z + 1), RED_BED);
+			world.set_block(BlockPos::new(x + 3, TOP, z), COMPOSTER);
+			world.set_block(BlockPos::new(x - 3, TOP, z), BELL);
+			tell(ctx, cmd, "A bed, a composter and a bell. Spawn a villager near them.")
+		}));
+		let mut clock = literal("clock");
+		for (name, time) in [("day", 1000i64), ("noon", 10000), ("night", 13000)] {
+			clock = clock.then(literal(name).executes(move |ctx, cmd| {
+				let (instance, _) = player_position(ctx, cmd)?;
+				ctx.instances.get_mut(instance).ok_or("No world")?.time_mut().set_time_of_day(time);
+				MobRules::get_mut(ctx).ok_or("No MobsPlugin")?.sky_darkness = Some(if time >= 13000 {
+					11
+				} else {
+					0
+				});
+				tell(ctx, cmd, format!("Time of day {time}."))
+			}));
+		}
+		ctx.commands.register(clock);
 		ctx.commands.register(literal("breaker").executes(|ctx, cmd| {
 			let (instance, position) = player_position(ctx, cmd)?;
 			let id = spawn(ctx, instance, MobKind::Zombie, Vec3::new(position.x + 8.0, TOP as f64, position.z)).ok_or("No spawn")?;
@@ -194,6 +229,10 @@ impl Plugin for MobsTestbed {
 				("bow", 1),
 				("arrow", 64),
 				("golden_apple", 16),
+				("bone", 64),
+				("cod", 64),
+				("iron_ingot", 64),
+				("bowl", 16),
 			];
 			for (i, (name, n)) in items.into_iter().enumerate() {
 				p.inventory_mut().set(36 + i, ItemStack::of(name).map(|s| s.with_count(n)));

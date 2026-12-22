@@ -39,6 +39,11 @@
 - Witches (potion attacks, drinking, magic resistance, loot), drowned (water-only attacks in the day, tridents, `GoToWater`), squid, cod, and salmon.
 - Spawning in water with the water mob caps, and despawning of water mobs.
 - Player experience in the player data (also the vanilla `XpLevel`, `XpP`, and `XpTotal` tags), sent again on join and after a respawn.
+- Fish and squid suffocate on land (300 ticks of air) and fish flop. Squid swim with the vanilla tentacle pulses, stay still when no player is near, and flee from an attacker.
+- The drowned swims up and walks to a beach at night (`DrownedSwimUp`, `DrownedGoToBeach`).
+- Iron golems (attack monsters, defend villagers, offer flowers, heal with iron ingots, summoned by villagers that see a monster) and snow golems (snowballs, snow trails, melting, shears).
+- Villagers with the vanilla schedule: beds, job sites (the profession comes from the job site block), meeting at bells, farmers that harvest crops. Wandering traders that despawn.
+- The AI of the other passive and neutral mobs: mooshroom, rabbit, horse, donkey, mule, llama, trader llama, goat, wolf, cat, ocelot, fox, polar bear, panda, turtle, bat, parrot, bee, armadillo, camel, frog, tadpole, axolotl, sniffer and strider. Taming of wolves, cats and parrots, sit and follow, owner defense, and natural spawning in the vanilla biomes (with the ambient and axolotl caps).
 
 ### World generation (16)
 - Java seed handling and random sources, checked against vanilla 26.3 vectors.
