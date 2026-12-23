@@ -157,6 +157,9 @@ pub struct Player {
 	pub(crate) block_ack: Option<i32>,
 	/// The block that the player digs now, for the crack that the other players see.
 	pub(crate) digging: Option<crate::game::dig::Dig>,
+	/// The changes to the dig speed from enchantments, effects and attributes. The core does not
+	/// know these, so a plugin sets them (see `DigSpeed`).
+	pub dig_speed: crate::game::dig::DigSpeed,
 	/// The ID of the last Synchronize Player Position that the client did not confirm. Vanilla
 	/// ignores movement packets until the client confirms the teleport.
 	pub pending_teleport: Option<i32>,
@@ -241,6 +244,7 @@ impl Player {
 			window: WindowSync::default(),
 			block_ack: None,
 			digging: None,
+			dig_speed: crate::game::dig::DigSpeed::default(),
 			pending_teleport: None,
 			next_teleport_id: 1,
 			keep_alive: KeepAliveState::new(),
@@ -696,6 +700,11 @@ impl Player {
 		&mut self.inventory
 	}
 
+	/// The ID of the open window: 0 for the player inventory, else the ID of the open menu.
+	pub fn window_id(&self) -> u8 {
+		self.window.window_id
+	}
+
 	/// The menu that the player has open.
 	pub fn menu(&self) -> Option<&Menu> {
 		self.menu.as_ref()
@@ -831,6 +840,14 @@ impl Player {
 	pub(crate) fn set_permission_level(&mut self, level: u8) {
 		self.permission_level = level.min(4);
 		self.send_permission_level();
+	}
+
+	/// Send an entity event (the "entity status") about the player to the player and to its
+	/// viewers at the end of the tick. For example 47 shows the break of the item in the main
+	/// hand.
+	pub fn send_status(&mut self, status: EntityStatusEnum) {
+		let packet = Packet::EntityEvent(EntityEventPacket::new(self.entity_id(), status));
+		self.tracked.events.push(packet);
 	}
 
 	pub(crate) fn send_permission_level(&self) {

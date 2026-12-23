@@ -2,6 +2,8 @@
 
 use crate::game::GameContext;
 use crate::inventory::ClickType;
+use crate::inventory::logic::{Crafter, CraftingLogic, MenuLogic};
+use std::sync::Arc;
 use crate::item::ItemStack;
 use crate::player::PlayerId;
 use crate::text::TextComponent;
@@ -15,6 +17,22 @@ pub enum MenuKind {
 	Dispenser,
 	/// A window with 5 slots in one row.
 	Hopper,
+	/// A crafting table: slot 0 is the result and slots 1 to 9 are the 3x3 grid.
+	Crafting,
+	/// A furnace: slot 0 is the input, 1 the fuel and 2 the output. The properties are the fuel
+	/// time left, the fuel time of the last fuel, the cook progress and the cook time.
+	Furnace,
+	/// A blast furnace, with the slots and properties of a furnace.
+	BlastFurnace,
+	/// A smoker, with the slots and properties of a furnace.
+	Smoker,
+	/// A stonecutter: slot 0 is the input and slot 1 the result. A button selects a recipe, and
+	/// property 0 is the selected recipe (-1 for none).
+	Stonecutter,
+	/// A smithing table: slot 0 is the template, 1 the base, 2 the addition and 3 the result.
+	Smithing,
+	/// A grindstone: slots 0 and 1 are the inputs and slot 2 the result.
+	Grindstone,
 }
 
 impl MenuKind {
@@ -24,6 +42,19 @@ impl MenuKind {
 			MenuKind::Chest(rows) => rows.clamp(1, 6) as usize * 9,
 			MenuKind::Dispenser => 9,
 			MenuKind::Hopper => 5,
+			MenuKind::Crafting => 10,
+			MenuKind::Furnace | MenuKind::BlastFurnace | MenuKind::Smoker | MenuKind::Grindstone => 3,
+			MenuKind::Stonecutter => 2,
+			MenuKind::Smithing => 4,
+		}
+	}
+
+	/// The number of properties (Set Container Property) of the menu.
+	pub fn property_count(self) -> usize {
+		match self {
+			MenuKind::Furnace | MenuKind::BlastFurnace | MenuKind::Smoker => 4,
+			MenuKind::Stonecutter => 1,
+			_ => 0,
 		}
 	}
 
@@ -32,7 +63,14 @@ impl MenuKind {
 		match self {
 			MenuKind::Chest(rows) => rows.clamp(1, 6) as i32 - 1,
 			MenuKind::Dispenser => 6,
+			MenuKind::BlastFurnace => 10,
+			MenuKind::Crafting => 12,
+			MenuKind::Furnace => 14,
+			MenuKind::Grindstone => 15,
 			MenuKind::Hopper => 16,
+			MenuKind::Smithing => 21,
+			MenuKind::Smoker => 22,
+			MenuKind::Stonecutter => 24,
 		}
 	}
 }
@@ -61,6 +99,8 @@ impl MenuShare {
 
 type ClickHandler = Box<dyn FnMut(&mut GameContext, &mut MenuClick) + Send>;
 type CloseHandler = Box<dyn FnOnce(&mut GameContext, PlayerId, &mut Menu) + Send>;
+type TakeHandler = Box<dyn FnMut(&mut GameContext, PlayerId, usize, ItemStack) + Send>;
+type ChangeHandler = Box<dyn FnMut(&mut GameContext, PlayerId, &mut Menu) + Send>;
 
 /// A custom inventory window. Open it with `GameContext::open_menu`.
 ///
@@ -88,6 +128,12 @@ pub struct Menu {
 	share: Option<MenuShare>,
 	pub(crate) on_click: Option<ClickHandler>,
 	pub(crate) on_close: Option<CloseHandler>,
+	pub(crate) on_take: Option<TakeHandler>,
+	pub(crate) on_change: Option<ChangeHandler>,
+	pub(crate) logic: Option<Box<dyn MenuLogic>>,
+	properties: Vec<i16>,
+	/// The properties that the viewer has (`None` for not sent).
+	pub(crate) sent_properties: Vec<Option<i16>>,
 	/// True if an item changed since the last sync.
 	pub(crate) changed: bool,
 }
@@ -112,8 +158,69 @@ impl Menu {
 			share: None,
 			on_click: None,
 			on_close: None,
+			on_take: None,
+			on_change: None,
+			logic: None,
+			properties: vec![0; kind.property_count()],
+			sent_properties: vec![None; kind.property_count()],
 			changed: false,
 		}
+	}
+
+	/// A crafting table with the recipes of `crafter`.
+	pub fn crafting_table(title: impl Into<TextComponent>, crafter: Arc<dyn Crafter>) -> Self {
+		Self::new(MenuKind::Crafting, title).with_logic(CraftingLogic::new(crafter, 3))
+	}
+
+	/// Give the menu the rules of its slots (see `MenuLogic`). The result is set at once.
+	pub fn with_logic(mut self, logic: impl MenuLogic + 'static) -> Self {
+		let mut logic: Box<dyn MenuLogic> = Box::new(logic);
+		logic.update(&mut self.items);
+		self.logic = Some(logic);
+		self.sync_logic_properties();
+		self
+	}
+
+	/// Copy the properties that the logic keeps into the menu.
+	pub(crate) fn sync_logic_properties(&mut self) {
+		let Some(logic) = self.logic.as_ref() else { return };
+		for (i, p) in self.properties.iter_mut().enumerate() {
+			if let Some(v) = logic.property(i) {
+				*p = v;
+			}
+		}
+	}
+
+	/// The value of a property (Set Container Property, for example the cook progress of a
+	/// furnace), 0 if the menu does not have it.
+	pub fn property(&self, index: usize) -> i16 {
+		self.properties.get(index).copied().unwrap_or(0)
+	}
+
+	/// Set a property. The viewer gets the change at the end of the tick.
+	pub fn set_property(&mut self, index: usize, value: i16) {
+		if let Some(p) = self.properties.get_mut(index) {
+			*p = value;
+		}
+	}
+
+	pub(crate) fn properties(&self) -> &[i16] {
+		&self.properties
+	}
+
+	/// Set the result of the logic again after a change of the items by a plugin.
+	pub fn update_logic(&mut self) {
+		if let Some(logic) = self.logic.as_mut() {
+			logic.update(&mut self.items);
+			self.changed = true;
+		}
+		self.sync_logic_properties();
+	}
+
+	/// The items and the logic at the same time.
+	pub(crate) fn parts_mut(&mut self) -> (&mut Vec<Option<ItemStack>>, Option<&mut Box<dyn MenuLogic>>) {
+		self.changed = true;
+		(&mut self.items, self.logic.as_mut())
 	}
 
 	/// A chest window with 1 to 6 rows.
@@ -189,6 +296,21 @@ impl Menu {
 	/// it, another menu opened, or the player left).
 	pub fn on_close(mut self, handler: impl FnOnce(&mut GameContext, PlayerId, &mut Menu) + Send + 'static) -> Self {
 		self.on_close = Some(Box::new(handler));
+		self
+	}
+
+	/// Set the handler for the items that a player takes from a slot that reports its takes (a
+	/// result slot, or a slot that `MenuLogic::reports_takes` names, for example the output of a
+	/// furnace). It gets the player, the menu slot and the items. It runs after the click.
+	pub fn on_take(mut self, handler: impl FnMut(&mut GameContext, PlayerId, usize, ItemStack) + Send + 'static) -> Self {
+		self.on_take = Some(Box::new(handler));
+		self
+	}
+
+	/// Set the handler that runs after a click or a button changed the items of the menu (not
+	/// after a change by a plugin). For example, a furnace writes the items into its block entity.
+	pub fn on_change(mut self, handler: impl FnMut(&mut GameContext, PlayerId, &mut Menu) + Send + 'static) -> Self {
+		self.on_change = Some(Box::new(handler));
 		self
 	}
 

@@ -56,6 +56,9 @@ pub enum Difficulty {
 /// - `effects`: the status effects tick, with the vanilla rules (see `effects`).
 /// - `hurt_cooldown`: the vanilla invulnerability time after damage (see `hurt`). The other
 ///   damage rules need it: without it, lava gives damage in each tick.
+/// - `mining`: the dig speed from enchantments and effects, the drops of the blocks that players
+///   break (the vanilla loot tables, with the tool rules), tool durability, and the experience of
+///   ores (see `mining`).
 #[derive(Debug, Clone)]
 pub struct SurvivalPlugin {
 	pub difficulty: Difficulty,
@@ -73,6 +76,7 @@ pub struct SurvivalPlugin {
 	pub frost_walker: bool,
 	pub effects: bool,
 	pub hurt_cooldown: bool,
+	pub mining: bool,
 }
 
 impl Default for SurvivalPlugin {
@@ -93,6 +97,7 @@ impl Default for SurvivalPlugin {
 			frost_walker: true,
 			effects: true,
 			hurt_cooldown: true,
+			mining: true,
 		}
 	}
 }
@@ -120,6 +125,7 @@ impl SurvivalPlugin {
 			frost_walker: false,
 			effects: false,
 			hurt_cooldown: false,
+			mining: false,
 		}
 	}
 
@@ -198,6 +204,11 @@ impl SurvivalPlugin {
 		self
 	}
 
+	pub fn mining(mut self, on: bool) -> Self {
+		self.mining = on;
+		self
+	}
+
 	fn environment_on(&self) -> bool {
 		self.drowning || self.fire_damage || self.suffocation || self.void_damage || self.border_damage || self.contact_damage || self.fall_damage || self.freezing
 	}
@@ -240,6 +251,9 @@ impl Plugin for SurvivalPlugin {
 		if self.eating {
 			food::listen(ctx);
 		}
+		if self.mining {
+			crate::mining::listen(ctx);
+		}
 
 		ctx.events.on(|ctx: &mut GameContext, _: &mut ServerTick| {
 			let Some(rules) = SurvivalRules::get(ctx).cloned() else { return };
@@ -278,3 +292,5 @@ impl Plugin for SurvivalPlugin {
 mod tests;
 #[cfg(test)]
 mod world_tests;
+#[cfg(test)]
+mod mining_tests;

@@ -1,6 +1,7 @@
 //! The vanilla click rules (`AbstractContainerMenu.doClick`): the server does each click on its
 //! own state, then compares the result with the prediction of the client.
 
+use crate::inventory::logic::{CraftingLogic, MenuLogic};
 use crate::inventory::{PlayerInventory, grow, shrink, slot};
 use crate::item::{ItemEquipmentSlot, ItemStack, MAX_STACK_LIMIT, equipment_slot};
 use sandstone::protocol::game::player::inventory::slots::InventoryOperationMode;
@@ -125,6 +126,58 @@ pub(crate) trait Window {
 	fn quick_move(&mut self, i: usize);
 	fn inventory(&mut self) -> &mut PlayerInventory;
 	fn inventory_ref(&self) -> &PlayerInventory;
+	/// A player took `taken` from slot `i` (vanilla `Slot.onTake`): a result slot uses its inputs.
+	fn on_take(&mut self, _i: usize, _taken: &ItemStack) {}
+	/// The items that takes left over and that did not fit into the inventory.
+	fn take_dropped(&mut self) -> Vec<ItemStack> {
+		Vec::new()
+	}
+}
+
+/// The most crafts of one shift click on a result slot.
+const MAX_QUICK_CRAFTS: usize = 256;
+
+/// The number of items of `stack` that `move_to` can put into `range`.
+fn room(w: &dyn Window, stack: &ItemStack, range: Range<usize>) -> i32 {
+	range
+		.filter(|&i| !w.is_result(i))
+		.map(|i| match w.get(i) {
+			None if w.may_place(i, stack) => limit(w, i, stack),
+			Some(existing) if existing.is_similar(stack) && w.may_place(i, stack) => (limit(w, i, existing) - existing.count()).max(0),
+			_ => 0,
+		})
+		.sum()
+}
+
+/// A shift click on a result slot: craft again and again into `to` while the result is the same
+/// item and fits (vanilla `ResultSlot` in `doClick` with `QUICK_MOVE`).
+fn quick_move_result(w: &mut dyn Window, i: usize, to: Range<usize>, reverse: bool) {
+	for _ in 0..MAX_QUICK_CRAFTS {
+		let Some(stack) = w.get(i).cloned() else { return };
+		if room(w, &stack, to.clone()) < stack.count() {
+			return;
+		}
+		w.set(i, None);
+		if let Some(rest) = move_to(w, stack.clone(), to.clone(), reverse) {
+			// Not possible after the room check, but keep the items.
+			w.set(i, Some(rest));
+			return;
+		}
+		w.on_take(i, &stack);
+		if !w.get(i).is_some_and(|s| s.item() == stack.item()) {
+			return;
+		}
+	}
+}
+
+/// Take `n` items from slot `i` and tell the window.
+fn take(w: &mut dyn Window, i: usize, n: i32) -> Option<ItemStack> {
+	let stack = w.get(i)?.clone();
+	let n = n.min(stack.count());
+	let taken = stack.copy_with_count(n);
+	w.set(i, shrink(stack, n));
+	w.on_take(i, &taken);
+	Some(taken)
 }
 
 /// The largest count of `item` in slot `i`.
@@ -143,7 +196,7 @@ fn move_to(w: &mut dyn Window, mut stack: ItemStack, range: Range<usize>, revers
 	if stack.max_stack_size() > 1 {
 		for &i in &order {
 			let Some(existing) = w.get(i) else { continue };
-			if !existing.is_similar(&stack) {
+			if !existing.is_similar(&stack) || w.is_result(i) || !w.may_place(i, &stack) {
 				continue;
 			}
 			let room = limit(w, i, existing) - existing.count();
@@ -158,7 +211,7 @@ fn move_to(w: &mut dyn Window, mut stack: ItemStack, range: Range<usize>, revers
 		}
 	}
 	for &i in &order {
-		if w.get(i).is_none() && w.may_place(i, &stack) {
+		if w.get(i).is_none() && !w.is_result(i) && w.may_place(i, &stack) {
 			let n = stack.count().min(limit(w, i, &stack));
 			w.set(i, Some(stack.copy_with_count(n)));
 			return shrink(stack, n);
@@ -167,8 +220,43 @@ fn move_to(w: &mut dyn Window, mut stack: ItemStack, range: Range<usize>, revers
 	Some(stack)
 }
 
-/// The player inventory window (window 0).
-pub(crate) struct PlayerWindow<'a>(pub &'a mut PlayerInventory);
+/// The player inventory window (window 0), with the logic of its 2x2 crafting grid if the
+/// server has a `Crafter`.
+pub(crate) struct PlayerWindow<'a> {
+	pub inventory: &'a mut PlayerInventory,
+	pub crafting: Option<CraftingLogic>,
+	/// The results that the player took.
+	pub crafted: Vec<ItemStack>,
+	dropped: Vec<ItemStack>,
+}
+
+impl<'a> PlayerWindow<'a> {
+	pub fn new(inventory: &'a mut PlayerInventory, crafting: Option<CraftingLogic>) -> Self {
+		Self {
+			inventory,
+			crafting,
+			crafted: Vec::new(),
+			dropped: Vec::new(),
+		}
+	}
+
+	/// Set the result of the crafting grid again.
+	pub fn update_result(&mut self) {
+		if let Some(logic) = self.crafting.as_mut() {
+			let grid = &mut self.inventory.slots_mut()[..slot::CRAFT_GRID.end];
+			if logic_result_differs(logic, grid) {
+				logic.update(grid);
+			}
+		}
+	}
+}
+
+/// True if the logic would change the result slot (to keep the inventory unchanged otherwise).
+fn logic_result_differs(logic: &mut CraftingLogic, grid: &mut [Option<ItemStack>]) -> bool {
+	let mut copy = grid.to_vec();
+	logic.update(&mut copy);
+	copy.first() != grid.first()
+}
 
 impl Window for PlayerWindow<'_> {
 	fn size(&self) -> usize {
@@ -176,11 +264,11 @@ impl Window for PlayerWindow<'_> {
 	}
 
 	fn get(&self, i: usize) -> Option<&ItemStack> {
-		self.0.get(i)
+		self.inventory.get(i)
 	}
 
 	fn set(&mut self, i: usize, item: Option<ItemStack>) {
-		self.0.set(i, item);
+		self.inventory.set(i, item);
 	}
 
 	fn may_place(&self, i: usize, item: &ItemStack) -> bool {
@@ -206,8 +294,32 @@ impl Window for PlayerWindow<'_> {
 		i == slot::CRAFT_RESULT
 	}
 
+	fn on_take(&mut self, i: usize, taken: &ItemStack) {
+		if i != slot::CRAFT_RESULT {
+			return;
+		}
+		let Some(logic) = self.crafting.as_mut() else { return };
+		let grid = &mut self.inventory.slots_mut()[..slot::CRAFT_GRID.end];
+		let rest = logic.take_result(grid, i, taken);
+		logic.update(grid);
+		self.crafted.push(taken.clone());
+		for item in rest {
+			if let Some(left) = self.inventory.add_item(item) {
+				self.dropped.push(left);
+			}
+		}
+	}
+
+	fn take_dropped(&mut self) -> Vec<ItemStack> {
+		std::mem::take(&mut self.dropped)
+	}
+
 	fn quick_move(&mut self, i: usize) {
-		let Some(stack) = self.0.take(i) else { return };
+		if i == slot::CRAFT_RESULT {
+			quick_move_result(self, i, 9..45, true);
+			return;
+		}
+		let Some(stack) = self.inventory.take(i) else { return };
 		let armor = match equipment_slot(stack.item()) {
 			Some(ItemEquipmentSlot::Head) => Some(slot::HEAD),
 			Some(ItemEquipmentSlot::Chest) => Some(slot::CHEST),
@@ -215,13 +327,11 @@ impl Window for PlayerWindow<'_> {
 			Some(ItemEquipmentSlot::Feet) => Some(slot::FEET),
 			_ => None,
 		};
-		let rest = if i == slot::CRAFT_RESULT {
-			move_to(self, stack, 9..45, true)
-		} else if i < slot::MAIN.start {
+		let rest = if i < slot::MAIN.start {
 			move_to(self, stack, 9..45, false)
-		} else if let Some(armor) = armor.filter(|a| self.0.get(*a).is_none()) {
+		} else if let Some(armor) = armor.filter(|a| self.inventory.get(*a).is_none()) {
 			move_to(self, stack, armor..armor + 1, false)
-		} else if equipment_slot(stack.item()) == Some(ItemEquipmentSlot::OffHand) && self.0.get(slot::OFF_HAND).is_none() {
+		} else if equipment_slot(stack.item()) == Some(ItemEquipmentSlot::OffHand) && self.inventory.get(slot::OFF_HAND).is_none() {
 			move_to(self, stack, slot::OFF_HAND..slot::OFF_HAND + 1, false)
 		} else if slot::MAIN.contains(&i) {
 			move_to(self, stack, slot::HOTBAR, false)
@@ -230,15 +340,15 @@ impl Window for PlayerWindow<'_> {
 		} else {
 			move_to(self, stack, 9..45, false)
 		};
-		self.0.set(i, rest);
+		self.inventory.set(i, rest);
 	}
 
 	fn inventory(&mut self) -> &mut PlayerInventory {
-		self.0
+		self.inventory
 	}
 
 	fn inventory_ref(&self) -> &PlayerInventory {
-		self.0
+		self.inventory
 	}
 }
 
@@ -246,6 +356,32 @@ impl Window for PlayerWindow<'_> {
 pub(crate) struct MenuWindow<'a> {
 	pub menu: &'a mut Vec<Option<ItemStack>>,
 	pub inventory: &'a mut PlayerInventory,
+	pub logic: Option<&'a mut Box<dyn MenuLogic>>,
+	/// The takes from the slots that report them: (menu slot, items).
+	pub taken: Vec<(usize, ItemStack)>,
+	/// The takes from result slots.
+	pub crafted: Vec<ItemStack>,
+	dropped: Vec<ItemStack>,
+}
+
+impl<'a> MenuWindow<'a> {
+	pub fn new(menu: &'a mut Vec<Option<ItemStack>>, inventory: &'a mut PlayerInventory, logic: Option<&'a mut Box<dyn MenuLogic>>) -> Self {
+		Self {
+			menu,
+			inventory,
+			logic,
+			taken: Vec::new(),
+			crafted: Vec::new(),
+			dropped: Vec::new(),
+		}
+	}
+
+	/// Set the result of the logic again.
+	pub fn update(&mut self) {
+		if let Some(logic) = self.logic.as_mut() {
+			logic.update(self.menu);
+		}
+	}
 }
 
 impl MenuWindow<'_> {
@@ -283,19 +419,75 @@ impl Window for MenuWindow<'_> {
 		}
 	}
 
-	fn may_place(&self, _i: usize, _item: &ItemStack) -> bool {
-		true
+	fn may_place(&self, i: usize, item: &ItemStack) -> bool {
+		i >= self.menu.len() || self.logic.as_ref().is_none_or(|l| !l.is_result(i) && l.may_place(i, item))
+	}
+
+	fn is_result(&self, i: usize) -> bool {
+		i < self.menu.len() && self.logic.as_ref().is_some_and(|l| l.is_result(i))
+	}
+
+	fn on_take(&mut self, i: usize, taken: &ItemStack) {
+		if i >= self.menu.len() {
+			return;
+		}
+		let Some(logic) = self.logic.as_mut() else { return };
+		let reports = logic.reports_takes(i);
+		if logic.is_result(i) {
+			let rest = logic.take_result(self.menu, i, taken);
+			logic.update(self.menu);
+			self.crafted.push(taken.clone());
+			for item in rest {
+				if let Some(left) = self.inventory.add_item(item) {
+					self.dropped.push(left);
+				}
+			}
+		}
+		if reports {
+			self.taken.push((i, taken.clone()));
+		}
+	}
+
+	fn take_dropped(&mut self) -> Vec<ItemStack> {
+		std::mem::take(&mut self.dropped)
 	}
 
 	fn quick_move(&mut self, i: usize) {
+		let n = self.menu.len();
+		if self.is_result(i) {
+			quick_move_result(self, i, n..n + 36, true);
+			return;
+		}
 		let Some(stack) = self.get(i).cloned() else { return };
 		self.set(i, None);
-		let n = self.menu.len();
-		let rest = if i < n {
-			move_to(self, stack, n..n + 36, true)
-		} else {
-			move_to(self, stack, 0..n, false)
+		if i < n {
+			let rest = move_to(self, stack.clone(), n..n + 36, true);
+			let moved = stack.count() - rest.as_ref().map_or(0, ItemStack::count);
+			self.set(i, rest);
+			if moved > 0 {
+				self.on_take(i, &stack.copy_with_count(moved));
+			}
+			return;
+		}
+		let Some(targets) = self.logic.as_ref().map(|l| l.quick_move_targets(&stack, n)) else {
+			let rest = move_to(self, stack, 0..n, false);
+			self.set(i, rest);
+			return;
 		};
+		// A menu with rules: first its targets, then between the main slots and the hotbar
+		// (vanilla furnace and crafting table).
+		let mut rest = Some(stack);
+		for range in targets {
+			let Some(s) = rest.take() else { break };
+			rest = move_to(self, s, range.start.min(n)..range.end.min(n), false);
+		}
+		if let Some(s) = rest.take() {
+			rest = if i < n + 27 {
+				move_to(self, s, n + 27..n + 36, false)
+			} else {
+				move_to(self, s, n..n + 27, false)
+			};
+		}
 		self.set(i, rest);
 	}
 
@@ -336,19 +528,19 @@ pub(crate) fn apply(w: &mut dyn Window, click: &ClickType, slot: Option<usize>, 
 		}
 		(ClickType::Drop | ClickType::DropAll, Some(i)) => {
 			if let Some(stack) = w.get(i).cloned() {
-				let n = if *click == ClickType::Drop {
+				let n = if *click == ClickType::Drop && !w.is_result(i) {
 					1
 				} else {
 					stack.count()
 				};
-				dropped.push(stack.copy_with_count(n));
-				w.set(i, shrink(stack, n));
+				dropped.extend(take(w, i, n));
 			}
 		}
 		(ClickType::Drag(kind, slots), _) => drag(w, *kind, slots, creative),
 		(ClickType::DoubleClick, Some(i)) => collect(w, i),
 		_ => {}
 	}
+	dropped.extend(w.take_dropped());
 	dropped
 }
 
@@ -372,14 +564,13 @@ fn pickup(w: &mut dyn Window, i: usize, left: bool) {
 			}
 		}
 		(Some(s), None) => {
-			let n = if left {
+			// A result slot gives the whole stack.
+			let n = if left || w.is_result(i) {
 				s.count()
 			} else {
 				(s.count() + 1) / 2
 			};
-			let taken = s.copy_with_count(n);
-			w.set(i, shrink(s, n));
-			Some(taken)
+			take(w, i, n)
 		}
 		(Some(mut s), Some(c)) => {
 			if s.is_similar(&c) {
@@ -397,10 +588,12 @@ fn pickup(w: &mut dyn Window, i: usize, left: bool) {
 					}
 					shrink(c, n)
 				} else if c.count() + s.count() <= c.max_stack_size() {
-					// A result slot: take the result onto the cursor.
-					w.set(i, None);
+					// A result or output slot: take the whole stack onto the cursor.
+					let n = s.count();
 					let mut c = c;
-					grow(&mut c, s.count());
+					if take(w, i, n).is_some() {
+						grow(&mut c, n);
+					}
 					Some(c)
 				} else {
 					Some(c)
@@ -424,8 +617,9 @@ fn swap(w: &mut dyn Window, i: usize, target: usize) -> Option<ItemStack> {
 	match (hot, item) {
 		(None, None) => None,
 		(None, Some(item)) => {
-			w.set(i, None);
-			w.inventory().set(target, item);
+			let n = item.count();
+			let taken = take(w, i, n)?;
+			w.inventory().set(target, taken);
 			None
 		}
 		(Some(hot), item) => {
@@ -497,9 +691,9 @@ fn collect(w: &mut dyn Window, i: usize) {
 				continue;
 			}
 			let n = s.count().min(max - cursor.count());
-			let s = s.clone();
-			grow(&mut cursor, n);
-			w.set(j, shrink(s, n));
+			if take(w, j, n).is_some() {
+				grow(&mut cursor, n);
+			}
 		}
 	}
 	*w.inventory().cursor_mut() = Some(cursor);
@@ -514,7 +708,7 @@ mod tests {
 	}
 
 	fn click(inv: &mut PlayerInventory, click: ClickType, slot: usize) -> Vec<ItemStack> {
-		apply(&mut PlayerWindow(inv), &click, Some(slot), false)
+		apply(&mut PlayerWindow::new(inv, None), &click, Some(slot), false)
 	}
 
 	#[test]
@@ -610,7 +804,7 @@ mod tests {
 		assert_eq!(click(&mut inv, ClickType::DropAll, 9), vec![stone(4)]);
 		assert_eq!(inv.get(9), None);
 		inv.set_cursor(stone(3));
-		assert_eq!(apply(&mut PlayerWindow(&mut inv), &ClickType::RightOutside, None, false), vec![stone(1)]);
+		assert_eq!(apply(&mut PlayerWindow::new(&mut inv, None), &ClickType::RightOutside, None, false), vec![stone(1)]);
 		assert_eq!(inv.cursor(), Some(&stone(2)));
 	}
 
@@ -618,12 +812,12 @@ mod tests {
 	fn drag_splits_evenly() {
 		let mut inv = PlayerInventory::new();
 		inv.set_cursor(stone(10));
-		apply(&mut PlayerWindow(&mut inv), &ClickType::Drag(DragKind::Left, vec![9, 10, 11]), None, false);
+		apply(&mut PlayerWindow::new(&mut inv, None), &ClickType::Drag(DragKind::Left, vec![9, 10, 11]), None, false);
 		assert_eq!(inv.get(9), Some(&stone(3)));
 		assert_eq!(inv.get(11), Some(&stone(3)));
 		assert_eq!(inv.cursor(), Some(&stone(1)));
 
-		apply(&mut PlayerWindow(&mut inv), &ClickType::Drag(DragKind::Right, vec![12]), None, false);
+		apply(&mut PlayerWindow::new(&mut inv, None), &ClickType::Drag(DragKind::Right, vec![12]), None, false);
 		assert_eq!(inv.get(12), Some(&stone(1)), "one slot is a normal right click");
 		assert_eq!(inv.cursor(), None);
 	}
@@ -644,16 +838,10 @@ mod tests {
 	fn menu_shift_click_moves_to_the_hotbar_end_first() {
 		let mut inv = PlayerInventory::new();
 		let mut menu = vec![Some(stone(5)), None, None];
-		let mut w = MenuWindow {
-			menu: &mut menu,
-			inventory: &mut inv,
-		};
+		let mut w = MenuWindow::new(&mut menu, &mut inv, None);
 		apply(&mut w, &ClickType::ShiftLeft, Some(0), false);
 		assert_eq!(inv.get(slot::hotbar(8)), Some(&stone(5)));
-		let mut w = MenuWindow {
-			menu: &mut menu,
-			inventory: &mut inv,
-		};
+		let mut w = MenuWindow::new(&mut menu, &mut inv, None);
 		// Window slot 3 + 27 + 8 is the last hotbar slot.
 		apply(&mut w, &ClickType::ShiftLeft, Some(3 + 27 + 8), false);
 		assert_eq!(menu[0], Some(stone(5)));

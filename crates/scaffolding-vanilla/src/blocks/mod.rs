@@ -65,7 +65,6 @@ use sandstone::protocol::game::world::block_states::{AIR, WATER};
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
 use sandstone::protocol::packets::{Packet, WorldEventPacket};
 use sandstone::protocol_types::datatypes::game_types::{Position, WorldEventType};
-use scaffolding_core::entity::ai::Random;
 use scaffolding_core::event::{BlockBreak, BlockBreakByUpdate};
 use scaffolding_core::instance::block::{ALL_FACES, BlockPos, block_index, block_name, face_by_name, face_name, nearest_looking, opposite, property, with_property};
 use scaffolding_core::instance::placement::{BlockPlacementRule, PlacementRules, PlacementState, is_face_sturdy};
@@ -147,14 +146,12 @@ fn register_break_events(ctx: &mut GameContext) {
 		if creative && is_multi_part(e.block) {
 			return;
 		}
-		let Some(item) = crate::block_drops::block_drop(e.block) else { return };
-		// Vanilla `Block.popResource`: a random point near the center, and a small random push.
-		let mut random = Random::from_counter();
-		let mut offset = || random.float() * 0.5 - 0.25;
-		let center = center(e.position);
-		let at = Vec3::new(center.x + offset(), center.y + offset() - 0.125, center.z + offset());
-		let velocity = Vec3::new(random.float() * 0.2 - 0.1, 0.2, random.float() * 0.2 - 0.1);
-		crate::death::spawn_item(ctx, e.instance, at, item, velocity);
+		// Shulker boxes and decorated pots drop their own item with their contents.
+		if crate::mining::drops_own_item(e.block) {
+			return;
+		}
+		let block_entity = ctx.instances.get(e.instance).and_then(|w| w.block_entity(e.position)).map(|b| b.data.clone());
+		crate::loot::drop_block(ctx, e.instance, e.position, e.block, block_entity.as_ref());
 	});
 }
 

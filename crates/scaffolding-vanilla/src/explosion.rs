@@ -7,9 +7,9 @@
 //! The entity part uses the vanilla damage: `(impact^2 + impact) / 2 * 7 * 2 * power + 1`, where
 //! `impact` is `(1 - distance / (2 * power))` times the part of the entity that the center sees.
 //!
-//! Each broken block drops its item (`block_drops::block_drop`) with a chance of `1 / power`,
-//! like the vanilla explosion decay (so a creeper drops a third of the blocks). Use
-//! `explode_with` and `ExplosionOptions` to change that.
+//! Each broken block drops the items of its loot table (`loot::drops`) with the vanilla
+//! explosion decay: each item stays with a chance of `1 / power` (so a creeper drops a third of
+//! the blocks). Use `explode_with` and `ExplosionOptions` to change that.
 
 use scaffolding_core::entity::ai::{Random, bounding_box, eye_position, line_of_sight};
 use scaffolding_core::entity::damage::{DamageSource, DamageType};
@@ -168,13 +168,12 @@ pub fn explode_with(ctx: &mut GameContext, instance: InstanceId, center: Vec3, p
 		broken.sort_unstable_by_key(|p| (p.x, p.y, p.z));
 		for pos in broken {
 			let Some(state) = world.get_block(pos) else { continue };
+			let block_entity = world.block_entity(pos).map(|b| b.data.clone());
 			if world.set_block(pos, AIR) {
 				result.blocks.push(pos);
-				if options.drop_blocks
-					&& random.float() < 1.0 / power.max(1.0) as f64
-					&& let Some(item) = crate::block_drops::block_drop(state)
-				{
-					drops.push((pos, item));
+				if options.drop_blocks {
+					let context = crate::loot::LootContext::explosion(state, power.max(1.0)).with_block_entity(block_entity.as_ref());
+					drops.extend(crate::loot::drops(&context, &mut random).into_iter().map(|item| (pos, item)));
 				}
 			}
 		}

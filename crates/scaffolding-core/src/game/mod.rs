@@ -91,6 +91,8 @@ pub struct GameContext {
 	pub resources: Attachments,
 	/// The placement rules of blocks (walls, fences, stairs). The core has none.
 	pub placement_rules: PlacementRules,
+	/// The recipes of the crafting grids (see `set_crafter`).
+	pub(crate) crafter: Option<std::sync::Arc<dyn crate::inventory::Crafter>>,
 	/// The scheduled block ticks. Use `schedule_block_tick`.
 	block_ticks: block_ticks::BlockTicks,
 	/// The block actions of this tick. Use `block_action`.
@@ -170,6 +172,7 @@ impl GameContext {
 			permissions: crate::permission::Permissions::default(),
 			resources: Attachments::new(),
 			placement_rules: PlacementRules::new(),
+			crafter: None,
 			block_ticks: Default::default(),
 			block_actions: Default::default(),
 			saved_attachments: SavedAttachments::new(),
@@ -426,6 +429,7 @@ impl GameContext {
 			Packet::SetCreativeModeSlot(p) => self.handle_creative_slot(id, p.slot, &p.clicked_item.0),
 			Packet::ChangeGameMode(p) => self.handle_change_game_mode(id, p.gamemode),
 			Packet::ClickContainer(p) => self.handle_click(id, p),
+			Packet::ClickContainerButton(p) => self.handle_click_button(id, p.window_id.0, p.button_id.0),
 			Packet::CloseContainerServer(p) => self.handle_close_window(id, p.window_id.0),
 			Packet::Interact(p) => {
 				let offset = Vec3::new(p.target_offset.x, p.target_offset.y, p.target_offset.z);

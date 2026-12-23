@@ -171,7 +171,7 @@ fn use_item(ctx: &mut GameContext, e: &mut ItemUse) {
 				&& e.item.name() == "minecraft:crossbow"
 				&& !items.slice().is_empty()
 			{
-				let mut fired = false;
+				let mut fired = 0;
 				let count = items.slice().len();
 				for (index, stack) in items.slice().iter().enumerate() {
 					if let Some(arrow) = ItemStack::from_slot(stack).filter(|i| i.name() == "minecraft:arrow") {
@@ -180,11 +180,13 @@ fn use_item(ctx: &mut GameContext, e: &mut ItemUse) {
 						} else {
 							0.0
 						};
-						fired |= launch(ctx, e.player, Kind::Arrow, arrow, 3.15, 2.0, offset);
+						fired += i32::from(launch(ctx, e.player, Kind::Arrow, arrow, 3.15, 2.0, offset));
 					}
 				}
-				if fired && let Some(p) = ctx.players.get_mut(e.player) {
+				if fired > 0 && let Some(p) = ctx.players.get_mut(e.player) {
 					p.inventory_mut().set(slot, e.item.clone().with_component(StructuredComponent::ChargedProjectiles(Vec::new().into())));
+					// Vanilla: 1 durability for each arrow (3 with Multishot).
+					crate::durability::hurt_player_item(ctx, e.player, slot, fired);
 				}
 			} else if ammo(ctx, e.player).is_some() {
 				ctx.start_using_item(e.player, e.hand);
@@ -235,6 +237,7 @@ fn release(ctx: &mut GameContext, e: &mut PlayerReleaseItem) {
 			if enchantment(item, 16) == 0 {
 				consume(ctx, e.player, ammo_slot);
 			}
+			crate::durability::hurt_player_item(ctx, e.player, slot, 1);
 		}
 		"minecraft:crossbow" if e.ticks_used >= (25 - 5 * enchantment(item, 30)).max(1) as u64 => {
 			load_crossbow(ctx, e.player, e.hand, item);

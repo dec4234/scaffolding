@@ -571,3 +571,131 @@ fn shared_menus_show_the_changes_of_each_viewer() {
 	ctx.open_menu(bob, Menu::chest(1, "Chest").shared(crate::inventory::MenuShare::new()));
 	assert_eq!(ctx.players.get(bob).unwrap().menu().unwrap().get(3), None);
 }
+
+/// Two planks in a column make four sticks.
+struct Sticks;
+
+impl crate::inventory::Crafter for Sticks {
+	fn craft(&self, grid: &[Option<ItemStack>], width: usize) -> Option<crate::inventory::Craft> {
+		let filled: Vec<usize> = (0..grid.len()).filter(|i| grid[*i].is_some()).collect();
+		let planks = filled.iter().all(|i| grid[*i].as_ref().is_some_and(|s| s.name() == "minecraft:oak_planks"));
+		(planks && filled.len() == 2 && filled[1] == filled[0] + width).then(|| crate::inventory::Craft {
+			result: ItemStack::of("stick").unwrap().with_count(4),
+			remainders: Vec::new(),
+		})
+	}
+}
+
+#[test]
+fn the_inventory_grid_crafts_with_the_crafter() {
+	let (mut ctx, player, _, mut rx) = survival();
+	ctx.set_crafter(Arc::new(Sticks));
+	let crafted = Arc::new(std::sync::atomic::AtomicI32::new(0));
+	let counter = crafted.clone();
+	ctx.events.on(move |_: &mut GameContext, e: &mut ItemCraft| {
+		assert_eq!(e.menu, None);
+		counter.fetch_add(e.item.count(), std::sync::atomic::Ordering::Relaxed);
+	});
+	let planks = ItemStack::of("oak_planks").unwrap().with_count(3);
+	let p = ctx.players.get_mut(player).unwrap();
+	p.inventory.set(slot::hotbar(0), planks.clone());
+	// Put 3 planks in grid slot 1 and 3 planks in grid slot 3 (one column of the 2x2 grid).
+	p.inventory.set(slot::MAIN.start, planks.clone());
+	click(&mut ctx, player, 0, slot::hotbar(0) as i16, 0, InventoryOperationMode::Pickup, vec![], Some(planks.clone()));
+	click(&mut ctx, player, 0, 1, 0, InventoryOperationMode::Pickup, vec![], None);
+	click(&mut ctx, player, 0, slot::MAIN.start as i16, 0, InventoryOperationMode::Pickup, vec![], Some(planks.clone()));
+	click(&mut ctx, player, 0, 3, 0, InventoryOperationMode::Pickup, vec![], None);
+	let inv = &ctx.players.get(player).unwrap().inventory;
+	assert_eq!(inv.get(slot::CRAFT_RESULT).map(|s| (s.name(), s.count())), Some(("minecraft:stick", 4)));
+
+	// A left click takes one craft onto the cursor.
+	click(&mut ctx, player, 0, 0, 0, InventoryOperationMode::Pickup, vec![], None);
+	let inv = &ctx.players.get(player).unwrap().inventory;
+	assert_eq!(inv.cursor().map(ItemStack::count), Some(4));
+	assert_eq!(inv.get(1).map(ItemStack::count), Some(2));
+	assert_eq!(inv.get(3).map(ItemStack::count), Some(2));
+	// A shift click crafts the rest into the inventory.
+	ctx.players.get_mut(player).unwrap().inventory.set_cursor(None);
+	click(&mut ctx, player, 0, 0, 0, InventoryOperationMode::ShiftClick, vec![], None);
+	let inv = &ctx.players.get(player).unwrap().inventory;
+	assert_eq!(inv.get(1), None);
+	assert_eq!(inv.get(3), None);
+	assert_eq!(inv.get(slot::CRAFT_RESULT), None);
+	assert_eq!(inv.count_items(|s| s.name() == "minecraft:stick"), 8);
+	assert_eq!(crafted.load(std::sync::atomic::Ordering::Relaxed), 12);
+	// A result slot takes no items.
+	ctx.players.get_mut(player).unwrap().inventory.set_cursor(stone(1));
+	click(&mut ctx, player, 0, 0, 0, InventoryOperationMode::Pickup, vec![], None);
+	assert_eq!(ctx.players.get(player).unwrap().inventory.get(slot::CRAFT_RESULT), None);
+	packets(&mut rx);
+}
+
+/// A logic with an input slot for stone only, an output slot and a button that doubles the input.
+struct Doubler;
+
+impl crate::inventory::MenuLogic for Doubler {
+	fn may_place(&self, slot: usize, item: &ItemStack) -> bool {
+		slot == 0 && item.name() == "minecraft:stone"
+	}
+
+	fn reports_takes(&self, slot: usize) -> bool {
+		slot == 1
+	}
+
+	fn button(&mut self, items: &mut [Option<ItemStack>], button: u32) -> bool {
+		if button != 0 {
+			return false;
+		}
+		let Some(input) = items[0].take() else { return false };
+		items[1] = Some(input.copy_with_count(input.count() * 2));
+		true
+	}
+}
+
+#[test]
+fn a_menu_logic_filters_slots_and_runs_buttons_and_handlers() {
+	let (mut ctx, player, _, mut rx) = survival();
+	let taken = Arc::new(std::sync::Mutex::new(Vec::new()));
+	let changes = Arc::new(std::sync::atomic::AtomicI32::new(0));
+	let (t, c) = (taken.clone(), changes.clone());
+	let menu = Menu::new(MenuKind::Furnace, "Doubler")
+		.with_logic(Doubler)
+		.on_take(move |_, _, slot, item| t.lock().unwrap().push((slot, item.count())))
+		.on_change(move |_, _, _| {
+			c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+		});
+	ctx.open_menu(player, menu);
+	let window = ctx.players.get(player).unwrap().window.window_id;
+	ctx.players.get_mut(player).unwrap().inventory.set(slot::MAIN.start, stone(5));
+	ctx.players.get_mut(player).unwrap().inventory.set(slot::MAIN.start + 1, ItemStack::of("dirt").unwrap());
+	// Shift clicks: stone goes into slot 0, dirt finds no target and moves to the hotbar.
+	click(&mut ctx, player, window, 3, 0, InventoryOperationMode::ShiftClick, vec![], None);
+	click(&mut ctx, player, window, 4, 0, InventoryOperationMode::ShiftClick, vec![], None);
+	let p = ctx.players.get(player).unwrap();
+	assert_eq!(p.menu().unwrap().get(0), Some(&stone(5)));
+	assert_eq!(p.inventory.get(slot::hotbar(0)).map(ItemStack::name), Some("minecraft:dirt"));
+	assert_eq!(changes.load(std::sync::atomic::Ordering::Relaxed), 1, "the dirt did not change the menu");
+
+	ctx.handle_packet(player, Packet::ClickContainerButton(sandstone::protocol::packets::ClickContainerButtonPacket::new(VarInt(window as i32), VarInt(0))));
+	assert_eq!(ctx.players.get(player).unwrap().menu().unwrap().get(1), Some(&stone(10)));
+	assert_eq!(changes.load(std::sync::atomic::Ordering::Relaxed), 2);
+
+	// The output takes no items, and a right click takes half of it.
+	ctx.players.get_mut(player).unwrap().inventory.set_cursor(ItemStack::of("dirt"));
+	click(&mut ctx, player, window, 1, 0, InventoryOperationMode::Pickup, vec![], None);
+	assert_eq!(ctx.players.get(player).unwrap().menu().unwrap().get(1), Some(&stone(10)));
+	assert_eq!(ctx.players.get(player).unwrap().inventory.cursor().map(ItemStack::name), Some("minecraft:dirt"));
+	ctx.players.get_mut(player).unwrap().inventory.set_cursor(None);
+	click(&mut ctx, player, window, 1, 1, InventoryOperationMode::Pickup, vec![], None);
+	assert_eq!(ctx.players.get(player).unwrap().menu().unwrap().get(1), Some(&stone(5)));
+	assert_eq!(*taken.lock().unwrap(), vec![(1, 5)]);
+
+	// Properties go to the viewer at the end of the tick.
+	packets(&mut rx);
+	ctx.players.get_mut(player).unwrap().menu_mut().unwrap().set_property(2, 77);
+	ctx.sync_inventories();
+	let sent = packets(&mut rx);
+	assert_eq!(count(&sent, |p| matches!(p, Packet::SetContainerProperty(p) if p.property == 2 && p.value == 77)), 1);
+	ctx.sync_inventories();
+	assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::SetContainerProperty(_))), 0);
+}

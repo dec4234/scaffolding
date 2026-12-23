@@ -14,7 +14,7 @@ use crate::instance::light::Lighting;
 use crate::instance::placement::{PlacementState, UpdateState, UseState};
 use crate::player::gamemode::GameMode;
 use crate::player::{Hand, Player, PlayerId, Vec3};
-use sandstone::protocol::game::world::block_physics::{collision_shape, hardness};
+use sandstone::protocol::game::world::block_physics::collision_shape;
 use sandstone::protocol::game::world::block_states::AIR;
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
 use sandstone::protocol::packets::packet_parts::player::PlayerActionStatus;
@@ -83,16 +83,16 @@ impl GameContext {
 	pub(crate) fn handle_player_action(&mut self, id: PlayerId, status: PlayerActionStatus, location: Position, sequence: i32) {
 		let pos = BlockPos::from_position(&location);
 		let Some(player) = self.players.get(id) else { return };
-		let hardness = self.instances.get(player.instance).and_then(|i| i.get_block(pos)).and_then(hardness);
-		let Some(player) = self.players.get_mut(id) else { return };
+		let state = self.instances.get(player.instance).and_then(|i| i.get_block(pos));
+		let may_dig = state.is_some_and(|s| self.may_dig(player, pos, s));
+		let creative = player.game_mode == GameMode::Creative;
 		let breaks = match status {
 			// A creative mode player breaks a block at once. A survival mode player breaks a block
-			// with hardness 0 (flowers, grass) at once, and the client sends only StartedDigging.
-			// TODO: Efficiency and Haste also make some blocks break at once.
-			PlayerActionStatus::StartedDigging => player.game_mode == GameMode::Creative || (player.game_mode == GameMode::Survival && hardness == Some(0.0)),
-			// Hardness -1 (bedrock) cannot be broken in survival mode.
-			// TODO: check that the dig took the time that the hardness and the tool give.
-			PlayerActionStatus::FinishedDigging => player.game_mode == GameMode::Survival && hardness.is_some_and(|h| h >= 0.0),
+			// at once if one tick of digging breaks it (flowers, or Efficiency with Haste), and the
+			// client sends only StartedDigging.
+			PlayerActionStatus::StartedDigging => creative || (may_dig && self.player_destroy_progress(id, pos) >= 1.0),
+			// The dig must have taken the time that the hardness and the tool give (see `dig`).
+			PlayerActionStatus::FinishedDigging => may_dig && self.finish_dig(id, pos),
 			PlayerActionStatus::CancelledDigging | PlayerActionStatus::ChangeDiggingDirection => false,
 			// Drop and swap are not block changes and have no sequence.
 			PlayerActionStatus::DropItem => return self.handle_drop_key(id, false),
@@ -101,9 +101,12 @@ impl GameContext {
 			PlayerActionStatus::ShootArrowOrFinishEating => return self.release_item(id),
 			PlayerActionStatus::Stab => return,
 		};
+		let Some(player) = self.players.get_mut(id) else { return };
 		player.ack_block_change(sequence);
 		match status {
 			PlayerActionStatus::StartedDigging => self.player_attack_block(id, pos, breaks),
+			// A finish that is too early keeps the dig: the block breaks when the dig is done.
+			PlayerActionStatus::FinishedDigging if !breaks => {}
 			PlayerActionStatus::CancelledDigging | PlayerActionStatus::FinishedDigging => self.end_dig(id),
 			_ => {}
 		}
@@ -111,6 +114,25 @@ impl GameContext {
 			self.end_dig(id);
 			self.player_break_block(id, pos);
 		}
+	}
+
+	/// True if the player may dig the block in survival mode: a survival mode player digs all
+	/// blocks, and an adventure mode player only the blocks that the `can_break` component of
+	/// the held item allows.
+	fn may_dig(&self, player: &Player, pos: BlockPos, state: i32) -> bool {
+		match player.game_mode {
+			GameMode::Survival => true,
+			GameMode::Adventure => {
+				let block_entity = self.instances.get(player.instance).and_then(|i| i.block_entity(pos)).map(|b| &b.data);
+				crate::item::adventure::can_break(player.item_in_hand(Hand::Main), state, block_entity)
+			}
+			_ => false,
+		}
+	}
+
+	/// The block of a delayed dig is done: break it.
+	pub(crate) fn break_dug_block(&mut self, id: PlayerId, pos: BlockPos) {
+		self.player_break_block(id, pos);
 	}
 
 	/// The start of a dig: fire `BlockAttack` (not in creative mode), and start the crack that
@@ -121,8 +143,8 @@ impl GameContext {
 			return;
 		}
 		let instance = player.instance;
-		let survival = player.game_mode == GameMode::Survival;
 		let Some(block) = self.instances.get(instance).and_then(|i| i.get_block(pos)).filter(|b| !is_air(*b)) else { return };
+		let survival = self.may_dig(player, pos, block);
 		self.fire(&mut BlockAttack {
 			player: id,
 			instance,
@@ -273,9 +295,13 @@ impl GameContext {
 		let Some(player) = self.players.get(id) else { return false };
 		let instance_id = player.instance;
 		let Some(instance) = self.instances.get(instance_id) else { return false };
-		// TODO: adventure mode places only with the `can_place_on` component (needs block predicates).
+		// Adventure mode places only on the blocks that the `can_place_on` component allows.
 		if player.game_mode == GameMode::Adventure {
-			return false;
+			let clicked = instance.get_block(against);
+			let block_entity = instance.block_entity(against).map(|b| &b.data);
+			if !clicked.is_some_and(|c| crate::item::adventure::can_place_on(player.item_in_hand(hand), c, block_entity)) {
+				return false;
+			}
 		}
 		let Some(item) = player.item_in_hand(hand) else { return false };
 		let Some(mut block) = block_for_item(item.item()) else { return false };
@@ -737,6 +763,8 @@ mod tests {
 		let pos = BlockPos::new(1, -61, 0);
 		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, pos, 1);
 		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(STONE));
+		// Stone by hand needs 150 ticks on the ground (750 in the air).
+		ctx.tick += 1000;
 		dig(&mut ctx, player, PlayerActionStatus::FinishedDigging, pos, 2);
 		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(AIR));
 
@@ -745,6 +773,87 @@ mod tests {
 		assert_eq!(ctx.instances.get(a).unwrap().get_block(far), Some(STONE), "too far");
 		ctx.sync_blocks();
 		assert_eq!(ack(&packets(&mut rx)), Some(3));
+	}
+
+	#[test]
+	fn a_dig_that_finishes_too_early_breaks_the_block_when_it_is_done() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		ctx.players.get_mut(player).unwrap().set_game_mode(GameMode::Survival);
+		let pos = BlockPos::new(1, -61, 0);
+		// A finish with no started dig does nothing.
+		dig(&mut ctx, player, PlayerActionStatus::FinishedDigging, pos, 1);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(STONE));
+		ctx.tick_digs();
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(STONE));
+
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, pos, 2);
+		ctx.tick += 5;
+		dig(&mut ctx, player, PlayerActionStatus::FinishedDigging, pos, 3);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(STONE), "the dig is too short");
+		ctx.tick_digs();
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(STONE));
+		ctx.tick += 1000;
+		ctx.tick_digs();
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(AIR), "the delayed dig breaks the block");
+	}
+
+	#[test]
+	fn a_fast_dig_speed_breaks_stone_at_once() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		let p = ctx.players.get_mut(player).unwrap();
+		p.set_game_mode(GameMode::Survival);
+		p.on_ground = true;
+		let held = p.hand_slot(Hand::Main);
+		p.inventory.set(held, crate::item::ItemStack::of("diamond_pickaxe").unwrap());
+		// Efficiency V and Haste II: (8 + 26) * 1.4 / 1.5 / 30 > 1.
+		p.dig_speed = crate::game::dig::DigSpeed {
+			efficiency: 26.0,
+			multiplier: 1.4,
+			submerged: 0.2,
+		};
+		let pos = BlockPos::new(1, -61, 0);
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, pos, 1);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(AIR));
+	}
+
+	#[test]
+	fn adventure_mode_follows_can_break_and_can_place_on() {
+		use crate::item::ItemStack;
+		use sandstone::protocol::game::player::inventory::components::StructuredComponent;
+		use sandstone::protocol::packets::packet_parts::block::BlockPredicate;
+		use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
+		use sandstone::protocol_types::datatypes::internal_types::IDSet;
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		let stone_set = || IDSet {
+			typ: VarInt(2),
+			tag_name: None,
+			ids: Some(vec![VarInt(crate::instance::block::block_index(STONE).unwrap() as i32)]),
+		};
+		let predicate = || BlockPredicate {
+			blocks: PrefixedOptional::new(Some(stone_set())),
+			properties: PrefixedOptional::new(None),
+			nbt: PrefixedOptional::new(None),
+		};
+		let p = ctx.players.get_mut(player).unwrap();
+		p.set_game_mode(GameMode::Adventure);
+		let held = p.hand_slot(Hand::Main);
+		let pos = BlockPos::new(1, -61, 0);
+		// No component: the dig does not break the block.
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, pos, 1);
+		ctx.tick += 1000;
+		dig(&mut ctx, player, PlayerActionStatus::FinishedDigging, pos, 2);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(STONE));
+
+		let tool = ItemStack::of("iron_pickaxe").unwrap().with_component(StructuredComponent::CanBreak(PrefixedArray::new(vec![predicate()])));
+		ctx.players.get_mut(player).unwrap().inventory.set(held, tool);
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, pos, 3);
+		ctx.tick += 1000;
+		dig(&mut ctx, player, PlayerActionStatus::FinishedDigging, pos, 4);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(AIR));
+
 	}
 
 	#[test]

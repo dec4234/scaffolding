@@ -10,6 +10,7 @@ use crate::network::{ConnectionHandle, ConnectionId, Outbound};
 use crate::player::PlayerSpawn;
 use crate::player::gamemode::GameMode;
 use sandstone::game::command::{CommandGraph, CommandNodeKind};
+use sandstone::protocol::game::player::inventory::components::StructuredComponent;
 use sandstone::protocol::game::world::block_states::STONE;
 use sandstone::protocol::packets::{ChatCommandPacket, CommandSuggestionsRequestPacket};
 use sandstone::protocol_types::datatypes::command::Parser;
@@ -392,7 +393,37 @@ fn item_and_players_arguments() {
 	ctx.execute_command(CommandSender::Console, "i Alex diamond diamond");
 	let args = seen.lock().unwrap().take().expect("the command ran");
 	assert_eq!(args.item_predicate("filter"), Some(ItemPredicate::Item(diamond)));
-	for bad in ["i @a stone #logs", "i @a stone{} *", "i @a nothing *", "i @a air *", "i @e stone *"] {
+	// Item components, as in vanilla.
+	ctx.execute_command(CommandSender::Console, r#"i @a diamond_sword[ damage = 5 , custom_name="Blade", enchantments={sharpness:5}, !minecraft:lore] *"#);
+	let args = seen.lock().unwrap().take().expect("the command ran");
+	let sword = args.item_stack("item").unwrap();
+	assert_eq!(sword.name(), "minecraft:diamond_sword");
+	assert_eq!(sword.custom_name(), Some(&sandstone::protocol_types::datatypes::chat::TextComponent::new("Blade")));
+	assert_eq!(sword.component(crate::item::component_id::DAMAGE), Some(&StructuredComponent::Damage(VarInt(5))));
+	assert!(sword.removed_components().contains(&crate::item::component_id::LORE));
+	assert!(sword.components().iter().any(|c| matches!(c, StructuredComponent::Enchantments(list) if list.entries.slice().len() == 1)));
+	ctx.execute_command(CommandSender::Console, "i @a stone[] *");
+	let args = seen.lock().unwrap().take().expect("the command ran");
+	assert_eq!(args.item_stack("item"), crate::item::ItemStack::of("stone").as_ref());
+
+	for bad in [
+		"i @a stone #logs",
+		"i @a stone{} *",
+		"i @a nothing *",
+		"i @a air *",
+		"i @e stone *",
+		"i @a stone[damage] *",
+		"i @a stone[damage=1 *",
+		"i @a stone[nothing=1] *",
+		"i @a stone[damage=x] *",
+		"i @a stone[max_stack_size=100] *",
+		"i @a stone[damage=1,damage=2] *",
+		"i @a stone[enchantments={nothing:1}] *",
+		"i @a stone[max_damage=10] *",
+		"i @a stone[!nothing] *",
+		"i @a stone *[damage=1]",
+		"i @a stone diamond[damage=1]",
+	] {
 		assert!(ctx.commands.parse(&ctx, CommandSender::Console, bad).is_err(), "{bad}");
 	}
 }

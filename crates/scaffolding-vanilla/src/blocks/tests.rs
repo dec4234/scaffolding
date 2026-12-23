@@ -1200,6 +1200,11 @@ fn broken_supports_drop_items_and_update_the_client() {
 	w.place("oak_door", lower);
 	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Survival);
 	w.sequence += 1;
+	let packet = PlayerActionPacket::new(PlayerActionStatus::StartedDigging, position(upper), BlockFace::Top, VarInt(w.sequence));
+	testing::receive(&mut w.ctx, w.player, Packet::PlayerAction(packet));
+	// The dig takes its time (a door by hand: 90 ticks on the ground).
+	w.ctx.tick += 1000;
+	w.sequence += 1;
 	let packet = PlayerActionPacket::new(PlayerActionStatus::FinishedDigging, position(upper), BlockFace::Top, VarInt(w.sequence));
 	testing::receive(&mut w.ctx, w.player, Packet::PlayerAction(packet));
 	assert_eq!(w.name(lower), "air");

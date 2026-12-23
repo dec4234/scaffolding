@@ -691,13 +691,7 @@ impl FluidWorld for LiveWorld<'_> {
 /// Drop the item of the block `state` at `pos` (vanilla `Block.dropResources`): at a random point
 /// near the center, with a small random push.
 pub(crate) fn drop_block_items(ctx: &mut GameContext, instance: InstanceId, pos: Pos, state: i32) {
-	let Some(item) = crate::block_drops::block_drop(state) else { return };
-	let mut random = Random::from_counter();
-	let mut offset = || random.float() * 0.5 - 0.25;
-	let center = block_center(pos);
-	let at = Vec3::new(center.x + offset(), center.y + offset() - 0.125, center.z + offset());
-	let velocity = Vec3::new(random.float() * 0.2 - 0.1, 0.2, random.float() * 0.2 - 0.1);
-	crate::death::spawn_item(ctx, instance, at, item, velocity);
+	crate::loot::drop_block(ctx, instance, BlockPos::new(pos.0, pos.1, pos.2), state, None);
 }
 
 /// The distance at which players see a level event (vanilla `levelEvent`).

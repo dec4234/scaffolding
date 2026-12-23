@@ -118,3 +118,88 @@ fn an_arena_reset_restores_the_template_for_connected_players() {
 	);
 	assert!(sent.iter().any(|p| matches!(p, Packet::SpawnEntity(_))), "the player sees the cow");
 }
+
+/// Milestone 26: mined, crafted and smelted items survive the player data file (a reconnect
+/// loads it) and an Anvil chunk save, and a furnace goes on with its smelt after a restart.
+#[tokio::test]
+async fn mined_crafted_and_smelted_items_survive_storage() {
+	use crate::crafting::{CraftingPlugin, furnace, furnace_state, recipes::recipes};
+	use crate::loot::{LootContext, drops};
+	use crate::storage::player_data::PlayerDataStorage;
+	use scaffolding_core::entity::ai::Random;
+	use scaffolding_core::player::store::{PlayerStore, SavedPlayer};
+
+	if !crate::data::is_available() {
+		return;
+	}
+	let dir = std::env::temp_dir().join(format!("scaffolding-vanilla-progression-{}", std::process::id()));
+	let _ = std::fs::remove_dir_all(&dir);
+	let furnace_pos = BlockPos::new(3, -60, 3);
+
+	// Mined: an iron ore with a stone pickaxe drops raw iron; the pickaxe takes damage.
+	let pickaxe = crate::durability::hurt(ItemStack::of("stone_pickaxe").unwrap(), 1, &mut Random::new(1)).unwrap();
+	let ore = default_state("iron_ore").unwrap();
+	let mined = drops(&LootContext::player(ore, Some(&pickaxe)), &mut Random::new(2));
+	assert_eq!(mined.iter().map(|s| s.name()).collect::<Vec<_>>(), ["minecraft:raw_iron"]);
+	// Crafted: the vanilla recipes make planks and a shulker box that keeps its name.
+	let planks = recipes().craft(&[ItemStack::of("oak_log"), None, None, None], 2).unwrap().result;
+	let named_box = ItemStack::of("shulker_box").unwrap().with_name("Ores");
+	let dyed_box = recipes().craft(&[Some(named_box), ItemStack::of("red_dye"), None, None], 2).unwrap().result;
+
+	// Smelted: a furnace with two raw iron makes one ingot, and the second is half done at the
+	// save.
+	let (mut ctx, id) = server(&dir);
+	CraftingPlugin.on_enable(&mut ctx);
+	// A player near the furnace keeps its chunk loaded.
+	let (player, _client) = testing::add_player(&mut ctx, "Miner", id, Vec3::new(0.5, -60.0, 0.5), GameMode::Survival);
+	ctx.instances.get_mut(id).unwrap().set_block(furnace_pos, default_state("furnace").unwrap());
+	let mut state = furnace_state(&ctx, id, furnace_pos).unwrap();
+	state.items[furnace::INPUT] = Some(mined[0].clone().with_count(2));
+	state.items[furnace::FUEL] = ItemStack::of("coal");
+	furnace::write_state(&mut ctx, id, furnace_pos, &state);
+	ctx.schedule_block_tick(id, furnace_pos, 1);
+	for _ in 0..300 {
+		testing::tick(&mut ctx);
+	}
+	let state = furnace_state(&ctx, id, furnace_pos).unwrap();
+	let smelted = state.items[furnace::OUTPUT].clone().unwrap();
+	assert_eq!((smelted.name(), smelted.count()), ("minecraft:iron_ingot", 1));
+	assert_eq!(state.cook_spent, 100);
+
+	// The player inventory goes through the vanilla player data file.
+	{
+		let inventory = ctx.players.get_mut(player).unwrap().inventory_mut();
+		for item in [pickaxe.clone(), mined[0].clone(), planks.clone(), dyed_box.clone(), smelted.clone()] {
+			assert!(inventory.add_item(item).is_none());
+		}
+	}
+	let saved = SavedPlayer::of(ctx.players.get(player).unwrap(), &ctx.instances, &ctx.saved_attachments);
+	let uuid = ctx.players.get(player).unwrap().uuid;
+	let store = PlayerDataStorage::new(dir.join("players"));
+	PlayerStore::save(&store, uuid, "Miner", &saved).unwrap();
+	let loaded = PlayerStore::load(&store, uuid).unwrap().unwrap();
+	assert_eq!(loaded.inventory, saved.inventory, "the items and their components come back");
+	assert_eq!(crate::durability::damage(&loaded.inventory[0].1), 1);
+	assert!(loaded.inventory.iter().any(|(_, s)| s.name() == "minecraft:red_shulker_box" && s.custom_name().is_some()));
+
+	// The furnace and its scheduled tick go through the region file.
+	assert!(ctx.save_instance(id));
+	testing::wait_for_saves(&mut ctx).await;
+	drop(ctx);
+
+	let (mut ctx, id) = server(&dir);
+	CraftingPlugin.on_enable(&mut ctx);
+	let (_player, _client) = testing::add_player(&mut ctx, "Miner", id, Vec3::new(0.5, -60.0, 0.5), GameMode::Survival);
+	let state = furnace_state(&ctx, id, furnace_pos).unwrap();
+	assert_eq!(state.items[furnace::OUTPUT], Some(smelted.clone()));
+	assert_eq!(state.cook_spent, 100, "the cook progress is saved");
+	assert!(state.is_lit());
+	for _ in 0..110 {
+		testing::tick(&mut ctx);
+	}
+	let state = furnace_state(&ctx, id, furnace_pos).unwrap();
+	assert_eq!(state.items[furnace::OUTPUT].as_ref().map(ItemStack::count), Some(2), "the smelt goes on after the restart");
+	assert_eq!(state.items[furnace::INPUT], None);
+	drop(ctx);
+	std::fs::remove_dir_all(&dir).unwrap();
+}

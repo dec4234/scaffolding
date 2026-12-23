@@ -70,6 +70,10 @@ impl Plugin for PvpPlugin {
 			block_with_shield(ctx, e);
 		});
 		ctx.events.listen::<EntityDamage>().ignore_cancelled().handle(|ctx, e| {
+			// The armor takes durability from the damage before the armor (vanilla `hurtArmor`).
+			if let EntityRef::Player(id) = e.target {
+				crate::durability::hurt_armor(ctx, id, e.amount, e.source.damage_type);
+			}
 			gear::reduce_damage(ctx, e);
 		});
 		ctx.events.listen::<ItemUse>().priority(Priority::MONITOR).ignore_cancelled().handle(|ctx, e| {
@@ -161,6 +165,12 @@ fn attack(ctx: &mut GameContext, player: PlayerId, instance: InstanceId, target:
 	let source = DamageSource::entity(DamageType::PLAYER_ATTACK, player);
 	if ctx.damage(target, amount, source.clone()).is_none() {
 		return;
+	}
+	if let Some(weapon) = item.as_ref()
+		&& let Some(p) = ctx.players.get(player)
+	{
+		let slot = p.hand_slot(Hand::Main);
+		crate::durability::hurt_player_item(ctx, player, slot, crate::durability::attack_cost(weapon));
 	}
 	if critical {
 		match target {

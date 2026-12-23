@@ -10,10 +10,12 @@
 //! (window 0), see `slot`. They are not the numbers of the vanilla `Inventory` NBT tag.
 
 pub mod click;
+pub mod logic;
 mod menu;
 pub(crate) mod sync;
 
 pub use click::{ClickType, DragKind};
+pub use logic::{Craft, Crafter, CraftingLogic, MenuLogic};
 pub use menu::{Menu, MenuClick, MenuKind, MenuShare};
 
 use crate::entity::EquipmentSlot;
@@ -24,7 +26,8 @@ use std::ops::Range;
 pub mod slot {
 	use std::ops::Range;
 
-	/// The result of the 2x2 crafting grid. The core has no recipes, so it is always empty.
+	/// The result of the 2x2 crafting grid. It has the result of the `Crafter` of the server
+	/// (`GameContext::set_crafter`), and stays empty without one.
 	pub const CRAFT_RESULT: usize = 0;
 	/// The 2x2 crafting grid. The items go back into the inventory when the player closes the
 	/// inventory.
@@ -247,6 +250,11 @@ impl PlayerInventory {
 		&self.slots
 	}
 
+	pub(crate) fn slots_mut(&mut self) -> &mut [Option<ItemStack>] {
+		self.mark();
+		&mut self.slots
+	}
+
 	pub(crate) fn cursor_mut(&mut self) -> &mut Option<ItemStack> {
 		self.mark();
 		&mut self.cursor
@@ -255,6 +263,9 @@ impl PlayerInventory {
 	/// Move the items of a range back into the storage slots, as vanilla does with the crafting
 	/// grid when the inventory closes. Returns the items that did not fit.
 	pub(crate) fn return_items(&mut self, range: Range<usize>) -> Vec<ItemStack> {
+		if range == slot::CRAFT_GRID {
+			self.set(slot::CRAFT_RESULT, None);
+		}
 		let items: Vec<ItemStack> = range.filter_map(|i| self.take(i)).collect();
 		items.into_iter().filter_map(|s| self.add_item(s)).collect()
 	}

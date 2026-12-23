@@ -20,8 +20,7 @@ pub(super) fn register(commands: &mut Commands) {
 }
 
 fn give(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
-	let item = cmd.args.item("item").ok_or("Specify an item")?;
-	let stack = ItemStack::new(item).ok_or("That is not an item")?;
+	let stack = cmd.args.item_stack("item").ok_or("Specify an item")?.clone();
 	let count = cmd.args.integer("count").unwrap_or(1);
 	let limit = stack.max_stack_size().saturating_mul(MAX_STACKS);
 	let name = short_name(stack.name());

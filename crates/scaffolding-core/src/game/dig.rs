@@ -7,10 +7,16 @@
 //! changes, or the player leaves, the crack is removed (stage -1).
 //!
 //! `destroy_progress` uses the hardness of the block, the vanilla tool rules (the `mineable` and
-//! `incorrect_for_*_tool` block tags), the ground check and the water check. It does not know
-//! Efficiency, Haste, Mining Fatigue or Aqua Affinity, and it finds "this block needs a tool for
-//! its drops" from the tags and the hardness. Thus the crack of the other players can be a
-//! little slower than the crack of the digger.
+//! `incorrect_for_*_tool` block tags), the ground check, the water check and the `DigSpeed` of the
+//! player. The core does not know enchantments or effects: a plugin sets `Player::dig_speed`
+//! (`scaffolding-vanilla` sets it from Efficiency, Haste, Mining Fatigue and Aqua Affinity). The
+//! rule "this block needs a tool for its drops" comes from the tags and the hardness.
+//!
+//! The same progress decides when a survival dig may finish, like vanilla
+//! `ServerPlayerGameMode.handleBlockBreakAction`: a block breaks at the start of a dig if one tick
+//! breaks it, and at the end of a dig if the progress is 0.7 or more (for the latency). If the
+//! client finishes the dig too early, the server waits until the progress is 1 and breaks the
+//! block then. A finish without a started dig on the same block does not break it.
 
 use crate::game::GameContext;
 use crate::game::block_events::within;
@@ -28,6 +34,34 @@ use std::sync::OnceLock;
 /// The distance at which players see the crack of a block that another player digs.
 pub const DIG_CRACK_RANGE: f64 = 32.0;
 
+/// The changes to the dig speed of a player that come from enchantments, effects and attributes
+/// (vanilla `Player.getDestroySpeed`). The core does not know these, so a plugin sets them in
+/// `Player::dig_speed`. The default is a player with no enchantments and no effects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DigSpeed {
+	/// Added to the speed of a tool that is faster than the hand on the block (vanilla attribute
+	/// `mining_efficiency`; Efficiency gives level * level + 1).
+	pub efficiency: f32,
+	/// Multiplies the speed (Haste, Mining Fatigue, and the attribute `block_break_speed`).
+	pub multiplier: f32,
+	/// Multiplies the speed while the eyes are in water (vanilla attribute
+	/// `submerged_mining_speed`: 0.2, or 1 with Aqua Affinity).
+	pub submerged: f32,
+}
+
+impl Default for DigSpeed {
+	fn default() -> Self {
+		Self {
+			efficiency: 0.0,
+			multiplier: 1.0,
+			submerged: 0.2,
+		}
+	}
+}
+
+/// The progress at which a finished dig breaks the block (vanilla: 0.7, for the latency).
+const FINISH_PROGRESS: f32 = 0.7;
+
 /// The dig of a player that the other players see.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Dig {
@@ -39,6 +73,8 @@ pub(crate) struct Dig {
 	pub started: u64,
 	/// The last stage that was sent, or -1.
 	pub stage: i8,
+	/// The client finished the dig too early: the block breaks when the progress is 1.
+	pub delayed: bool,
 }
 
 /// The block indices of each vanilla block tag that the dig rules use, made once.
@@ -102,11 +138,11 @@ fn tool_speed(block: usize, name: &str, tool: Option<&ItemStack>) -> (f32, bool)
 		"golden" => (12.0, "gold"),
 		_ => return (1.0, false),
 	};
-	if in_tag(&format!("minecraft:incorrect_for_{incorrect}_tool"), block) {
-		return (1.0, false);
-	}
+	// The `incorrect_for_*` rule refuses the drops but sets no speed, so the tool keeps the speed
+	// of its `mineable/*` rule (a wooden pickaxe digs iron ore at 2, with no drops).
 	if in_tag(&format!("minecraft:mineable/{kind}"), block) {
-		return (speed, true);
+		let correct = !in_tag(&format!("minecraft:incorrect_for_{incorrect}_tool"), block);
+		return (speed, correct);
 	}
 	(1.0, false)
 }
@@ -122,11 +158,29 @@ fn needs_tool(block: usize, name: &str, hardness: f32) -> bool {
 		|| matches!(name, "cobweb" | "snow" | "snow_block")
 }
 
+/// True if a block drops its items when a player breaks it with `tool` (vanilla
+/// `Player.hasCorrectToolForDrops`): the block needs no tool, or the tool is correct for it.
+pub fn has_correct_tool_for_drops(state: i32, tool: Option<&ItemStack>) -> bool {
+	let (Some(block), Some(hardness), Some(name)) = (block_index(state), hardness(state), block_name(state)) else {
+		return true;
+	};
+	let name = name.trim_start_matches("minecraft:");
+	!needs_tool(block, name, hardness) || tool_speed(block, name, tool).1
+}
+
 /// The part of a block that one tick of digging breaks (vanilla
-/// `BlockBehaviour.getDestroyProgress`): the speed of the tool, divided by the hardness, divided
-/// by 30 (with a correct tool) or 100. Digging in the air or with the eyes in water is 5 times
-/// slower. 0 for a block that cannot break, and 1 or more for a block that breaks at once.
+/// `BlockBehaviour.getDestroyProgress`) for a player with no enchantments and no effects. See
+/// `destroy_progress_with`.
 pub fn destroy_progress(state: i32, tool: Option<&ItemStack>, on_ground: bool, eyes_in_water: bool) -> f32 {
+	destroy_progress_with(state, tool, DigSpeed::default(), on_ground, eyes_in_water)
+}
+
+/// The part of a block that one tick of digging breaks (vanilla
+/// `BlockBehaviour.getDestroyProgress`): the speed of the tool (with the changes of `speed`),
+/// divided by the hardness, divided by 30 (with a correct tool) or 100. Digging in the air is 5
+/// times slower, and digging with the eyes in water multiplies the speed by `speed.submerged`. 0
+/// for a block that cannot break, and 1 or more for a block that breaks at once.
+pub fn destroy_progress_with(state: i32, tool: Option<&ItemStack>, speed: DigSpeed, on_ground: bool, eyes_in_water: bool) -> f32 {
 	let (Some(block), Some(hardness), Some(name)) = (block_index(state), hardness(state), block_name(state)) else {
 		return 0.0;
 	};
@@ -137,9 +191,14 @@ pub fn destroy_progress(state: i32, tool: Option<&ItemStack>, on_ground: bool, e
 		return 1.0;
 	}
 	let name = name.trim_start_matches("minecraft:");
+	let changes = speed;
 	let (mut speed, correct) = tool_speed(block, name, tool);
+	if speed > 1.0 && speed < f32::MAX {
+		speed += changes.efficiency;
+	}
+	speed *= changes.multiplier;
 	if eyes_in_water {
-		speed /= 5.0;
+		speed *= changes.submerged;
 	}
 	if !on_ground {
 		speed /= 5.0;
@@ -180,6 +239,35 @@ fn eyes_in_water(ctx: &GameContext, player: &Player) -> bool {
 }
 
 impl GameContext {
+	/// The part of the block at `pos` that one tick of digging by the player breaks, with the
+	/// item in the main hand, the dig speed, the ground check and the water check.
+	pub fn player_destroy_progress(&self, id: PlayerId, pos: BlockPos) -> f32 {
+		let Some(player) = self.players.get(id) else { return 0.0 };
+		let Some(state) = self.instances.get(player.instance).and_then(|i| i.get_block(pos)) else { return 0.0 };
+		self.progress_of(player, state)
+	}
+
+	fn progress_of(&self, player: &Player, state: i32) -> f32 {
+		let in_water = eyes_in_water(self, player);
+		destroy_progress_with(state, player.item_in_hand(Hand::Main), player.dig_speed, player.on_ground, in_water)
+	}
+
+	/// True if a finished dig of the player on `pos` may break the block now. If the dig is too
+	/// short, it becomes a delayed dig that breaks the block when the progress is 1. A finish
+	/// without a started dig on the same block returns false.
+	pub(crate) fn finish_dig(&mut self, id: PlayerId, pos: BlockPos) -> bool {
+		let Some(player) = self.players.get(id) else { return false };
+		let Some(dig) = player.digging.filter(|d| d.pos == pos && d.instance == player.instance) else { return false };
+		let progress = self.progress_of(player, dig.state) * (self.tick.saturating_sub(dig.started) + 1) as f32;
+		if progress >= FINISH_PROGRESS {
+			return true;
+		}
+		if let Some(d) = self.players.get_mut(id).and_then(|p| p.digging.as_mut()) {
+			d.delayed = true;
+		}
+		false
+	}
+
 	/// A player starts to dig a block that does not break at once.
 	pub(crate) fn start_dig(&mut self, id: PlayerId, pos: BlockPos, state: i32) {
 		self.end_dig(id);
@@ -191,6 +279,7 @@ impl GameContext {
 			state,
 			started: tick,
 			stage: -1,
+			delayed: false,
 		});
 	}
 
@@ -211,7 +300,8 @@ impl GameContext {
 		}
 	}
 
-	/// Each tick: send the new crack stage of each dig.
+	/// Each tick: send the new crack stage of each dig, and break the blocks of the delayed digs
+	/// that are done.
 	pub(crate) fn tick_digs(&mut self) {
 		let digging: Vec<PlayerId> = self.players.iter().filter(|(_, p)| p.digging.is_some()).map(|(id, _)| id).collect();
 		for id in digging {
@@ -222,9 +312,14 @@ impl GameContext {
 				self.end_dig(id);
 				continue;
 			}
-			let in_water = eyes_in_water(self, player);
-			let progress = destroy_progress(dig.state, player.item_in_hand(Hand::Main), player.on_ground, in_water);
-			let stage = stage(progress, self.tick.saturating_sub(dig.started));
+			let progress = self.progress_of(player, dig.state);
+			let ticks = self.tick.saturating_sub(dig.started);
+			if dig.delayed && progress * (ticks + 1) as f32 >= 1.0 {
+				self.end_dig(id);
+				self.break_dug_block(id, dig.pos);
+				continue;
+			}
+			let stage = stage(progress, ticks);
 			if stage == dig.stage {
 				continue;
 			}
@@ -257,11 +352,49 @@ mod tests {
 		assert!((destroy_progress(dirt, Some(&shovel), true, false) - 8.0 / 15.0).abs() < 1e-6);
 		// In the air, 5 times slower.
 		assert!((destroy_progress(dirt, None, false, false) - 1.0 / 75.0).abs() < 1e-6);
-		// A wooden pickaxe on diamond ore is not correct: hand speed.
+		// A wooden pickaxe on diamond ore (hardness 3) is not correct, but keeps its speed: 2 / 3 / 100.
 		let ore = default_state("diamond_ore").unwrap();
-		assert!((destroy_progress(ore, Some(&wooden), true, false) - 1.0 / 300.0).abs() < 1e-6);
+		assert!((destroy_progress(ore, Some(&wooden), true, false) - 2.0 / 300.0).abs() < 1e-6);
+		let iron_ore = default_state("iron_ore").unwrap();
+		assert!((destroy_progress(iron_ore, Some(&wooden), true, false) - 2.0 / 300.0).abs() < 1e-6);
+		assert!(!has_correct_tool_for_drops(iron_ore, Some(&wooden)));
 		assert_eq!(destroy_progress(default_state("bedrock").unwrap(), None, true, false), 0.0);
 		assert_eq!(destroy_progress(default_state("short_grass").unwrap(), None, true, false), 1.0);
+	}
+
+	#[test]
+	fn dig_speed_follows_the_vanilla_order() {
+		let stone = default_state("stone").unwrap();
+		let pickaxe = ItemStack::of("iron_pickaxe").unwrap();
+		// Efficiency V adds 26 to the speed of a fast tool: (6 + 26) / 1.5 / 30.
+		let efficiency = DigSpeed {
+			efficiency: 26.0,
+			..DigSpeed::default()
+		};
+		assert!((destroy_progress_with(stone, Some(&pickaxe), efficiency, true, false) - 32.0 / 45.0).abs() < 1e-6);
+		// Not to the hand.
+		assert!((destroy_progress_with(stone, None, efficiency, true, false) - 1.0 / 150.0).abs() < 1e-6);
+		// Haste II (1.4) and Aqua Affinity (1 under water).
+		let haste = DigSpeed {
+			multiplier: 1.4,
+			submerged: 1.0,
+			..DigSpeed::default()
+		};
+		assert!((destroy_progress_with(stone, Some(&pickaxe), haste, true, true) - 6.0 * 1.4 / 45.0).abs() < 1e-6);
+		// Under water without Aqua Affinity: 5 times slower.
+		assert!((destroy_progress_with(stone, Some(&pickaxe), DigSpeed::default(), true, true) - 6.0 * 0.2 / 45.0).abs() < 1e-6);
+	}
+
+	#[test]
+	fn drops_need_the_correct_tool() {
+		let stone = default_state("stone").unwrap();
+		let dirt = default_state("dirt").unwrap();
+		let ore = default_state("diamond_ore").unwrap();
+		assert!(!has_correct_tool_for_drops(stone, None));
+		assert!(has_correct_tool_for_drops(stone, Some(&ItemStack::of("wooden_pickaxe").unwrap())));
+		assert!(has_correct_tool_for_drops(dirt, None));
+		assert!(!has_correct_tool_for_drops(ore, Some(&ItemStack::of("stone_pickaxe").unwrap())));
+		assert!(has_correct_tool_for_drops(ore, Some(&ItemStack::of("iron_pickaxe").unwrap())));
 	}
 
 	#[test]

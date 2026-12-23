@@ -27,7 +27,7 @@ use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{GLOWSTONE, SMOOTH_STONE};
 use scaffolding::vanilla::blocks::container::{items_to_nbt, set_container_items};
 use scaffolding::vanilla::mobs::{self, MobKind};
-use scaffolding::vanilla::{BlocksPlugin, DeathPlugin, LevelPlugin, MobsPlugin, RespawnPlugin, SurvivalPlugin, VanillaCommandsPlugin, VanillaLevel};
+use scaffolding::vanilla::{BlocksPlugin, CraftingPlugin, DeathPlugin, LevelPlugin, MobsPlugin, RespawnPlugin, SurvivalPlugin, VanillaCommandsPlugin, VanillaLevel};
 use scaffolding::{GameContext, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
 use scaffolding_example_tools::ExampleTools;
 use std::sync::Arc;
@@ -152,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(level)
 		.plugin(VanillaCommandsPlugin::new())
 		.plugin(BlocksPlugin)
+		.plugin(CraftingPlugin)
 		.plugin(SurvivalPlugin::new())
 		.plugin(DeathPlugin::new())
 		.plugin(RespawnPlugin)

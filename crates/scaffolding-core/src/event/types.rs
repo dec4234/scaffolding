@@ -610,6 +610,29 @@ impl Event for NeighborUpdate {
 	}
 }
 
+/// A player took the result of a craft: from the 2x2 grid of the inventory, a crafting table, or
+/// another result slot of a menu with a `MenuLogic` (a stonecutter, a smithing table). The
+/// inputs are already used. A shift click that crafts many times fires once for each craft.
+#[derive(Debug, Clone)]
+pub struct ItemCraft {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	/// The kind of the menu, or `None` for the grid of the player inventory.
+	pub menu: Option<crate::inventory::MenuKind>,
+	/// The items that the player took.
+	pub item: crate::item::ItemStack,
+}
+
+impl Event for ItemCraft {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
 /// A scheduled block tick (`ctx.schedule_block_tick`) is due. The block at `position` is still of
 /// the block that was there when the tick was scheduled (the properties can be different), and
 /// its chunk is loaded. For example, a button goes up again in its tick.

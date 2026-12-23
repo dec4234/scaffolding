@@ -205,3 +205,24 @@ fn combat_checks_cancel_far_and_fast_attacks() {
 	));
 	assert_eq!(checks::attacks_per_second(&ctx, attacker), 4);
 }
+
+#[test]
+fn attacks_wear_the_weapon_and_damage_wears_the_armor() {
+	let (mut ctx, instance, attacker, victim) = duel(CombatStyle::Modern);
+	ctx.players.get_mut(attacker).unwrap().inventory_mut().set(36, ItemStack::of("iron_sword").unwrap());
+	ctx.players.get_mut(victim).unwrap().inventory_mut().set(6, ItemStack::of("iron_chestplate").unwrap());
+	for _ in 0..20 {
+		testing::tick(&mut ctx);
+	}
+	attack(&mut ctx, attacker, instance, victim.into(), CombatStyle::Modern);
+	let sword = ctx.players.get(attacker).unwrap().inventory().get(36).cloned().unwrap();
+	assert_eq!(crate::durability::damage(&sword), 1, "a sword takes 1 for each hit");
+	let chestplate = ctx.players.get(victim).unwrap().inventory().get(6).cloned().unwrap();
+	assert_eq!(crate::durability::damage(&chestplate), 1, "6 damage: max(1, 6 / 4) = 1");
+	// 12 damage takes 3 from each armor piece.
+	ctx.damage(victim, 12.0, DamageSource::entity(DamageType::PLAYER_ATTACK, attacker)).unwrap();
+	let chestplate = ctx.players.get(victim).unwrap().inventory().get(6).cloned().unwrap();
+	assert_eq!(crate::durability::damage(&chestplate), 4);
+	// An axe takes 2.
+	assert_eq!(crate::durability::attack_cost(&ItemStack::of("stone_axe").unwrap()), 2);
+}

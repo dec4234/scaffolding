@@ -1,9 +1,11 @@
 //! Inventory packets from clients, menus, item use, item drops and the inventory sync pass.
 
 use crate::entity::{DroppedItem, EquipmentSlot, ItemLifetime};
-use crate::event::{Event, InventoryClick, ItemUse, PlayerDropItem, PlayerSwapHands};
+use crate::event::{Event, InventoryClick, ItemCraft, ItemUse, PlayerDropItem, PlayerSwapHands};
 use crate::game::GameContext;
 use crate::inventory::click::{ClickStep, DragState, MenuWindow, PlayerWindow, apply};
+use crate::inventory::{CraftingLogic, Crafter};
+use std::sync::Arc;
 use crate::inventory::sync::{Remote, window_items};
 use crate::inventory::{ClickType, Menu, MenuClick, shrink, slot};
 use crate::item::ItemStack;
@@ -11,7 +13,7 @@ use crate::player::gamemode::GameMode;
 use crate::player::{Hand, PlayerId};
 use sandstone::protocol::game::player::inventory::slotdata::SlotData;
 use sandstone::protocol::packets::packet_parts::player::UseItemHand;
-use sandstone::protocol::packets::{ClickContainerPacket, CloseContainerPacket, OpenScreenPacket, Packet};
+use sandstone::protocol::packets::{ClickContainerPacket, CloseContainerPacket, OpenScreenPacket, Packet, SetContainerPropertyPacket};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 
 /// The equipment slots that other players see on a player.
@@ -32,6 +34,21 @@ fn touches_menu(click: &ClickType, slot: Option<usize>, menu_size: Option<usize>
 		|| matches!(click, ClickType::Drag(_, slots) if slots.iter().any(|s| *s < size))
 }
 
+/// Send the properties of a menu that the viewer does not have (Set Container Property).
+fn send_properties(window_id: u8, connection: &crate::network::ConnectionHandle, menu: &mut Menu) {
+	let values = menu.properties().to_vec();
+	for (i, value) in values.into_iter().enumerate() {
+		if menu.sent_properties.get(i).copied().flatten() == Some(value) {
+			continue;
+		}
+		let Ok(index) = i16::try_from(i) else { continue };
+		connection.send(Packet::SetContainerProperty(SetContainerPropertyPacket::new(VarInt(window_id as i32), index, value)));
+		if let Some(sent) = menu.sent_properties.get_mut(i) {
+			*sent = Some(value);
+		}
+	}
+}
+
 pub(crate) fn to_hand(hand: UseItemHand) -> Hand {
 	match hand {
 		UseItemHand::MainHand => Hand::Main,
@@ -40,6 +57,17 @@ pub(crate) fn to_hand(hand: UseItemHand) -> Hand {
 }
 
 impl GameContext {
+	/// Set the recipes of the crafting grids: the 2x2 grid of the player inventory and the
+	/// crafting tables of `Menu::crafting_table`. Without a crafter the result slots stay empty.
+	pub fn set_crafter(&mut self, crafter: Arc<dyn Crafter>) {
+		self.crafter = Some(crafter);
+	}
+
+	/// The recipes of the crafting grids, if a plugin set them.
+	pub fn crafter(&self) -> Option<Arc<dyn Crafter>> {
+		self.crafter.clone()
+	}
+
 	/// Open a menu for a player. A menu that the player has open closes first (its close
 	/// handler runs). A shared menu (`Menu::shared`) gets the items of an open menu with the same
 	/// share key.
@@ -61,6 +89,8 @@ impl GameContext {
 			.send(OpenScreenPacket::new(VarInt(window_id as i32), VarInt(menu.kind().protocol_id()), menu.title().clone()));
 		p.window.switch(window_id, menu.size() + 36);
 		p.window.send_full(&p.connection, &p.inventory, Some(&menu));
+		menu.sent_properties.iter_mut().for_each(|s| *s = None);
+		send_properties(p.window.window_id, &p.connection, &mut menu);
 		p.inventory.changed = false;
 		menu.changed = false;
 		p.menu = Some(menu);
@@ -270,31 +300,111 @@ impl GameContext {
 			ClickType::Drop | ClickType::DropAll | ClickType::LeftOutside | ClickType::RightOutside | ClickType::HotbarSwap(_) | ClickType::OffHandSwap
 		);
 		let snapshot = may_drop.then(|| (player.inventory.clone(), player.menu.as_ref().map(|m| m.items().to_vec())));
-		let dropped = match player.menu.as_mut() {
-			Some(menu) => apply(
-				&mut MenuWindow {
-					menu: menu.items_mut(),
-					inventory: &mut player.inventory,
-				},
-				&click,
-				slot,
-				creative,
-			),
-			None => apply(&mut PlayerWindow(&mut player.inventory), &click, slot, creative),
+		let before = player.menu.as_ref().filter(|m| m.on_change.is_some()).map(|m| m.items().to_vec());
+		let crafting = self.crafter.clone().map(|c| CraftingLogic::new(c, 2));
+		let (dropped, crafted, taken) = match player.menu.as_mut() {
+			Some(menu) => {
+				let (items, logic) = menu.parts_mut();
+				let mut w = MenuWindow::new(items, &mut player.inventory, logic);
+				let dropped = apply(&mut w, &click, slot, creative);
+				w.update();
+				let out = (dropped, std::mem::take(&mut w.crafted), std::mem::take(&mut w.taken));
+				menu.sync_logic_properties();
+				out
+			}
+			None => {
+				let mut w = PlayerWindow::new(&mut player.inventory, crafting);
+				let dropped = apply(&mut w, &click, slot, creative);
+				w.update_result();
+				(dropped, std::mem::take(&mut w.crafted), Vec::new())
+			}
 		};
-		if dropped.is_empty() || self.fire_drops(id, dropped).is_empty() {
-			return false;
+		if !dropped.is_empty() && !self.fire_drops(id, dropped).is_empty() {
+			// A listener cancelled a drop: undo the whole click.
+			if let Some(player) = self.players.get_mut(id)
+				&& let Some((inventory, menu_items)) = snapshot
+			{
+				player.inventory = inventory;
+				if let (Some(menu), Some(items)) = (player.menu.as_mut(), menu_items) {
+					*menu.items_mut() = items;
+				}
+			}
+			return true;
 		}
-		// A listener cancelled a drop: undo the whole click.
-		if let Some(player) = self.players.get_mut(id)
-			&& let Some((inventory, menu_items)) = snapshot
+		self.after_menu_change(id, window_id, crafted, taken, before);
+		false
+	}
+
+	/// Fire the events and handlers of a click or a button: `ItemCraft` for each result that the
+	/// player took, the take handler of the menu, and its change handler if the items changed.
+	fn after_menu_change(&mut self, id: PlayerId, window_id: i32, crafted: Vec<ItemStack>, taken: Vec<(usize, ItemStack)>, before: Option<Vec<Option<ItemStack>>>) {
+		let Some(player) = self.players.get(id) else { return };
+		let instance = player.instance();
+		let menu = player.menu.as_ref().map(Menu::kind);
+		for item in crafted {
+			self.fire(&mut ItemCraft {
+				player: id,
+				instance,
+				menu,
+				item,
+			});
+		}
+		let still_open = |ctx: &GameContext| ctx.players.get(id).is_some_and(|p| p.window.window_id as i32 == window_id && p.menu.is_some());
+		if !taken.is_empty()
+			&& still_open(self)
+			&& let Some(mut handler) = self.players.get_mut(id).and_then(|p| p.menu.as_mut()).and_then(|m| m.on_take.take())
 		{
-			player.inventory = inventory;
-			if let (Some(menu), Some(items)) = (player.menu.as_mut(), menu_items) {
-				*menu.items_mut() = items;
+			for (slot, item) in taken {
+				handler(self, id, slot, item);
+			}
+			if still_open(self)
+				&& let Some(menu) = self.players.get_mut(id).and_then(|p| p.menu.as_mut())
+				&& menu.on_take.is_none()
+			{
+				menu.on_take = Some(handler);
 			}
 		}
-		true
+		let Some(before) = before else { return };
+		if !still_open(self) {
+			return;
+		}
+		let Some(menu) = self.players.get_mut(id).and_then(|p| p.menu.as_mut()) else { return };
+		if menu.items() == before.as_slice() {
+			return;
+		}
+		let Some(mut handler) = menu.on_change.take() else { return };
+		// The handler gets the menu out of the player, and the menu goes back after it.
+		let Some(mut menu) = self.players.get_mut(id).and_then(|p| p.menu.take()) else { return };
+		handler(self, id, &mut menu);
+		if menu.on_change.is_none() {
+			menu.on_change = Some(handler);
+		}
+		if let Some(p) = self.players.get_mut(id)
+			&& p.menu.is_none()
+			&& p.window.window_id as i32 == window_id
+		{
+			p.menu = Some(menu);
+		}
+	}
+
+	/// A Click Container Button packet (a stonecutter recipe, an enchantment): the button of the
+	/// logic of the open menu.
+	pub(crate) fn handle_click_button(&mut self, id: PlayerId, window_id: i32, button: i32) {
+		let Some(player) = self.players.get_mut(id) else { return };
+		if window_id != player.window.window_id as i32 || player.game_mode == GameMode::Spectator {
+			return;
+		}
+		let Ok(button) = u32::try_from(button) else { return };
+		let Some(menu) = player.menu.as_mut() else { return };
+		let before = menu.on_change.is_some().then(|| menu.items().to_vec());
+		let (items, logic) = menu.parts_mut();
+		let Some(logic) = logic else { return };
+		if !logic.button(items, button) {
+			return;
+		}
+		logic.update(items);
+		menu.sync_logic_properties();
+		self.after_menu_change(id, window_id, Vec::new(), Vec::new(), before);
 	}
 
 	/// A creative mode client set a slot of its inventory (slot -1 drops the item).
@@ -319,6 +429,11 @@ impl GameContext {
 			return;
 		}
 		player.inventory.set(slot, item.clone());
+		if crate::inventory::slot::CRAFT_GRID.contains(&slot)
+			&& let Some(crafter) = self.crafter.clone()
+		{
+			PlayerWindow::new(&mut player.inventory, Some(CraftingLogic::new(crafter, 2))).update_result();
+		}
 		// The client has the item already.
 		let window_slot = match player.menu.as_ref() {
 			Some(menu) => crate::inventory::click::menu_window_slot(menu.size(), slot),
@@ -498,6 +613,7 @@ impl GameContext {
 			player.inventory.changed = false;
 			if let Some(menu) = player.menu.as_mut() {
 				menu.changed = false;
+				send_properties(player.window.window_id, &player.connection, menu);
 			}
 		}
 	}

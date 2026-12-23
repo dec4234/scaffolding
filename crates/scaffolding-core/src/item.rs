@@ -13,7 +13,9 @@
 //!     .with_glint(true);
 //! ```
 
+pub mod adventure;
 pub mod custom;
+pub mod snbt;
 
 pub use custom::{CUSTOM_ITEM_KEY, CustomItem, CustomItemError, CustomItems};
 
@@ -505,68 +507,46 @@ impl ItemStack {
 				}
 				continue;
 			}
-			let component = match (name.as_str(), tag) {
-				("minecraft:custom_data", NbtTag::Compound(c)) => StructuredComponent::CustomData(c.clone()),
-				("minecraft:max_stack_size", NbtTag::Int(v)) => StructuredComponent::MaxStackSize(VarInt(*v)),
-				("minecraft:max_damage", NbtTag::Int(v)) => StructuredComponent::MaxDamage(VarInt(*v)),
-				("minecraft:map_id", NbtTag::Int(v)) => StructuredComponent::MapId(VarInt(*v)),
-				("minecraft:damage", NbtTag::Int(v)) => StructuredComponent::Damage(VarInt(*v)),
-				("minecraft:unbreakable", _) => StructuredComponent::Unbreakable,
-				("minecraft:custom_name", tag) => match TextComponent::try_from(tag.clone()) {
-					Ok(text) => StructuredComponent::CustomName(text),
-					Err(_) => continue,
-				},
-				("minecraft:item_name", tag) => match TextComponent::try_from(tag.clone()) {
-					Ok(text) => StructuredComponent::ItemName(text),
-					Err(_) => continue,
-				},
-				("minecraft:item_model", NbtTag::String(id)) => match id.parse() {
-					Ok(id) => StructuredComponent::ItemModel(id),
-					Err(_) => continue,
-				},
-				("minecraft:lore", NbtTag::List(list)) => StructuredComponent::Lore(PrefixedArray::new(
-					list.list.iter().filter_map(|t| TextComponent::try_from(t.clone().unwrap_list_item()).ok()).collect(),
-				)),
-				("minecraft:custom_model_data", NbtTag::Compound(c)) => StructuredComponent::CustomModelData(CustomModelDataComponent {
-					floats: PrefixedArray::new(c.get("floats").cloned().and_then(|t| Vec::<f32>::try_from(t).ok()).unwrap_or_default()),
-					flags: PrefixedArray::new(
-						c.get("flags")
-							.cloned()
-							.and_then(|t| Vec::<i8>::try_from(t).ok())
-							.unwrap_or_default()
-							.into_iter()
-							.map(|b| b != 0)
-							.collect(),
-					),
-					strings: PrefixedArray::new(c.get("strings").cloned().and_then(|t| Vec::<String>::try_from(t).ok()).unwrap_or_default()),
-					colors: PrefixedArray::new(c.get("colors").cloned().and_then(|t| Vec::<i32>::try_from(t).ok()).unwrap_or_default()),
-				}),
-				("minecraft:enchantment_glint_override", NbtTag::Byte(b)) => StructuredComponent::EnchantmentGlintOverride(*b != 0),
-				("minecraft:rarity", NbtTag::String(r)) => match RARITIES.iter().position(|n| *n == r.as_str()) {
-					Some(i) => StructuredComponent::Rarity(VarInt(i as i32)),
-					None => continue,
-				},
-				("minecraft:repair_cost", NbtTag::Int(v)) => StructuredComponent::RepairCost(VarInt(*v)),
-				("minecraft:dyed_color", NbtTag::Int(v)) => StructuredComponent::DyedColor(*v),
-				("minecraft:dyed_color", NbtTag::Compound(c)) => match c.get("rgb") {
-					Some(NbtTag::Int(v)) => StructuredComponent::DyedColor(*v),
-					_ => continue,
-				},
-				("minecraft:ominous_bottle_amplifier", NbtTag::Int(v)) => StructuredComponent::OminousBottleAmplifier(VarInt(*v)),
-				("minecraft:enchantments", tag) => StructuredComponent::Enchantments(enchantments_from_nbt(tag)),
-				("minecraft:stored_enchantments", tag) => StructuredComponent::StoredEnchantments(enchantments_from_nbt(tag)),
-				("minecraft:charged_projectiles", tag) => StructuredComponent::ChargedProjectiles(PrefixedArray::new(stacks_from_nbt(tag))),
-				("minecraft:bundle_contents", tag) => StructuredComponent::BundleContents(PrefixedArray::new(stacks_from_nbt(tag))),
-				("minecraft:container", tag) => StructuredComponent::Container(PrefixedArray::new(container_from_nbt(tag))),
-				_ => {
-					debug!("The component {name} of a {id} is not loaded");
-					continue;
-				}
-			};
-			stack.set_component(component);
+			match component_from_nbt(name, tag, false) {
+				Ok(component) => stack.set_component(component),
+				Err(_) => debug!("The component {name} of a {id} is not loaded"),
+			}
 		}
 		stack.read_extra_components(nbt);
 		Some(stack)
+	}
+
+	/// Apply a component patch in the vanilla NBT form, as in the `components` tag of an item or
+	/// the `[...]` of an item in a command: `{"minecraft:damage": 5, "!minecraft:lore": {}}`. A
+	/// name with no namespace gets `minecraft:`. A name that starts with `!` removes the component.
+	///
+	/// This is strict, as vanilla commands are: an unknown component, a value of the wrong form or
+	/// out of range, or an unknown enchantment is an error, and then the stack does not change.
+	pub fn apply_components_nbt(&mut self, components: &NbtCompound) -> Result<(), ComponentError> {
+		let mut patched = self.clone();
+		for (name, tag) in components.iter() {
+			let (remove, name) = match name.strip_prefix('!') {
+				Some(name) => (true, name),
+				None => (false, name.as_str()),
+			};
+			let full = if name.contains(':') {
+				name.to_string()
+			} else {
+				format!("minecraft:{name}")
+			};
+			if remove {
+				let id = removed_id(&full).ok_or(ComponentError::NotRemovable(full))?;
+				patched.remove_component(id);
+			} else {
+				patched.set_component(component_from_nbt(&full, tag, true)?);
+			}
+		}
+		let damageable = patched.component(component_id::MAX_DAMAGE).is_some();
+		if damageable && patched.max_stack_size() > 1 {
+			return Err(ComponentError::DamageableAndStackable);
+		}
+		*self = patched;
+		Ok(())
 	}
 
 	/// Add the components of the `scaffolding:components` tag that the vanilla tags did not give.
@@ -589,6 +569,132 @@ impl ItemStack {
 			self.remove_component(removed.0);
 		}
 	}
+}
+
+/// Why `ItemStack::apply_components_nbt` refused a component patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComponentError {
+	/// This server does not know a component with this name.
+	Unknown(String),
+	/// The value of the component has the wrong form, is out of range, or names an unknown
+	/// enchantment.
+	Malformed(String),
+	/// This server cannot remove the component with `!`.
+	NotRemovable(String),
+	/// A stack with `max_damage` must have a `max_stack_size` of 1.
+	DamageableAndStackable,
+}
+
+impl std::fmt::Display for ComponentError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			ComponentError::Unknown(name) => write!(f, "Unknown component '{name}'"),
+			ComponentError::Malformed(name) => write!(f, "Malformed '{name}' component"),
+			ComponentError::NotRemovable(name) => write!(f, "The component '{name}' cannot be removed"),
+			ComponentError::DamageableAndStackable => write!(f, "Item stack can't be both damageable and stackable"),
+		}
+	}
+}
+
+impl std::error::Error for ComponentError {}
+
+/// A whole number of any NBT number type, as vanilla codecs read it.
+fn nbt_int(tag: &NbtTag) -> Option<i32> {
+	match tag {
+		NbtTag::Byte(v) => Some(*v as i32),
+		NbtTag::Short(v) => Some(*v as i32),
+		NbtTag::Int(v) => Some(*v),
+		NbtTag::Long(v) => i32::try_from(*v).ok(),
+		_ => None,
+	}
+}
+
+/// Read one component from its vanilla NBT form. `name` has the namespace. With `strict`, values
+/// out of the vanilla range and unknown enchantments are errors; without it, as for a saved item,
+/// they are read as well as possible.
+fn component_from_nbt(name: &str, tag: &NbtTag, strict: bool) -> Result<StructuredComponent, ComponentError> {
+	let malformed = || ComponentError::Malformed(name.to_string());
+	let int_in = |min: i32, max: i32| nbt_int(tag).filter(|v| !strict || (min..=max).contains(v)).map(VarInt).ok_or_else(malformed);
+	let text = || TextComponent::try_from(tag.clone()).map_err(|_| malformed());
+	let enchantments = || {
+		let list = enchantments_from_nbt(tag);
+		let given = match tag {
+			NbtTag::Compound(c) => match c.get("levels") {
+				Some(NbtTag::Compound(levels)) => levels.len(),
+				_ => c.len(),
+			},
+			_ => return Err(malformed()),
+		};
+		let bad_level = list.entries.slice().iter().any(|e| !(1..=255).contains(&e.level.0));
+		if strict && (list.entries.slice().len() != given || bad_level) {
+			return Err(malformed());
+		}
+		Ok(list)
+	};
+	Ok(match name {
+		"minecraft:custom_data" => match tag {
+			NbtTag::Compound(c) => StructuredComponent::CustomData(c.clone()),
+			_ => return Err(malformed()),
+		},
+		"minecraft:max_stack_size" => StructuredComponent::MaxStackSize(int_in(1, MAX_STACK_LIMIT)?),
+		"minecraft:max_damage" => StructuredComponent::MaxDamage(int_in(1, i32::MAX)?),
+		"minecraft:damage" => StructuredComponent::Damage(int_in(0, i32::MAX)?),
+		"minecraft:map_id" => StructuredComponent::MapId(int_in(i32::MIN, i32::MAX)?),
+		"minecraft:unbreakable" => StructuredComponent::Unbreakable,
+		"minecraft:custom_name" => StructuredComponent::CustomName(text()?),
+		"minecraft:item_name" => StructuredComponent::ItemName(text()?),
+		"minecraft:item_model" => match tag {
+			NbtTag::String(id) => StructuredComponent::ItemModel(id.parse().map_err(|_| malformed())?),
+			_ => return Err(malformed()),
+		},
+		"minecraft:lore" => match tag {
+			NbtTag::List(list) => {
+				let lines: Vec<TextComponent> = list.list.iter().filter_map(|t| TextComponent::try_from(t.clone().unwrap_list_item()).ok()).collect();
+				if strict && (lines.len() != list.list.len() || lines.len() > 256) {
+					return Err(malformed());
+				}
+				StructuredComponent::Lore(PrefixedArray::new(lines))
+			}
+			_ => return Err(malformed()),
+		},
+		"minecraft:custom_model_data" => match tag {
+			NbtTag::Compound(c) => StructuredComponent::CustomModelData(CustomModelDataComponent {
+				floats: PrefixedArray::new(c.get("floats").cloned().and_then(|t| Vec::<f32>::try_from(t).ok()).unwrap_or_default()),
+				flags: PrefixedArray::new(
+					c.get("flags")
+						.cloned()
+						.and_then(|t| Vec::<i8>::try_from(t).ok())
+						.unwrap_or_default()
+						.into_iter()
+						.map(|b| b != 0)
+						.collect(),
+				),
+				strings: PrefixedArray::new(c.get("strings").cloned().and_then(|t| Vec::<String>::try_from(t).ok()).unwrap_or_default()),
+				colors: PrefixedArray::new(c.get("colors").cloned().and_then(|t| Vec::<i32>::try_from(t).ok()).unwrap_or_default()),
+			}),
+			_ => return Err(malformed()),
+		},
+		"minecraft:enchantment_glint_override" => StructuredComponent::EnchantmentGlintOverride(int_in(0, 1)?.0 != 0),
+		"minecraft:rarity" => match tag {
+			NbtTag::String(r) => match RARITIES.iter().position(|n| *n == r.as_str()) {
+				Some(i) => StructuredComponent::Rarity(VarInt(i as i32)),
+				None => return Err(malformed()),
+			},
+			_ => return Err(malformed()),
+		},
+		"minecraft:repair_cost" => StructuredComponent::RepairCost(int_in(0, i32::MAX)?),
+		"minecraft:dyed_color" => match tag {
+			NbtTag::Compound(c) => StructuredComponent::DyedColor(c.get("rgb").and_then(nbt_int).ok_or_else(malformed)?),
+			tag => StructuredComponent::DyedColor(nbt_int(tag).ok_or_else(malformed)?),
+		},
+		"minecraft:ominous_bottle_amplifier" => StructuredComponent::OminousBottleAmplifier(int_in(0, 4)?),
+		"minecraft:enchantments" => StructuredComponent::Enchantments(enchantments()?),
+		"minecraft:stored_enchantments" => StructuredComponent::StoredEnchantments(enchantments()?),
+		"minecraft:charged_projectiles" => StructuredComponent::ChargedProjectiles(PrefixedArray::new(stacks_from_nbt(tag))),
+		"minecraft:bundle_contents" => StructuredComponent::BundleContents(PrefixedArray::new(stacks_from_nbt(tag))),
+		"minecraft:container" => StructuredComponent::Container(PrefixedArray::new(container_from_nbt(tag))),
+		_ => return Err(ComponentError::Unknown(name.to_string())),
+	})
 }
 
 /// The tag of the components that have no vanilla NBT form in `to_nbt`, and its data version.
@@ -631,10 +737,10 @@ fn enchantments_from_nbt(tag: &NbtTag) -> EnchantmentList {
 			} else {
 				format!("minecraft:{name}")
 			};
-			if let (Some(id), NbtTag::Int(level)) = (names.iter().position(|n| *n == full), level) {
+			if let (Some(id), Some(level)) = (names.iter().position(|n| *n == full), nbt_int(level)) {
 				entries.push(EnchantmentEntry {
 					type_id: VarInt(id as i32),
-					level: VarInt(*level),
+					level: VarInt(level),
 				});
 			}
 		}

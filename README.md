@@ -8,8 +8,6 @@
   A library for building custom Minecraft: Java Edition minigames and performance critical servers.
 </p>
 
-Scaffolding targets Minecraft 26.3.
-
 ## Quick start
 
 Run the example from the workspace root.

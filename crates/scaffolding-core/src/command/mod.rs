@@ -31,7 +31,7 @@ pub use sandstone::game::command::{CommandParseError, CommandParseErrorKind, Sug
 
 use crate::event::{Event, PlayerCommand};
 use crate::game::GameContext;
-use crate::item::ItemPredicate;
+use crate::item::{ItemPredicate, ItemStack};
 use crate::player::{PlayerId, Vec3};
 use crate::text::{TextColor, TextComponent};
 use argument::{ItemArgument, PlayerArgument, PositionArgument, ResourceOrTagArgument, TimeArgument, Vec2Argument};
@@ -305,8 +305,13 @@ impl Arguments {
 
 	/// The protocol ID of an `Item` argument.
 	pub fn item(&self, name: &str) -> Option<i32> {
+		self.item_stack(name).map(ItemStack::item)
+	}
+
+	/// The stack of an `Item` argument: one item, with the components from the command.
+	pub fn item_stack(&self, name: &str) -> Option<&ItemStack> {
 		match self.get(name)? {
-			ArgumentValue::Item(v) => Some(*v),
+			ArgumentValue::Item(v) => Some(v),
 			_ => None,
 		}
 	}

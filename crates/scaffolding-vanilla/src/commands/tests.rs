@@ -49,6 +49,29 @@ fn give_splits_stacks_and_checks_the_limit() {
 }
 
 #[test]
+fn give_with_components() {
+	let (mut ctx, players) = setup(&["Alex"]);
+	let alex = players[0].0;
+	let reply = ctx.execute_remote_command(r#"give Alex diamond[max_stack_size=1,custom_name={text:"Gem",color:"aqua"},enchantment_glint_override=true] 3"#);
+	assert_eq!(reply, ["Gave 3 [diamond] to Alex"]);
+	let inventory = ctx.players.get(alex).unwrap().inventory();
+	for i in 0..3 {
+		let stack = inventory.get(slot::hotbar(i)).unwrap();
+		assert_eq!((stack.count(), stack.max_stack_size(), stack.glint()), (1, 1, Some(true)));
+		assert!(stack.custom_name().is_some());
+	}
+	// The limit uses the stack size from the components.
+	assert_eq!(ctx.execute_remote_command("give Alex diamond[max_stack_size=1] 101"), ["Can't give more than 100 of diamond"]);
+	// Stacks with the same components stack together, and other stacks do not.
+	ctx.execute_remote_command("give Alex apple[custom_name=Red] 2");
+	ctx.execute_remote_command("give Alex apple[custom_name=Red] 2");
+	ctx.execute_remote_command("give Alex apple");
+	let inventory = ctx.players.get(alex).unwrap().inventory();
+	assert_eq!(inventory.get(slot::hotbar(3)).map(|s| (s.count(), s.custom_name().is_some())), Some((4, true)));
+	assert_eq!(inventory.get(slot::hotbar(4)).map(|s| (s.count(), s.custom_name().is_some())), Some((1, false)));
+}
+
+#[test]
 fn give_drops_what_does_not_fit() {
 	let (mut ctx, players) = setup(&["Alex"]);
 	let alex = players[0].0;
@@ -75,7 +98,8 @@ fn give_to_many_players_and_errors() {
 	assert_eq!(ctx.execute_remote_command("give Nobody apple")[0], "No player was found");
 	assert_eq!(ctx.execute_remote_command("give Alex not_an_item")[0], "Unknown item 'not_an_item'");
 	assert_eq!(ctx.execute_remote_command("give Alex air")[0], "Unknown item 'air'");
-	assert_eq!(ctx.execute_remote_command("give Alex diamond[max_stack_size=1]")[0], "Item components are not supported yet");
+	assert_eq!(ctx.execute_remote_command("give Alex diamond[nothing=1]")[0], "Unknown component 'minecraft:nothing'");
+	assert_eq!(ctx.execute_remote_command("give Alex diamond[max_stack_size=100]")[0], "Malformed 'minecraft:max_stack_size' component");
 	assert!(ctx.execute_remote_command("give Alex apple 0")[0].contains("must not be less than 1"));
 	assert!(ctx.execute_remote_command("give @e[type=zombie] apple")[0].starts_with("Only players may be affected"));
 	assert_eq!(count(&ctx, players[0].0, "apple"), 3);

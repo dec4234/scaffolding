@@ -17,7 +17,7 @@ use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::skins::SkinsPlugin;
 use scaffolding::vanilla::worldgen::structure::template::StructureTemplates;
 use scaffolding::vanilla::{
-	BlocksPlugin, DeathPlugin, FluidPlugin, LevelPlugin, MapsPlugin, MobsPlugin, PvpPlugin, RespawnPlugin, SurvivalPlugin, VanillaCommandsPlugin,
+	BlocksPlugin, CraftingPlugin, DeathPlugin, FluidPlugin, LevelPlugin, MapsPlugin, MobsPlugin, PvpPlugin, RespawnPlugin, SurvivalPlugin, VanillaCommandsPlugin,
 };
 use scaffolding::{Server, ServerConfig};
 use scaffolding_example_tools::ExampleTools;
@@ -33,7 +33,9 @@ async fn main() -> anyhow::Result<()> {
 
 	// `LevelPlugin` opens (or makes) the world folder. `VanillaCommandsPlugin` adds the vanilla
 	// commands, such as `/tp`, `/gamemode`, `/give`, `/locate`, `/ban`, `/op` and `/whitelist`.
-	// `BlocksPlugin` adds the placement rules, and `FluidPlugin` makes water and lava flow. `MapsPlugin` adds the vanilla maps and saves them in
+	// `BlocksPlugin` adds the placement rules, and `FluidPlugin` makes water and lava flow.
+	// `CraftingPlugin` adds the vanilla recipes, crafting tables, furnaces, stonecutters and
+	// smithing tables. `MapsPlugin` adds the vanilla maps and saves them in
 	// the world folder, so it comes after `LevelPlugin`.
 	//
 	// `SurvivalPlugin` adds fall damage, hunger and the damage of the world. `DeathPlugin` adds the
@@ -49,6 +51,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(level)
 		.plugin(VanillaCommandsPlugin::new())
 		.plugin(BlocksPlugin)
+		.plugin(CraftingPlugin)
 		.plugin(FluidPlugin)
 		.plugin(MapsPlugin)
 		.plugin(SurvivalPlugin::new())

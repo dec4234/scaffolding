@@ -5,7 +5,8 @@
 //! a sandstone `ArgumentType` for each of them.
 
 use super::{Source, SourceType};
-use crate::item::{ItemPredicate, is_item, item_id};
+use crate::item::{ItemPredicate, ItemStack, is_item, item_id, snbt};
+use sandstone::protocol_types::datatypes::nbt::NbtCompound;
 use crate::player::{PlayerId, Vec3};
 use sandstone::game::command::{self as sc, ArgumentError, Coordinates, CustomValue, EntityArgument, EntitySelector, Suggestion, Vec3Argument, ask_server};
 use sandstone::protocol_types::datatypes::command::Parser;
@@ -163,8 +164,8 @@ pub enum ArgumentValue {
 	/// X and Z, with relative coordinates already resolved.
 	Vec2(f64, f64),
 	Coordinates(Coordinates),
-	/// The protocol ID of an item.
-	Item(i32),
+	/// One item, with the components from the `[...]` after its ID.
+	Item(ItemStack),
 	ItemPredicate(ItemPredicate),
 }
 
@@ -369,7 +370,8 @@ impl sc::ArgumentType<SourceType> for Vec2Argument {
 }
 
 /// `ArgumentType::Item` and `ArgumentType::ItemPredicate`: an item ID, and for a predicate also
-/// `*`. The value is an `ArgumentValue` in a `CustomValue`.
+/// `*`. An item can have components, as in vanilla: `diamond_sword[damage=5,!lore]`. The value
+/// is an `ArgumentValue` in a `CustomValue`.
 pub(crate) struct ItemArgument {
 	pub predicate: bool,
 }
@@ -386,8 +388,8 @@ impl sc::ArgumentType<SourceType> for ItemArgument {
 	fn read(&self, _source: &Source, rest: &str) -> Result<(usize, sc::ArgumentValue), ArgumentError> {
 		let end = rest.find(|c: char| !matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/' | ':' | '#' | '*')).unwrap_or(rest.len());
 		let text = &rest[..end];
-		if rest[end..].starts_with(['[', '{']) {
-			return Err(ArgumentError::custom("Item components are not supported yet"));
+		if self.predicate && rest[end..].starts_with(['[', '{']) {
+			return Err(ArgumentError::custom("Item predicate components are not supported yet"));
 		}
 		let value = if self.predicate && text == "*" {
 			ArgumentValue::ItemPredicate(ItemPredicate::Any)
@@ -399,10 +401,71 @@ impl sc::ArgumentType<SourceType> for ItemArgument {
 			if self.predicate {
 				ArgumentValue::ItemPredicate(ItemPredicate::Item(item))
 			} else {
-				ArgumentValue::Item(item)
+				let mut stack = ItemStack::new(item).ok_or_else(unknown)?;
+				let mut len = end;
+				if rest[end..].starts_with('[') {
+					let (components, used) = read_components(&rest[end..]).map_err(|e| e.shift(end))?;
+					stack.apply_components_nbt(&components).map_err(|e| ArgumentError::custom(e.to_string()).shift(end))?;
+					len += used;
+				}
+				return Ok((len, sc::ArgumentValue::Custom(CustomValue::new(ArgumentValue::Item(stack)))));
 			}
 		};
 		Ok((end, sc::ArgumentValue::Custom(CustomValue::new(value))))
+	}
+}
+
+/// Read the component list of an item argument, `[name=value,!name,...]`, from the start of
+/// `text`. Returns the components as they appear in the `components` tag of an item
+/// (`{"minecraft:damage": 5, "!minecraft:lore": {}}`) and the number of bytes that the list uses.
+fn read_components(text: &str) -> Result<(NbtCompound, usize), ArgumentError> {
+	let skip = |pos: usize| pos + text[pos..].len() - text[pos..].trim_start().len();
+	let expected = |pos: usize, what: &str| ArgumentError::custom(format!("Expected {what}")).shift(pos);
+	let mut components = NbtCompound::new_no_name();
+	let mut pos = skip(1);
+	if text[pos..].starts_with(']') {
+		return Ok((components, pos + 1));
+	}
+	loop {
+		let remove = text[pos..].starts_with('!');
+		if remove {
+			pos = skip(pos + 1);
+		}
+		let name_len = text[pos..].find(|c: char| !matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/' | ':')).unwrap_or(text.len() - pos);
+		let name = &text[pos..pos + name_len];
+		if name.is_empty() {
+			return Err(expected(pos, "a component name"));
+		}
+		let full = if name.contains(':') {
+			name.to_string()
+		} else {
+			format!("minecraft:{name}")
+		};
+		let key = if remove {
+			format!("!{full}")
+		} else {
+			full.clone()
+		};
+		if components.get(full.as_str()).is_some() || components.get(format!("!{full}")).is_some() {
+			return Err(ArgumentError::custom(format!("Component '{full}' was repeated, but only one value can be specified")).shift(pos));
+		}
+		pos = skip(pos + name_len);
+		if remove {
+			components.add(key, NbtCompound::new_no_name());
+		} else {
+			if !text[pos..].starts_with('=') {
+				return Err(expected(pos, "'='"));
+			}
+			pos = skip(pos + 1);
+			let (value, used) = snbt::read(&text[pos..]).map_err(|e| ArgumentError::custom(e.message).shift(pos + e.offset))?;
+			components.add(key, value);
+			pos = skip(pos + used);
+		}
+		match text[pos..].chars().next() {
+			Some(',') => pos = skip(pos + 1),
+			Some(']') => return Ok((components, pos + 1)),
+			_ => return Err(expected(pos, "',' or ']'")),
+		}
 	}
 }
 

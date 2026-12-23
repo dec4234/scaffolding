@@ -1,18 +1,22 @@
-//! Get the vanilla structure templates for `StructureTemplates::vanilla`.
+//! Get the vanilla structure templates for `StructureTemplates::vanilla`, and the vanilla
+//! recipes and block loot tables for `data`.
 //!
-//! The templates are Mojang data, so the repository does not include them. This script gets the
-//! vanilla server jar of the target version, checks its SHA-1, and writes the `.nbt` files of
-//! `data/minecraft/structure/` (unchanged, at their paths in the jar) to
-//! `$OUT_DIR/structure_templates.zip`. The crate includes that file in the binary.
+//! The templates and the data are Mojang data, so the repository does not include them. This
+//! script gets the vanilla server jar of the target version, checks its SHA-1, and writes the
+//! `.nbt` files of `data/minecraft/structure/` (unchanged, at their paths in the jar) to
+//! `$OUT_DIR/structure_templates.zip`, and the JSON files of `data/minecraft/recipe/`,
+//! `data/minecraft/loot_table/blocks/` and `data/minecraft/predicate/` (without the spaces) to
+//! `$OUT_DIR/vanilla_data.bin`. The crate includes these files in the binary.
 //!
 //! The jar comes from the first of these that exists:
 //! 1. `SCAFFOLDING_SERVER_JAR`: the path of a server jar (for builds with no network).
 //! 2. `target/worldgen-reference/<version>/server.jar` of the workspace (`worldgen_reference fetch`).
 //! 3. A download from Mojang with `curl`. The script keeps only the templates, not the jar.
 //!
-//! `SCAFFOLDING_SKIP_TEMPLATES=1` writes an empty bundle: the build needs no jar, but the
-//! structures with templates (villages, mansions, and others) do not generate. A build without
-//! the `world-generation` feature also writes an empty bundle.
+//! `SCAFFOLDING_SKIP_TEMPLATES=1` writes empty bundles: the build needs no jar, but the
+//! structures with templates (villages, mansions, and others) do not generate, there are no
+//! recipes, and blocks drop the items of the small built-in table (`block_drops`). A build
+//! without the `world-generation` feature writes an empty template bundle.
 
 use sha1::Digest;
 use std::io::{Cursor, Read, Write};
@@ -25,6 +29,8 @@ const TARGET_VERSION: &str = "26.3";
 const SERVER_JAR_SHA1: &str = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c";
 const SERVER_JAR_URL: &str = "https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar";
 const TEMPLATE_FOLDER: &str = "data/minecraft/structure/";
+/// The folders of the JSON data in `vanilla_data.bin`.
+const DATA_FOLDERS: [&str; 3] = ["data/minecraft/recipe/", "data/minecraft/loot_table/blocks/", "data/minecraft/predicate/"];
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -38,16 +44,23 @@ fn main() -> Result<()> {
 
 	let out_dir = PathBuf::from(std::env::var("OUT_DIR").map_err(|e| format!("no OUT_DIR: {e}"))?);
 	let bundle = out_dir.join("structure_templates.zip");
+	let data = out_dir.join("vanilla_data.bin");
+	if std::env::var("SCAFFOLDING_SKIP_TEMPLATES").is_ok_and(|v| v == "1") {
+		println!("cargo:warning=SCAFFOLDING_SKIP_TEMPLATES=1: the build has no structure templates, recipes or loot tables");
+		write_data(&data, &[])?;
+		return write_bundle(&bundle, &[]);
+	}
+	let jar = server_jar(&out_dir)?;
+	let mut inner = game_jar(&jar)?;
+	write_data(&data, &jar_files(&mut inner, &DATA_FOLDERS, ".json")?)?;
 	// Without the `world-generation` feature, the crate does not use the templates.
 	if std::env::var_os("CARGO_FEATURE_WORLD_GENERATION").is_none() {
 		return write_bundle(&bundle, &[]);
 	}
-	if std::env::var("SCAFFOLDING_SKIP_TEMPLATES").is_ok_and(|v| v == "1") {
-		println!("cargo:warning=SCAFFOLDING_SKIP_TEMPLATES=1: the build has no structure templates");
-		return write_bundle(&bundle, &[]);
+	let templates = jar_files(&mut inner, &[TEMPLATE_FOLDER], ".nbt")?;
+	if templates.is_empty() {
+		return Err("the server jar has no structure templates".into());
 	}
-	let jar = server_jar(&out_dir)?;
-	let templates = jar_templates(&jar)?;
 	write_bundle(&bundle, &templates)
 }
 
@@ -93,8 +106,10 @@ fn server_jar(out_dir: &Path) -> Result<Vec<u8>> {
 	Ok(bytes)
 }
 
-/// The templates of the game jar inside the bundler jar, sorted by path.
-fn jar_templates(jar: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+type Inner = zip::ZipArchive<Cursor<Vec<u8>>>;
+
+/// The game jar inside the bundler jar.
+fn game_jar(jar: &[u8]) -> Result<Inner> {
 	let zip_error = |e: zip::result::ZipError| format!("cannot read the server jar: {e}");
 	let mut outer = zip::ZipArchive::new(Cursor::new(jar)).map_err(zip_error)?;
 	let mut list = String::new();
@@ -106,23 +121,66 @@ fn jar_templates(jar: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 		.map_err(zip_error)?
 		.read_to_end(&mut inner_bytes)
 		.map_err(|e| e.to_string())?;
-	let mut inner = zip::ZipArchive::new(Cursor::new(inner_bytes)).map_err(zip_error)?;
-	let mut templates = Vec::new();
+	zip::ZipArchive::new(Cursor::new(inner_bytes)).map_err(zip_error)
+}
+
+/// The files of the game jar in `folders` with the extension `ext`, sorted by path.
+fn jar_files(inner: &mut Inner, folders: &[&str], ext: &str) -> Result<Vec<(String, Vec<u8>)>> {
+	let zip_error = |e: zip::result::ZipError| format!("cannot read the server jar: {e}");
+	let mut files = Vec::new();
 	for i in 0..inner.len() {
 		let mut entry = inner.by_index(i).map_err(zip_error)?;
 		let name = entry.name().map_err(zip_error)?.to_string();
-		if entry.is_dir() || !name.starts_with(TEMPLATE_FOLDER) || !name.ends_with(".nbt") {
+		if entry.is_dir() || !folders.iter().any(|f| name.starts_with(f)) || !name.ends_with(ext) {
 			continue;
 		}
 		let mut bytes = Vec::new();
 		entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-		templates.push((name, bytes));
+		files.push((name, bytes));
 	}
-	if templates.is_empty() {
-		return Err("the server jar has no structure templates".into());
+	files.sort();
+	Ok(files)
+}
+
+/// JSON without the spaces and line breaks outside strings.
+fn compact_json(bytes: &[u8]) -> Vec<u8> {
+	let mut out = Vec::with_capacity(bytes.len());
+	let (mut in_string, mut escaped) = (false, false);
+	for &b in bytes {
+		if in_string {
+			out.push(b);
+			if escaped {
+				escaped = false;
+			} else if b == b'\\' {
+				escaped = true;
+			} else if b == b'"' {
+				in_string = false;
+			}
+		} else if b == b'"' {
+			in_string = true;
+			out.push(b);
+		} else if !b.is_ascii_whitespace() {
+			out.push(b);
+		}
 	}
-	templates.sort();
-	Ok(templates)
+	out
+}
+
+/// Write the data files in the form of `data::bundle`: for each file, its path (without
+/// `data/minecraft/` and `.json`) and its length in bytes on one line (`path<TAB>length`), then
+/// the compact JSON.
+fn write_data(path: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
+	let mut bytes = Vec::new();
+	for (name, json) in files {
+		let short = name.trim_start_matches("data/minecraft/").trim_end_matches(".json");
+		let json = compact_json(json);
+		bytes.extend_from_slice(format!("{short}\t{}\n", json.len()).as_bytes());
+		bytes.extend_from_slice(&json);
+	}
+	if std::fs::read(path).is_ok_and(|old| old == bytes) {
+		return Ok(());
+	}
+	std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Write the templates as a zip file. The `.nbt` files are already compressed, so they are stored.

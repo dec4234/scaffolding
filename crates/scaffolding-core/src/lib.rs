@@ -29,6 +29,7 @@ pub mod resource_pack;
 pub mod scheduler;
 pub mod server;
 pub mod skin;
+pub mod tags;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;

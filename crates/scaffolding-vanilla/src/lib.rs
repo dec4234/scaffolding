@@ -10,14 +10,20 @@
 //! `SurvivalPlugin` (see `survival`) adds fall damage, hunger, eating, the damage of the world
 //! and the status effects (see `effects`). `BlocksPlugin` (see `blocks`) adds the vanilla
 //! placement rules: fences and walls connect, doors have two halves and open, and torches hang
-//! on walls.
+//! on walls. `CraftingPlugin` (see `crafting`) adds the vanilla recipes, crafting tables,
+//! furnaces, stonecutters and smithing tables. Mined blocks drop their vanilla loot (see `loot`
+//! and `mining`), and tools, weapons and armor wear out (see `durability`).
 
 pub mod attributes;
 pub mod block_drops;
 #[cfg(feature = "blocks")]
 pub mod blocks;
 pub mod commands;
+#[cfg(feature = "blocks")]
+pub mod crafting;
+pub mod data;
 pub mod death;
+pub mod durability;
 pub mod effects;
 pub mod enchantment;
 pub mod experience;
@@ -25,7 +31,9 @@ pub mod explosion;
 #[cfg(feature = "mobs")]
 pub mod lightning;
 pub mod lists;
+pub mod loot;
 pub mod maps;
+pub mod mining;
 #[cfg(feature = "mobs")]
 pub mod mobs;
 pub mod potion;
@@ -44,6 +52,8 @@ pub use blocks::BlocksPlugin;
 #[cfg(feature = "blocks")]
 pub use blocks::fluid::FluidPlugin;
 pub use commands::VanillaCommandsPlugin;
+#[cfg(feature = "blocks")]
+pub use crafting::CraftingPlugin;
 pub use death::DeathPlugin;
 pub use maps::MapsPlugin;
 #[cfg(feature = "mobs")]

@@ -20,15 +20,16 @@
 - Multi-block placement and vanilla rules for directional, connected, and attached blocks.
 - Admin commands, online authentication, and skin support.
 - The vanilla operator commands (`/say`, `/ban`, `/ban-ip`, `/pardon`, `/pardon-ip`, `/banlist`, `/op`, `/deop`, `/whitelist`) are in `VanillaCommandsPlugin`, with the vanilla list files. `AdminPlugin` keeps only `/broadcast` and `/tempban`.
-- Vanilla `/give` and `/clear` (`VanillaCommandsPlugin`) with item IDs, counts, `*`, and player selectors. `/give` splits stacks, keeps the vanilla limit of 100 stacks, and drops the items that do not fit. `/clear` also clears the cursor, and a max count of 0 only counts the items.
+- Vanilla `/give` and `/clear` (`VanillaCommandsPlugin`) with item IDs, counts, `*`, and player selectors. `/give` reads item components in SNBT (`diamond_sword[damage=5,custom_name="Blade",!lore]`), splits stacks, keeps the vanilla limit of 100 stacks, and drops the items that do not fit. `/clear` also clears the cursor, and a max count of 0 only counts the items.
 - RCON and query servers (the `rcon` crate feature, off in the config by default). RCON commands run as `CommandSender::Remote` with level 4, and the output goes back to the client. RCON needs a password, binds to localhost by default, blocks an IP address after five wrong passwords, and logs each command. Query (GameSpy 4) shows the MOTD, the players, and the plugins.
 - Swim, fly, float, and climb navigation (ladders, vines, and spider walls) with fluid and climbing physics, the core `Float` and `CloseDoors` goals, and a cancellable `MobTargetChange` event.
 - NPC name tags through teams (prefix, suffix, hidden) and text displays, checked with a vanilla client in the AI testbed.
 - Scale (milestone 22): 300 headless bots in 10 instances keep 20 TPS with a mean tick of 7 to 9 ms. `/timings` (the `timings` feature) shows the time of each system, listener, task, command, packet type, and entity type, and writes a Paper-style HTML report with the network numbers, with an optional web server (`[timings] port`) that has the report viewer and an HTTP API (`/api`). Packet batching, and the compression level (`[network]`). The chunk worker queues follow the job time, so cheap chunks arrive about six times faster. See [PERFORMANCE.md](PERFORMANCE.md).
 - World borders (`instance::border`): one border for each instance, with the vanilla 26.3 rules. The size moves in game ticks, entities with physics collide with the border, and players cannot change blocks or click entities outside it. `scaffolding-vanilla` adds `/worldborder`, the border damage (`SurvivalPlugin::border_damage`), mob spawning only inside the border, and the vanilla `world_border.dat` file of each dimension.
 - World persistence (milestone 25): Anvil chunks keep their block entities, the four vanilla heightmaps, the calculated light (`isLightOn`), the scheduled block ticks (`block_ticks`) and the entities. Items keep the vanilla form of more components (enchantments, containers, bundles, dyed color, rarity, repair cost), and the other components in a protocol form. Schematics keep block entities and entities. A reset of a saving instance replaces its saved chunks and ignores loads and saves that started before it (`GameContext::reset_instance` also removes the entities and the block ticks). Players keep their effects, exhaustion, abilities (flight) and ender chest items. Chests, barrels, shulker boxes, dispensers, droppers, hoppers and ender chests open and keep their items (`blocks::container`). The `persistence` testbed and `persistence_tests` show a restart and an arena reset.
-- Fluid ticks (`FluidPlugin` in `scaffolding-vanilla`, `blocks` feature): water and lava flow with the vanilla rules (spread to the nearest hole, 7 blocks for water, 3 for lava and 7 in the Nether, new water sources between two sources, waterlogged blocks). A change next to a fluid (the new core event `NeighborUpdate`) schedules its tick as a scheduled block tick, so the ticks save with the chunks. Lava and water make obsidian, cobblestone and stone, lava on soul soil next to blue ice makes basalt, and water washes away torches and flowers with their drops. The world generation postprocessing uses the same rules (`blocks::fluid`). Buckets (`blocks::bucket`, added by `FluidPlugin`): players fill an empty bucket from a water or lava source or a waterlogged block, and empty a water or lava bucket to place a source, with the vanilla ray, sounds, creative rules and the boiling of water in the Nether. The core now takes the rotation of the Use Item packet before `ItemUse`, as vanilla does. Not done: bubble columns at runtime, fire from lava, the fluid game rules, powder snow and mob buckets, cauldrons, and dispensers that use buckets.
-- Husks, strays, villagers, and zombie villagers; random mob equipment; zombie door breaking in hard difficulty; villager infection; lightning and charged creepers with head drops; experience orbs and player levels; and explosion block drops.
+- Water and lava flow, waterlogging, buckets, and block formation with sound and smoke. Fluid ticks persist with chunks (`FluidPlugin`).
+- Survival progression (milestone 26): vanilla dig timing, adventure rules, durability, block loot, recipes, crafting, smelting, and stonecutter and smithing menus.
+- Husks, strays, villagers, and zombie villagers; random mob equipment; zombie door breaking in hard difficulty; villager infection; lightning and charged creepers with head drops; experience orb pickup and player levels; and explosion block drops.
 
 ## Completed milestones
 
@@ -52,11 +53,12 @@
 - Seed in `world_gen_settings.dat`, so vanilla opens Scaffolding worlds.
 - Overworld, Nether, and End terrain, biomes, caves, carvers, and aquifers.
 - All features and structures, with block entities and entities.
+- [Nether generation](#nether-generation) matches vanilla across three reference seeds with the same decoration order.
 - Worker-thread generation and `/pregen <radius>`.
 - No holes and no tick spikes in sprint flight at view distance 12.
 
 ### Custom content (19)
-- Custom registries: biomes, dimension types, chat types, enchantments, variants, trims.
+- Custom registries: up to 63 custom biomes, dimension types, chat types, enchantments, variants, trims.
 - Resource packs: send, require, status event, optional pack web server.
 - Custom items (`CustomItem`) with use events.
 - Server brand and server links.
@@ -70,6 +72,17 @@
 - Door, trapdoor, gate, button, lever, and plate sounds.
 - Slabs, hanging signs, cocoa, dripleaf, mushrooms, waterlogging rules.
 - `BlockBreakByUpdate` with drops; no ghost blocks.
+
+### Survival progression (26)
+- Mining uses the vanilla dig speed for the break and the crack animation: tool speed, Efficiency, Haste, Conduit Power, Mining Fatigue, Aqua Affinity, water and air (`DigSpeed`). A finish packet before 70% of the dig is refused, and one after 70% breaks the block when the dig is done.
+- Adventure mode follows `can_break` and `can_place_on` (block IDs, tags, states and block entity data).
+- Durability: tools, weapons, armor, bows and crossbows wear out and break, with Unbreaking (`durability`).
+- Block loot from the 26.3 loot tables of the jar, with Fortune, Silk Touch, explosion decay and the correct-tool rule (`loot`, `mining`). Mined blocks drop experience.
+- The 26.3 recipes of the jar (shaped, shapeless, transmute, cooking, stonecutting and the netherite upgrade). The inventory grid and crafting tables craft. Furnaces, blast furnaces and smokers smelt in saved block ticks with the vanilla fuel, cook times and experience. Stonecutter and smithing table menus (`CraftingPlugin`).
+- `persistence_tests` shows that mined, crafted and smelted items survive the player data file and the Anvil chunks, and that a furnace goes on with its smelt after a restart.
+
+### Block animations (34)
+- Container lids, barrels, bells, note blocks, decorated pots, and mining cracks. See the two-client [block_animations testbed](tools/testbeds/block_animations.rs).
 
 ### Other
 - Entity saving and unloading.
@@ -86,7 +99,7 @@
 - Check player knockback and legacy combat with two vanilla clients. Send a new projectile to viewers before it can hit in its first tick.
 - Use the biome for rain (no rain in deserts) and the light level for frosted ice melt.
 - Give the remaining item components a vanilla NBT form. Add recipes and more menu types.
-- Add item components (`diamond[...]`) to `/give`, and item tags and component predicates to `/clear`.
+- Add item tags and component predicates to `/clear`. Let the item argument read the components that have no vanilla NBT form yet.
 - Improve kick message delivery during packet floods.
 - See [PLAN2.md](PLAN2.md) and [TODO.md](TODO.md) for the extended backlog.
 
@@ -112,6 +125,8 @@ The Nether generator for 26.3 matches vanilla exactly. `worldgen_reference compa
 - **Level layout.** The 26.3 level layout keeps the Nether regions in `dimensions/minecraft/the_nether/region`, not in `DIM-1`.
 
 ## What remains
+
+- Crafting has no recipe book, no special recipes (armor dye, banner and book copies, fireworks, map extension, repair, shield and pot decoration), no armor trims and no campfire cooking. Anvils, grindstones, enchanting tables, looms, cartography tables and brewing stands have no menus yet.
 
 - The finished chunks depend on the decoration order, as in vanilla. A Scaffolding server decorates in the order of its requests, so a world is not the same block for block as a vanilla world of the same seed. Milestone 16 in [PLAN2.md](PLAN2.md) has the work to make the order fixed.
 - The generation does not schedule fluid ticks, so a generated spring flows only after a block next to it changes (`FluidPlugin`).
