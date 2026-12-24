@@ -1,6 +1,6 @@
 //! Manual test for the vanilla mobs (milestones 15.4 and 15): the goal sets of all the mobs of
-//! `MobKind` (monsters, animals, pets, golems, villagers and water mobs), their drops, and
-//! natural spawning. It uses `MobsPlugin`, `SurvivalPlugin`, `PvpPlugin` and
+//! `MobKind` (monsters, animals, pets, golems, villagers, illagers and water mobs), their drops,
+//! natural spawning, variants, bees, eggs, riding, trading and raids. It uses `MobsPlugin`, `SurvivalPlugin`, `PvpPlugin` and
 //! `DeathPlugin` from `scaffolding-vanilla`.
 //!
 //! Usage: `cargo run -p scaffolding-testbeds --bin mobs`, then in the game (survival mode):
@@ -47,6 +47,23 @@
 //!   each 20 seconds on the grass, at least 24 blocks from you.
 //! - `/difficulty`: peaceful, easy, normal, hard (peaceful removes the monsters).
 //! - `/mode`, `/heal`, `/count` (the mobs, the caps and the tick time) and `/clearmobs`.
+//! - `/variants`: a row of each mob with variants (cats, wolves, pandas, rabbits, frogs, foxes,
+//!   parrots, axolotls, horses, llamas, goats, tropical fish, sheep, mooshrooms) 4 blocks south.
+//!   Check that the client shows a different look for each one. A brown panda, a lazy panda
+//!   that is slow and a playful panda that rolls come from the genes. Dye a tame wolf or cat
+//!   with a dye: its collar changes.
+//! - `/hive`: a bee nest with two bees, flowers and wheat crops 6 blocks west. The bees fly to
+//!   the flowers, come back with pollen and grow the crops. Shears on a full nest give
+//!   honeycombs, a glass bottle a honey bottle (the bees get angry without a campfire under it).
+//! - `/horse`, `/donkey`, `/llama`, `/camel` and the `/kit` saddle, hay and golden carrots: tame a
+//!   horse by riding it (it throws you off some times), then saddle it and ride it. A chest on a
+//!   tame donkey or llama gives it an inventory (sneak and right-click).
+//! - `/eggs`: turtle eggs, frogspawn and a sniffer egg 3 blocks north (they hatch with random
+//!   ticks; turtle eggs at night).
+//! - `/pillager`, `/vindicator`, `/evoker`, `/ravager`, `/vex`: the illagers. `/patrol`: a patrol
+//!   with a captain 24 to 48 blocks away; kill the captain for an ominous bottle (drink it for Bad
+//!   Omen). `/raid`: `/village`, a villager and a raid at once; the raid bar shows the waves. Win
+//!   all waves for Hero of the Village (lower villager prices).
 
 use scaffolding::command::{ArgumentType, CommandContext, CommandResult, argument, literal};
 use scaffolding::event::{PlayerJoin, PlayerPreJoin};
@@ -58,6 +75,7 @@ use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, BELL, COMPOSTER, DIRT, GRASS_BLOCK, OAK_DOOR, RED_BED, STONE_BRICKS, WATER};
 use scaffolding::vanilla::effects::{Effect, EffectType, add_effect};
 use scaffolding::vanilla::lightning::{LightningOptions, strike};
+use scaffolding::vanilla::mobs::raids::{spawn_patrol, start_raid};
 use scaffolding::vanilla::mobs::spawning::count;
 use scaffolding::vanilla::mobs::{MobCategory, MobKind, MobRules, MobState, charge_creeper, create_baby, mob_state_mut, spawn};
 use scaffolding::vanilla::survival::{Difficulty, SurvivalRules};
@@ -177,6 +195,84 @@ impl Plugin for MobsTestbed {
 			}));
 		}
 		ctx.commands.register(clock);
+		ctx.commands.register(literal("variants").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let kinds = [
+				MobKind::Cat,
+				MobKind::Wolf,
+				MobKind::Panda,
+				MobKind::Rabbit,
+				MobKind::Frog,
+				MobKind::Fox,
+				MobKind::Parrot,
+				MobKind::Axolotl,
+				MobKind::Horse,
+				MobKind::Llama,
+				MobKind::Goat,
+				MobKind::Sheep,
+				MobKind::Mooshroom,
+			];
+			for (i, kind) in kinds.into_iter().enumerate() {
+				for j in 0..4 {
+					let at = Vec3::new(position.x - 12.0 + i as f64 * 2.0, TOP as f64, position.z + 4.0 + j as f64 * 2.0);
+					spawn(ctx, instance, kind, at).ok_or("No spawn")?;
+				}
+			}
+			tell(ctx, cmd, "Four of each mob with variants, 4 blocks south of you.")
+		}));
+		ctx.commands.register(literal("hive").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let (x, z) = (position.x.floor() as i32 - 6, position.z.floor() as i32);
+			let nest = scaffolding::instance::block::default_state("bee_nest").ok_or("No bee nest")?;
+			let flower = scaffolding::instance::block::default_state("dandelion").ok_or("No flower")?;
+			let wheat = scaffolding::instance::block::default_state("wheat").ok_or("No wheat")?;
+			let farmland = scaffolding::instance::block::default_state("farmland").ok_or("No farmland")?;
+			let world = ctx.instances.get_mut(instance).ok_or("No world")?;
+			world.set_block(BlockPos::new(x, TOP + 2, z), nest);
+			for dz in -3..=3 {
+				world.set_block(BlockPos::new(x - 3, TOP, z + dz), flower);
+				world.set_block(BlockPos::new(x - 5, TOP - 1, z + dz), farmland);
+				world.set_block(BlockPos::new(x - 5, TOP, z + dz), wheat);
+			}
+			for dz in [-1.0, 1.0] {
+				spawn(ctx, instance, MobKind::Bee, Vec3::new(x as f64 + 0.5, TOP as f64 + 1.0, z as f64 + 0.5 + dz)).ok_or("No spawn")?;
+			}
+			tell(ctx, cmd, "A bee nest, two bees, flowers and wheat, 6 blocks west of you.")
+		}));
+		ctx.commands.register(literal("eggs").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let (x, z) = (position.x.floor() as i32, position.z.floor() as i32 - 3);
+			let world = ctx.instances.get_mut(instance).ok_or("No world")?;
+			let sand = scaffolding::instance::block::default_state("sand").ok_or("No sand")?;
+			world.set_block(BlockPos::new(x, TOP - 1, z), sand);
+			for (dx, name, y) in [(0, "turtle_egg", TOP), (2, "sniffer_egg", TOP)] {
+				let state = scaffolding::instance::block::default_state(name).ok_or("No egg")?;
+				world.set_block(BlockPos::new(x + dx, y, z), state);
+			}
+			world.set_block(BlockPos::new(x - 2, TOP - 1, z), WATER);
+			let spawn_block = scaffolding::instance::block::default_state("frogspawn").ok_or("No frogspawn")?;
+			world.set_block(BlockPos::new(x - 2, TOP, z), spawn_block);
+			tell(ctx, cmd, "A turtle egg, frogspawn and a sniffer egg, 3 blocks north of you.")
+		}));
+		ctx.commands.register(literal("patrol").executes(|ctx, cmd| {
+			let (instance, _) = player_position(ctx, cmd)?;
+			let seed = ctx.tick;
+			let made = spawn_patrol(ctx, instance, &mut scaffolding::entity::ai::Random::new(seed));
+			tell(ctx, cmd, format!("A patrol of {made} illagers, 24 to 48 blocks away."))
+		}));
+		ctx.commands.register(literal("raid").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let player = cmd.player()?;
+			let (x, z) = (position.x.floor() as i32, position.z.floor() as i32 + 5);
+			let world = ctx.instances.get_mut(instance).ok_or("No world")?;
+			world.set_block(BlockPos::new(x, TOP, z), with_property(RED_BED, "part", "head").ok_or("No bed state")?);
+			world.set_block(BlockPos::new(x, TOP, z + 1), RED_BED);
+			world.set_block(BlockPos::new(x - 3, TOP, z), BELL);
+			let villager = spawn(ctx, instance, MobKind::Villager, Vec3::new(x as f64 + 1.5, TOP as f64, z as f64 + 0.5)).ok_or("No spawn")?;
+			mob_state_mut(ctx, villager).ok_or("No mob state")?.home = Some([x, TOP, z]);
+			start_raid(ctx, instance, BlockPos::new(x, TOP, z), 1, Some(player)).ok_or("No raids in peaceful difficulty")?;
+			tell(ctx, cmd, "A village and a raid. The first wave comes in 15 seconds.")
+		}));
 		ctx.commands.register(literal("breaker").executes(|ctx, cmd| {
 			let (instance, position) = player_position(ctx, cmd)?;
 			let id = spawn(ctx, instance, MobKind::Zombie, Vec3::new(position.x + 8.0, TOP as f64, position.z)).ok_or("No spawn")?;
@@ -233,6 +329,14 @@ impl Plugin for MobsTestbed {
 				("cod", 64),
 				("iron_ingot", 64),
 				("bowl", 16),
+				("saddle", 1),
+				("hay_block", 64),
+				("golden_carrot", 64),
+				("chest", 4),
+				("glass_bottle", 16),
+				("emerald", 64),
+				("red_dye", 16),
+				("bamboo", 64),
 			];
 			for (i, (name, n)) in items.into_iter().enumerate() {
 				p.inventory_mut().set(36 + i, ItemStack::of(name).map(|s| s.with_count(n)));
@@ -316,7 +420,7 @@ impl Plugin for MobsTestbed {
 			if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(
 					TextComponent::new(
-						"Mobs: /zombie /skeleton /creeper /spider /cow /pig /sheep /chicken /husk /stray /zombie_villager /villager /witch /drowned /squid /cod /salmon [count], /door, /breaker, /cure, /lightning, /charged, /xp, /kit, /babies, /night, /day, /spawning, /difficulty, /mode, /heal, /count, /clearmobs.",
+						"Mobs: /zombie /skeleton /creeper /spider /cow /pig /sheep /chicken /husk /stray /zombie_villager /villager /witch /drowned /squid /cod /salmon [count], /door, /breaker, /cure, /lightning, /charged, /xp, /kit, /babies, /variants, /hive, /eggs, /patrol, /raid, /night, /day, /spawning, /difficulty, /mode, /heal, /count, /clearmobs.",
 					)
 					.color(TextColor::Aqua),
 				);

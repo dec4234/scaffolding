@@ -85,8 +85,19 @@ impl GameContext {
 		}
 		let Some(p) = self.players.get_mut(player) else { return };
 		let window_id = p.window.next_menu_id();
-		p.connection
-			.send(OpenScreenPacket::new(VarInt(window_id as i32), VarInt(menu.kind().protocol_id()), menu.title().clone()));
+		if let crate::inventory::MenuKind::Horse { columns, entity } = menu.kind() {
+			let network_id = self.entities.get(entity).map_or(0, |e| e.network_id());
+			let Some(p) = self.players.get_mut(player) else { return };
+			p.connection.send(Packet::OpenHorseScreen(sandstone::protocol::packets::OpenHorseScreenPacket::new(
+				VarInt(window_id as i32),
+				VarInt(columns.min(5) as i32),
+				network_id,
+			)));
+		} else {
+			p.connection
+				.send(OpenScreenPacket::new(VarInt(window_id as i32), VarInt(menu.kind().protocol_id()), menu.title().clone()));
+		}
+		let Some(p) = self.players.get_mut(player) else { return };
 		p.window.switch(window_id, menu.size() + 36);
 		p.window.send_full(&p.connection, &p.inventory, Some(&menu));
 		menu.sent_properties.iter_mut().for_each(|s| *s = None);
@@ -389,6 +400,21 @@ impl GameContext {
 
 	/// A Click Container Button packet (a stonecutter recipe, an enchantment): the button of the
 	/// logic of the open menu.
+	/// The window ID of the menu that a player has open, for packets of the menu (for example
+	/// Merchant Offers), or `None` if no menu is open.
+	pub fn menu_window_id(&self, player: PlayerId) -> Option<i32> {
+		let p = self.players.get(player)?;
+		p.menu.as_ref().map(|_| p.window.window_id as i32)
+	}
+
+	/// Select Trade: a click on an offer of a merchant window goes to the menu logic as a button.
+	pub(crate) fn handle_select_trade(&mut self, id: PlayerId, offer: i32) {
+		let Some(window_id) = self.menu_window_id(id) else { return };
+		if self.players.get(id).and_then(|p| p.menu.as_ref()).is_some_and(|m| m.kind() == crate::inventory::MenuKind::Merchant) {
+			self.handle_click_button(id, window_id, offer);
+		}
+	}
+
 	pub(crate) fn handle_click_button(&mut self, id: PlayerId, window_id: i32, button: i32) {
 		let Some(player) = self.players.get_mut(id) else { return };
 		if window_id != player.window.window_id as i32 || player.game_mode == GameMode::Spectator {

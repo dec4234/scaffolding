@@ -26,8 +26,7 @@
 //! | Sniffer | panic, breed and tempt (torchflower seeds), follow the parent, dig up seeds, stroll |
 //! | Strider | panic, breed and tempt (warped fungus), follow the parent, go to lava, stroll |
 //!
-//! Simplifications: horses, llamas and camels cannot be tamed or ridden yet (milestone 27), so
-//! they do not breed. Turtle and frog eggs hatch at once (there are no random block ticks).
+//! Turtle eggs, frogspawn and sniffer eggs are blocks that hatch later (see `eggs`).
 
 use super::goals::{Breed, Float, FollowParent, LeapAtTarget, Panic, Tempt, scale_damage};
 use super::{MobKind, MobState, difficulty, is_day, mob_state};
@@ -45,7 +44,7 @@ use scaffolding_core::entity::physics::Aabb;
 use scaffolding_core::event::TargetReason;
 use scaffolding_core::instance::block::{block_name, property, with_property};
 use scaffolding_core::player::gamemode::GameMode;
-use scaffolding_core::sandstone::protocol::game::entity::ArmadilloState;
+use scaffolding_core::sandstone::protocol::game::entity::{ArmadilloState, SnifferState};
 use scaffolding_core::sandstone::protocol::game::entity::Pose;
 
 use scaffolding_core::sandstone::protocol::game::world::block_physics::collision_shape;
@@ -74,6 +73,10 @@ pub mod meta {
 	pub const ARMADILLO_STATE: u8 = 18;
 	/// Boolean (`Axolotl`): plays dead.
 	pub const AXOLOTL_PLAYING_DEAD: u8 = 19;
+	/// Sniffer state (`Sniffer`).
+	pub const SNIFFER_STATE: u8 = 18;
+	/// VarInt (`Sniffer`): the tick of the sniffer when the seed drops (dig particles).
+	pub const SNIFFER_DROP_SEED_AT_TICK: u8 = 19;
 }
 
 pub const SITTING: u8 = 0x01;
@@ -233,7 +236,9 @@ pub fn breeds(kind: MobKind, s: &MobState) -> bool {
 	match kind {
 		MobKind::Wolf | MobKind::Cat => s.owner.is_some(),
 		MobKind::Ocelot => s.trusting,
-		MobKind::Horse | MobKind::Donkey | MobKind::Llama | MobKind::TraderLlama | MobKind::Mule | MobKind::Tadpole | MobKind::Parrot => false,
+		// Tame horses, donkeys and llamas breed (`horses`); mules do not.
+		MobKind::Horse | MobKind::Donkey | MobKind::Llama | MobKind::TraderLlama => s.owner.is_some(),
+		MobKind::Mule | MobKind::Tadpole | MobKind::Parrot => false,
 		_ => !kind.food().is_empty(),
 	}
 }
@@ -317,6 +322,7 @@ pub(crate) fn goals(kind: MobKind, ai: AiBehavior) -> AiBehavior {
 		MobKind::Horse | MobKind::Donkey | MobKind::Mule => ai
 			.goal(0, Float)
 			.goal(1, Panic::new(1.2))
+			.goal(2, Breed::new(1.0))
 			.goal(3, Tempt::new(1.25, &["minecraft:golden_carrot", "minecraft:golden_apple", "minecraft:enchanted_golden_apple"]))
 			.goal(4, FollowParent::new(1.0))
 			.goal(6, RandomStroll::new(0.7))
@@ -326,6 +332,7 @@ pub(crate) fn goals(kind: MobKind, ai: AiBehavior) -> AiBehavior {
 			.goal(0, Float)
 			.goal(3, RangedAttack::new(1.25, 40, 20.0, spit))
 			.goal(3, Panic::new(1.2))
+			.goal(4, Breed::new(1.0))
 			.goal(5, Tempt::new(1.25, &["minecraft:hay_block"]))
 			.goal(6, FollowParent::new(1.0))
 			.goal(7, RandomStroll::new(0.7))
@@ -443,18 +450,16 @@ pub(crate) fn goals(kind: MobKind, ai: AiBehavior) -> AiBehavior {
 			.target_goal(1, HurtByTarget::new().alerting_others())
 			.target_goal(2, AdultOnly(NearestAttackableTarget::new(TargetFilter::players().with(near_polar_cub), 20.0)))
 			.target_goal(3, AdultOnly(NearestAttackableTarget::new(TargetFilter::types(types(&["fox"])), 16.0))),
+		// The panic and the attack come from the genes (`variants::configure`).
 		MobKind::Panda => ai
 			.goal(0, Float)
-			.goal(2, Panic::new(2.0))
 			.goal(2, Breed::new(1.0))
-			.goal(3, Melee::new(1.2, |_, _| 6.0))
 			.goal(4, Tempt::new(1.0, &["minecraft:bamboo", "minecraft:cake"]))
 			.goal(6, Flee::new(TargetFilter::types(types(MONSTERS)), 4.0, 2.0, 2.0))
 			.goal(9, LookAtPlayer::new(6.0))
 			.goal(10, RandomLookAround::new())
 			.goal(13, FollowParent::new(1.25))
-			.goal(14, RandomStroll::new(1.0))
-			.target_goal(1, HurtByTarget::new()),
+			.goal(14, RandomStroll::new(1.0)),
 		MobKind::Turtle => ai
 			.goal(0, Panic::new(1.2))
 			.goal(1, Breed::new(1.0))
@@ -473,9 +478,13 @@ pub(crate) fn goals(kind: MobKind, ai: AiBehavior) -> AiBehavior {
 			.goal(2, RandomStroll::new(1.0).with_interval(60)),
 		MobKind::Bee => ai
 			.goal(0, Melee::new(1.4, |_, _| 2.0).with_hit(sting).with_must_not_have_stung())
+			.goal(1, super::bees::GoToHive::default())
 			.goal(2, Breed::new(1.0))
 			.goal(3, tempt(1.25))
+			.goal(4, super::bees::Pollinate::default())
 			.goal(5, FollowParent::new(1.25))
+			.goal(5, super::bees::LocateHive::default())
+			.goal(7, super::bees::GrowCrop)
 			.goal(8, RandomStroll::new(1.0).with_interval(40))
 			.goal(9, Float)
 			.target_goal(1, HurtByTarget::new().alerting_others()),
@@ -625,6 +634,12 @@ pub(crate) fn tick(ai: &mut Ai, s: &MobState) {
 			}
 		}
 		MobKind::Bee => tick_bee(ai, s),
+		MobKind::Sniffer => {
+			// The tick count of the sniffer, for the dig particles of the clients.
+			if let Some(st) = state_mut(ai) {
+				st.timer = st.timer.wrapping_add(1);
+			}
+		}
 		MobKind::Turtle if s.home.is_none() => {
 			let at = block_pos(ai.position());
 			if let Some(st) = state_mut(ai) {
@@ -820,6 +835,9 @@ fn sting(ai: &mut Ai, target: EntityRef) {
 		st.has_stung = true;
 		st.timer = 0;
 	}
+	if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
+		super::bees::set_flags_of(e);
+	}
 	play(ai, "minecraft:entity.bee.sting", 1.0);
 	ai.set_target(None);
 }
@@ -872,6 +890,18 @@ pub(crate) fn interact(ctx: &mut GameContext, entity: EntityId, player: PlayerId
 			}
 			true
 		}
+		(MobKind::Wolf | MobKind::Cat, item) if s.owner.is_some() && s.owner == uuid && dye_color(item).is_some_and(|c| Some(c) != s.collar.or(Some(14))) => {
+			// Vanilla: a dye colors the collar of a tame wolf or cat of the player.
+			let color = dye_color(item);
+			if let Some(e) = ctx.entities.get_mut(entity) {
+				if let Some(st) = e.get_mut::<MobState>() {
+					st.collar = color;
+				}
+				super::variants::apply_metadata(e);
+			}
+			super::use_hand_item(ctx, player, hand, None);
+			true
+		}
 		(MobKind::Wolf, item) if s.owner.is_some() && food(MobKind::Wolf).contains(&item) && ctx.health(entity).is_some_and(|h| h.current() < h.max()) => {
 			super::use_hand_item(ctx, player, hand, None);
 			ctx.heal(entity, 4.0);
@@ -880,6 +910,15 @@ pub(crate) fn interact(ctx: &mut GameContext, entity: EntityId, player: PlayerId
 		(_, item) if food(s.kind).contains(&item) => false,
 		_ => toggle_sit(ctx, entity, player),
 	}
+}
+
+/// The dye color (0 to 15) of a dye item (`minecraft:red_dye`).
+pub fn dye_color(item: &str) -> Option<u8> {
+	const DYES: [&str; 16] = [
+		"white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+	];
+	let color = item.trim_start_matches("minecraft:").strip_suffix("_dye")?;
+	DYES.iter().position(|d| *d == color).map(|i| i as u8)
 }
 
 /// The owner right-clicks a tame wolf, cat or parrot: it sits down or stands up.
@@ -1720,18 +1759,15 @@ fn turtle_nest(ai: &Ai, pos: BlockPos) -> bool {
 	name_at(ai, pos).is_some_and(|n| n == "minecraft:sand" || n == "minecraft:red_sand") && is_air(ai, BlockPos::new(pos.x, pos.y + 1, pos.z))
 }
 
-/// A turtle with an egg lays 1 to 4 eggs (vanilla `TurtleLayEggGoal`). They hatch at once: 1 to
-/// 4 baby turtles.
-fn lay_turtle_eggs(ai: &mut Ai, _pos: BlockPos) {
-	let n = 1 + ai.random().below(4);
-	if let Some(st) = state_mut(ai) {
+/// A turtle with an egg lays 1 to 4 eggs on the sand (vanilla `TurtleLayEggGoal`). They hatch
+/// later with random ticks (see `eggs`).
+fn lay_turtle_eggs(ai: &mut Ai, pos: BlockPos) {
+	let instance = ai.instance();
+	let mut random = scaffolding_core::entity::ai::Random::new(ai.random().next_u64());
+	if super::eggs::lay_turtle_eggs(ai.ctx, instance, pos.offset(0, 1, 0), &mut random)
+		&& let Some(st) = state_mut(ai)
+	{
 		st.has_egg = false;
-	}
-	let (instance, p) = (ai.instance(), ai.position());
-	play(ai, "minecraft:entity.turtle.lay_egg", 0.3);
-	for _ in 0..n {
-		let baby = super::create_baby(MobKind::Turtle, p);
-		ai.ctx.spawn_entity(instance, baby);
 	}
 }
 
@@ -1740,18 +1776,15 @@ fn frogspawn_spot(ai: &Ai, pos: BlockPos) -> bool {
 	block_at(ai, pos).is_some_and(is_water) && is_air(ai, BlockPos::new(pos.x, pos.y + 1, pos.z))
 }
 
-/// A frog with eggs lays them in water (vanilla `TryLaySpawnOnWaterNearLand`). They hatch at
-/// once: 2 to 6 tadpoles.
+/// A frog with eggs lays frogspawn on the water (vanilla `TryLaySpawnOnWaterNearLand`). It
+/// hatches later (see `eggs`).
 fn lay_frog_eggs(ai: &mut Ai, pos: BlockPos) {
-	let n = 2 + ai.random().below(5);
-	if let Some(st) = state_mut(ai) {
-		st.has_egg = false;
-	}
 	let instance = ai.instance();
-	play(ai, "minecraft:entity.frog.lay_spawn", 1.0);
-	for _ in 0..n {
-		let at = Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.2, pos.z as f64 + 0.5);
-		ai.ctx.spawn_entity(instance, super::create(MobKind::Tadpole, at));
+	let mut random = scaffolding_core::entity::ai::Random::new(ai.random().next_u64());
+	if super::eggs::lay_frogspawn(ai.ctx, instance, pos.offset(0, 1, 0), &mut random)
+		&& let Some(st) = state_mut(ai)
+	{
+		st.has_egg = false;
 	}
 }
 
@@ -1831,32 +1864,50 @@ impl Goal for GoHome {
 	}
 }
 
-/// A sniffer digs up a seed now and then (vanilla `SnifferAi`): each 9600 ticks at most, on dirt,
-/// grass, podzol, moss or mud, it stands and digs for 80 ticks, then a torchflower seed or a
-/// pitcher pod drops.
+/// The sniffer dig (vanilla `SnifferAi`): now and then an adult sniffer on a block that it can dig
+/// (vanilla tag `sniffer_diggable_block`) and did not dig before sniffs for 40 ticks, digs for 160
+/// ticks (a torchflower seed or a pitcher pod drops after 120), rises for 35 ticks and is happy
+/// for 40 ticks. It remembers the last 20 blocks that it dug (`MobState::explored`), and digs
+/// again after 9600 ticks. The clients see the states (`meta::SNIFFER_STATE`).
 #[derive(Debug, Clone, Default)]
 pub struct Dig {
 	cooldown: u32,
 	ticks: u32,
+	dropped: bool,
 }
 
+/// The ticks of the sniffer phases.
+const SNIFF_TICKS: u32 = 40;
+const DIG_TICKS: u32 = 160;
+const DROP_TICK: u32 = 120;
+const RISE_TICKS: u32 = 35;
+const HAPPY_TICKS: u32 = 40;
+
 impl Dig {
-	fn diggable(ai: &Ai) -> bool {
+	fn dig_pos(ai: &Ai) -> BlockPos {
 		let p = ai.position();
-		let below = BlockPos::new(p.x.floor() as i32, (p.y - 0.5).floor() as i32, p.z.floor() as i32);
-		name_at(ai, below).is_some_and(|n| {
-			matches!(
-				n,
-				"minecraft:dirt"
-					| "minecraft:grass_block"
-					| "minecraft:podzol"
-					| "minecraft:coarse_dirt"
-					| "minecraft:rooted_dirt"
-					| "minecraft:moss_block"
-					| "minecraft:mud"
-					| "minecraft:muddy_mangrove_roots"
-			)
-		})
+		BlockPos::new(p.x.floor() as i32, (p.y - 0.5).floor() as i32, p.z.floor() as i32)
+	}
+
+	/// True for the blocks of the vanilla tag `sniffer_diggable_block`.
+	pub fn diggable_block(name: &str) -> bool {
+		matches!(
+			name.trim_start_matches("minecraft:"),
+			"dirt" | "grass_block" | "podzol" | "coarse_dirt" | "rooted_dirt" | "moss_block" | "pale_moss_block" | "mud" | "muddy_mangrove_roots"
+		)
+	}
+
+	fn diggable(ai: &Ai) -> bool {
+		let at = Self::dig_pos(ai);
+		let explored = state(ai).is_some_and(|s| s.explored.contains(&[at.x, at.y, at.z]));
+		!explored && name_at(ai, at).is_some_and(Self::diggable_block) && is_air(ai, BlockPos::new(at.x, at.y + 1, at.z))
+	}
+
+	fn set_state(ai: &mut Ai, value: SnifferState, pose: Pose) {
+		if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
+			e.metadata_mut().set(meta::SNIFFER_STATE, MetadataValue::SnifferState(value));
+			e.metadata_mut().set(scaffolding_core::entity::meta::index::POSE, MetadataValue::Pose(pose));
+		}
 	}
 }
 
@@ -1870,24 +1921,33 @@ impl Goal for Dig {
 			self.cooldown -= 1;
 			return false;
 		}
-		!state(ai).is_some_and(|s| s.is_baby()) && ai.random().below(200) == 0 && Self::diggable(ai)
+		!state(ai).is_some_and(|s| s.is_baby()) && !in_water(ai) && ai.random().below(200) == 0 && Self::diggable(ai)
 	}
 
 	fn can_continue(&mut self, ai: &mut Ai) -> bool {
-		self.ticks < 80 && !hurt_recently(ai.ctx, ai.entity, 2)
+		self.ticks < SNIFF_TICKS + DIG_TICKS + RISE_TICKS + HAPPY_TICKS && !hurt_recently(ai.ctx, ai.entity, 2)
 	}
 
 	fn start(&mut self, ai: &mut Ai) {
 		self.ticks = 0;
+		self.dropped = false;
 		ai.stop_walking();
-		if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
-			e.metadata_mut().set(scaffolding_core::entity::meta::index::POSE, MetadataValue::Pose(Pose::Digging));
-		}
+		Self::set_state(ai, SnifferState::Sniffing, Pose::Sniffing);
+		play(ai, "minecraft:entity.sniffer.sniffing", 1.0);
 	}
 
 	fn tick(&mut self, ai: &mut Ai) {
 		self.ticks += 1;
-		if self.ticks == 80 {
+		ai.stop_walking();
+		let t = self.ticks;
+		if t == SNIFF_TICKS {
+			Self::set_state(ai, SnifferState::Digging, Pose::Digging);
+			let now = state(ai).map_or(0, |s| s.timer);
+			set_meta(ai.ctx, ai.entity, meta::SNIFFER_DROP_SEED_AT_TICK, MetadataValue::VarInt(scaffolding_core::sandstone::protocol_types::datatypes::var_types::VarInt(now + DROP_TICK as i32)));
+			if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
+				e.send_status(EntityStatusEnum::Sniffer63);
+			}
+		} else if t == SNIFF_TICKS + DROP_TICK {
 			let item = if ai.random().below(2) == 0 {
 				"torchflower_seeds"
 			} else {
@@ -1895,18 +1955,29 @@ impl Goal for Dig {
 			};
 			drop_item(ai.ctx, ai.entity, item, 1);
 			play(ai, "minecraft:entity.sniffer.drop_seed", 1.0);
+			self.dropped = true;
+			let at = Self::dig_pos(ai);
+			if let Some(s) = state_mut(ai) {
+				s.explored.push([at.x, at.y, at.z]);
+				let extra = s.explored.len().saturating_sub(20);
+				s.explored.drain(..extra);
+			}
+		} else if t == SNIFF_TICKS + DIG_TICKS {
+			Self::set_state(ai, SnifferState::Rising, Pose::Standing);
+			play(ai, "minecraft:entity.sniffer.digging_stop", 1.0);
+		} else if t == SNIFF_TICKS + DIG_TICKS + RISE_TICKS {
+			Self::set_state(ai, SnifferState::FeelingHappy, Pose::Standing);
+			play(ai, "minecraft:entity.sniffer.happy", 1.0);
 		}
 	}
 
 	fn stop(&mut self, ai: &mut Ai) {
-		self.cooldown = if self.ticks >= 80 {
+		self.cooldown = if self.dropped {
 			9600
 		} else {
 			200
 		};
-		if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
-			e.metadata_mut().set(scaffolding_core::entity::meta::index::POSE, MetadataValue::Pose(Pose::Standing));
-		}
+		Self::set_state(ai, SnifferState::Idling, Pose::Standing);
 	}
 }
 

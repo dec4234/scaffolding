@@ -38,6 +38,8 @@ use std::str::FromStr;
 /// The `minecraft:data_component_type` IDs of the food components.
 const FOOD_COMPONENT: i32 = 23;
 const CONSUMABLE_COMPONENT: i32 = 24;
+#[cfg(feature = "mobs")]
+const OMINOUS_BOTTLE_AMPLIFIER_COMPONENT: i32 = 65;
 
 /// The vanilla use time of food and drinks (1.6 seconds).
 pub const DEFAULT_CONSUME_TICKS: u64 = 32;
@@ -155,6 +157,11 @@ pub fn vanilla_consumable(item: &str) -> Option<Consumable> {
 		"suspicious_stew" => f(6, 7.2).always().remainder("bowl"),
 		"sweet_berries" => f(2, 0.4),
 		"tropical_fish" => f(1, 0.2),
+		"ominous_bottle" => Consumable {
+			food: None,
+			can_always_eat: true,
+			..f(0, 0.0)
+		},
 		"potion" => Consumable {
 			food: None,
 			can_always_eat: true,
@@ -383,6 +390,11 @@ fn finish(ctx: &mut GameContext, id: PlayerId, eating: Eating) {
 	if let Some((nutrition, saturation)) = c.food {
 		hunger::eat(ctx, id, nutrition, saturation);
 	}
+	#[cfg(feature = "mobs")]
+	if eating.item.name() == "minecraft:ominous_bottle" {
+		let amplifier = ominous_amplifier(&eating.item);
+		crate::mobs::raids::drink_ominous_bottle(ctx, id, amplifier);
+	}
 	if c.clears_effects {
 		effects::clear_effects(ctx, id);
 	}
@@ -410,6 +422,15 @@ fn finish(ctx: &mut GameContext, id: PlayerId, eating: Eating) {
 	}
 	if !creative {
 		use_one(ctx, id, eating.hand, c.remainder);
+	}
+}
+
+/// The `ominous_bottle_amplifier` component of a stack (0 to 4; 0 if it has none).
+#[cfg(feature = "mobs")]
+fn ominous_amplifier(stack: &ItemStack) -> u8 {
+	match stack.component(OMINOUS_BOTTLE_AMPLIFIER_COMPONENT) {
+		Some(StructuredComponent::OminousBottleAmplifier(level)) => level.0.clamp(0, 4) as u8,
+		_ => 0,
 	}
 }
 

@@ -188,9 +188,13 @@ impl Goal for MobTick {
 			MobKind::Zombie | MobKind::Husk => tick_drowning(ai, &s),
 			MobKind::Drowned => super::water::tick_drowned(ai),
 			MobKind::Witch => tick_witch(ai, &s),
+			MobKind::Vex => super::illagers::tick(ai, &s),
+			MobKind::Pillager | MobKind::Vindicator | MobKind::Evoker | MobKind::Ravager => {}
 			MobKind::Squid | MobKind::Cod | MobKind::Salmon => super::water::tick_water_animal(ai, &s),
 			MobKind::Villager | MobKind::WanderingTrader => super::villager::tick(ai, &s),
 			MobKind::SnowGolem => super::golem::tick_snow_golem(ai),
+			MobKind::TropicalFish | MobKind::Pufferfish | MobKind::Dolphin | MobKind::GlowSquid => super::ocean::tick(ai, &s),
+			MobKind::Horse | MobKind::Donkey | MobKind::Mule | MobKind::Llama | MobKind::TraderLlama | MobKind::Camel => super::horses::tick(ai, &s),
 			_ => super::passive::tick(ai, &s),
 		}
 	}
@@ -620,7 +624,8 @@ fn nearest_same_type(ai: &Ai, range: f64, test: impl Fn(&MobState) -> bool) -> O
 			let s = other.get::<MobState>()?;
 			let p = other.position();
 			let d = (p.x - position.x).powi(2) + (p.y - position.y).powi(2) + (p.z - position.z).powi(2);
-			(other.entity_type() == ty && !other.is_dead() && other.instance() == e.instance() && d <= range * range && test(s)).then_some((id, d))
+			let same = other.entity_type() == ty || e.get::<MobState>().is_some_and(|me| super::horses::can_mate(me.kind, s.kind));
+			(same && !other.is_dead() && other.instance() == e.instance() && d <= range * range && test(s)).then_some((id, d))
 		})
 		.min_by(|a, b| a.1.total_cmp(&b.1))
 		.map(|(id, _)| id)
@@ -666,7 +671,25 @@ impl Breed {
 			return;
 		}
 		let (instance, p) = (ai.instance(), ai.position());
-		let baby = create_baby(s.kind, p);
+		if s.kind == MobKind::Sniffer {
+			// Vanilla `Sniffer.spawnChildFromBreeding`: an egg item in place of a baby.
+			if let Some(egg) = scaffolding_core::ItemStack::of("sniffer_egg") {
+				crate::death::spawn_item(ai.ctx, instance, p, egg, Vec3::new(0.0, 0.2, 0.0));
+			}
+			ai.ctx.play_sound_from(ai.entity, &scaffolding_core::ui::Sound::new("minecraft:entity.sniffer.drop_seed"));
+			return;
+		}
+		let other = mob_state(ai.ctx, partner).cloned();
+		let kind = other.as_ref().map_or(s.kind, |o| super::horses::offspring_kind(s.kind, o.kind));
+		let mut baby = create_baby(kind, p);
+		if let Some(other) = other {
+			let mut random = scaffolding_core::entity::ai::Random::new(ai.random().next_u64());
+			super::variants::inherit(&mut baby, &s, &other, &mut random);
+			let health = |id| ai.ctx.health(id).map_or(20.0, |h| h.max());
+			let (ha, hb) = (health(ai.entity), health(partner));
+			super::horses::inherit(&mut baby, &s, &other, ha, hb, &mut random);
+			super::refresh_ai(&mut baby);
+		}
 		if let Some(id) = ai.ctx.spawn_entity(instance, baby)
 			&& let Some(e) = ai.ctx.entities.get_mut(id)
 		{

@@ -37,6 +37,8 @@ pub mod mining;
 #[cfg(feature = "mobs")]
 pub mod mobs;
 pub mod potion;
+#[cfg(feature = "mobs")]
+pub mod random_ticks;
 #[cfg(feature = "pvp")]
 pub mod pvp;
 pub mod respawn;

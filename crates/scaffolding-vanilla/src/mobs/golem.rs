@@ -67,6 +67,21 @@ pub const ENEMIES: &[&str] = &[
 	"creaking",
 ];
 
+/// A player whose reputation with a villager within 16 blocks of it is -100 or lower (vanilla
+/// `DefendVillageTargetGoal`).
+fn bad_reputation(ctx: &GameContext, target: EntityRef) -> bool {
+	let EntityRef::Player(player) = target else { return false };
+	let Some(p) = ctx.players.get(player) else { return false };
+	if matches!(p.game_mode, scaffolding_core::player::gamemode::GameMode::Creative | scaffolding_core::player::gamemode::GameMode::Spectator) {
+		return false;
+	}
+	let (uuid, at, instance) = (p.uuid, p.position, p.instance());
+	ctx.entities.in_instance(instance).any(|(_, e)| {
+		let q = e.position();
+		e.get::<MobState>().is_some_and(|s| s.kind == MobKind::Villager && super::trading::reputation(s, uuid) <= -100) && (q.x - at.x).powi(2) + (q.z - at.z).powi(2) <= 256.0
+	})
+}
+
 fn enemies() -> TargetFilter {
 	TargetFilter::types(ENEMIES.iter().filter_map(|n| EntityType::from_name(n)))
 }
@@ -81,7 +96,8 @@ pub(crate) fn goals(kind: MobKind, ai: AiBehavior) -> AiBehavior {
 			.goal(7, LookAtPlayer::new(6.0))
 			.goal(8, RandomLookAround::new())
 			.target_goal(2, HurtByTarget::new())
-			.target_goal(3, NearestAttackableTarget::new(enemies(), 16.0).with_must_see(false).with_interval(5)),
+			.target_goal(3, NearestAttackableTarget::new(enemies(), 16.0).with_must_see(false).with_interval(5))
+			.target_goal(3, NearestAttackableTarget::new(TargetFilter::players().with(bad_reputation), 10.0).with_interval(10)),
 		MobKind::SnowGolem => ai
 			.goal(1, RangedAttack::new(1.25, 20, 10.0, throw_snowball))
 			.goal(2, RandomStroll::new(1.0))

@@ -33,6 +33,8 @@ use scaffolding_core::sandstone::protocol_types::datatypes::game_types::Position
 use scaffolding_core::sandstone::protocol_types::datatypes::var_types::VarInt;
 use scaffolding_core::{BlockPos, EntityId, EntityType, InstanceId, Vec3};
 
+/// VarInt (`AbstractVillager`): the head shake ticks.
+pub const UNHAPPY: u8 = 18;
 /// VillagerData (`Villager`): the type, the profession and the level.
 pub const VILLAGER_DATA: u8 = 19;
 
@@ -160,15 +162,24 @@ fn is_job_site(ai: &Ai, at: BlockPos, profession: i32) -> bool {
 	name_at(ai, at).and_then(profession_of) == Some(profession)
 }
 
-fn send_data(ai: &mut Ai, s: &MobState) {
+fn send_data(ai: &mut Ai, _s: &MobState) {
+	if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
+		apply_data(e);
+	}
+}
+
+/// Put the type, the profession and the level of a villager in its metadata.
+pub fn apply_data(e: &mut scaffolding_core::Entity) {
+	let Some(s) = e.get::<MobState>() else { return };
+	if s.kind != MobKind::Villager {
+		return;
+	}
 	let data = VillagerData {
 		villager_type: VarInt(s.variant),
 		profession: VarInt(s.profession),
-		level: VarInt(1),
+		level: VarInt(super::trading::level(s)),
 	};
-	if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
-		e.metadata_mut().set(VILLAGER_DATA, MetadataValue::VillagerData(data));
-	}
+	e.metadata_mut().set(VILLAGER_DATA, MetadataValue::VillagerData(data));
 }
 
 const HOSTILES: &[&str] = &[
@@ -193,6 +204,7 @@ pub(crate) fn goals(kind: MobKind, ai: AiBehavior) -> AiBehavior {
 		MobKind::Villager => ai
 			.with_open_doors(true)
 			.goal(0, super::goals::Float)
+			.goal(1, TradeWithPlayer)
 			.goal(1, Flee::new(hostiles, 8.0, 0.6, 0.7))
 			.goal(2, super::goals::Panic::new(0.7))
 			.goal(2, Sleep::default())
@@ -205,6 +217,7 @@ pub(crate) fn goals(kind: MobKind, ai: AiBehavior) -> AiBehavior {
 			.goal(8, RandomLookAround::new()),
 		MobKind::WanderingTrader => ai
 			.goal(0, super::goals::Float)
+			.goal(1, TradeWithPlayer)
 			.goal(1, Flee::new(hostiles, 8.0, 0.5, 0.5))
 			.goal(1, super::goals::Panic::new(0.5))
 			.goal(8, RandomStroll::new(0.35))
@@ -226,6 +239,18 @@ pub(crate) fn tick(ai: &mut Ai, s: &MobState) {
 			ai.ctx.remove_entity(ai.entity);
 		}
 		return;
+	}
+	// Gossip loses value each day.
+	let day = ai.ctx.instances.get(ai.instance()).map_or(0, |w| w.time().day());
+	if day != s.gossip_day
+		&& let Some(st) = state_mut(ai)
+	{
+		if st.gossip_day != 0 {
+			for _ in 0..(day - st.gossip_day).clamp(0, 10) {
+				super::trading::decay_gossip(st);
+			}
+		}
+		st.gossip_day = day;
 	}
 	if !s.initialized {
 		let at = block_pos(ai.position());
@@ -347,11 +372,15 @@ impl Goal for FindPoi {
 		if s.home.is_some_and(|h| !is_bed_head(ai, pos(h))) {
 			s.home = None;
 		}
+		// Vanilla: a villager that traded keeps its profession when its job site goes.
+		let keeps = s.villager_xp > 0;
 		if let Some(j) = s.job_site
 			&& !is_job_site(ai, pos(j), s.profession)
 		{
 			s.job_site = None;
-			s.profession = 0;
+			if !keeps {
+				s.profession = 0;
+			}
 		}
 		if s.meeting_point.is_some_and(|m| name_at(ai, pos(m)) != Some("minecraft:bell")) {
 			s.meeting_point = None;
@@ -363,7 +392,9 @@ impl Goal for FindPoi {
 		if s.job_site.is_none()
 			&& !s.is_baby()
 			&& s.profession != 11
-			&& let Some(p) = SeekBlock::find(ai, 16, 4, |ai, p| !taken.contains(&[p.x, p.y, p.z]) && name_at(ai, p).and_then(profession_of).is_some())
+			&& let Some(p) = SeekBlock::find(ai, 16, 4, |ai, p| {
+				!taken.contains(&[p.x, p.y, p.z]) && name_at(ai, p).and_then(profession_of).is_some_and(|f| !keeps || f == s.profession)
+			})
 		{
 			s.job_site = Some([p.x, p.y, p.z]);
 			s.profession = name_at(ai, p).and_then(profession_of).unwrap_or(0);
@@ -379,6 +410,9 @@ impl Goal for FindPoi {
 			st.meeting_point = s.meeting_point;
 		}
 		if profession_changed {
+			if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
+				e.detach::<super::trading::Offers>();
+			}
 			send_data(ai, &s);
 		}
 	}
@@ -615,6 +649,10 @@ impl Goal for Work {
 				if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
 					e.swing(scaffolding_core::Hand::Main);
 				}
+				// The farmer keeps the crop as food (for breeding and to share).
+				if let Some(st) = state_mut(ai) {
+					st.food = (st.food + 2).min(64);
+				}
 				self.crop = None;
 			} else if self.ticks.is_multiple_of(20) {
 				ai.walk_to(Vec3::new(crop.x as f64 + 0.5, crop.y as f64, crop.z as f64 + 0.5), 0.5);
@@ -638,6 +676,9 @@ impl Goal for Work {
 		} else {
 			ai.stop_walking();
 			ai.look_at(Vec3::new(site.x as f64 + 0.5, site.y as f64 + 0.5, site.z as f64 + 0.5));
+			if self.ticks.is_multiple_of(100) {
+				super::trading::restock(ai.ctx, ai.entity);
+			}
 		}
 	}
 
@@ -674,6 +715,9 @@ impl Goal for Meet {
 	fn tick(&mut self, ai: &mut Ai) {
 		let Some(bell) = Self::bell(ai) else { return };
 		self.ticks += 1;
+		if self.ticks.is_multiple_of(100) {
+			meet_neighbor(ai);
+		}
 		if ai.mob.navigator.is_done() && (self.ticks == 1 || ai.random().below(100) == 0) {
 			let (dx, dz) = (ai.random().spread(4), ai.random().spread(4));
 			if let Some(point) = standable(ai, bell.x + dx, bell.y, bell.z + dz, 3) {
@@ -684,6 +728,98 @@ impl Goal for Meet {
 
 	fn stop(&mut self, ai: &mut Ai) {
 		ai.stop_walking();
+	}
+}
+
+/// The food that makes a villager willing to breed (vanilla: 12).
+pub const BREED_FOOD: i32 = 12;
+
+/// A villager at the bell meets the nearest villager within 5 blocks: they share their gossip, a
+/// villager with much food gives half of it to one with little, and two willing adults with a
+/// free bed near make a baby (vanilla `GossipToEachOther`, `ShareItems` and `VillagerMakeLove`).
+fn meet_neighbor(ai: &mut Ai) {
+	let Some(me) = state(ai) else { return };
+	let p = ai.position();
+	let other = ai
+		.ctx
+		.entities
+		.in_instance(ai.instance())
+		.filter(|(id, e)| *id != ai.entity && !e.is_dead() && e.get::<MobState>().is_some_and(|s| s.kind == MobKind::Villager && !s.sleeping))
+		.map(|(id, e)| (id, (e.position().x - p.x).powi(2) + (e.position().y - p.y).powi(2) + (e.position().z - p.z).powi(2)))
+		.filter(|(_, d)| *d <= 25.0)
+		.min_by(|a, b| a.1.total_cmp(&b.1))
+		.map(|(id, _)| id);
+	let Some(other) = other else { return };
+	let Some(them) = mob_state(ai.ctx, other).cloned() else { return };
+	let mut mine = me.clone();
+	let mut theirs = them.clone();
+	super::trading::share_gossip(&me, &mut theirs);
+	super::trading::share_gossip(&them, &mut mine);
+	if mine.food >= 2 * BREED_FOOD && theirs.food < BREED_FOOD {
+		let half = mine.food / 2;
+		mine.food -= half;
+		theirs.food += half;
+	}
+	let willing = |s: &MobState| !s.is_baby() && s.age == 0 && s.food >= BREED_FOOD;
+	let breed = willing(&mine) && willing(&theirs) && free_bed(ai);
+	if breed {
+		mine.food -= BREED_FOOD;
+		theirs.food -= BREED_FOOD;
+		mine.age = super::BREED_COOLDOWN;
+		theirs.age = super::BREED_COOLDOWN;
+	}
+	if let Some(st) = state_mut(ai) {
+		st.gossips = mine.gossips;
+		st.food = mine.food;
+		st.age = mine.age;
+	}
+	if let Some(st) = ai.ctx.entities.get_mut(other).and_then(|e| e.get_mut::<MobState>()) {
+		st.gossips = theirs.gossips;
+		st.food = theirs.food;
+		st.age = theirs.age;
+	}
+	if breed {
+		let instance = ai.instance();
+		let baby = super::create_baby(MobKind::Villager, p);
+		if let Some(id) = ai.ctx.spawn_entity(instance, baby) {
+			for e in [ai.entity, other, id] {
+				if let Some(e) = ai.ctx.entities.get_mut(e) {
+					e.send_status(scaffolding_core::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum::Villager12);
+				}
+			}
+		}
+	}
+}
+
+/// True if a bed head within 16 blocks has no villager (vanilla needs a free bed for a baby).
+fn free_bed(ai: &Ai) -> bool {
+	let taken = claimed(ai);
+	SeekBlock::find(ai, 16, 4, |ai, p| !taken.contains(&[p.x, p.y, p.z]) && is_bed_head(ai, p)).is_some()
+}
+
+/// A merchant that trades with a player stands still and looks at the player (vanilla
+/// `TradeWithPlayerGoal` and `LookAtTradingPlayerGoal`).
+#[derive(Debug, Default)]
+pub struct TradeWithPlayer;
+
+impl Goal for TradeWithPlayer {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::MOVE | GoalFlags::LOOK
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		super::trading::trading_player(ai.ctx, ai.entity).is_some()
+	}
+
+	fn can_continue(&mut self, ai: &mut Ai) -> bool {
+		self.can_start(ai)
+	}
+
+	fn tick(&mut self, ai: &mut Ai) {
+		ai.stop_walking();
+		if let Some(player) = super::trading::trading_player(ai.ctx, ai.entity) {
+			ai.look_at_entity(player.into(), 30.0, 30.0);
+		}
 	}
 }
 

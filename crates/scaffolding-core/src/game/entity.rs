@@ -324,8 +324,9 @@ impl GameContext {
 	/// Put `passenger` on `vehicle`. If the passenger rides something already, it gets off
 	/// first. Both must be in the same instance. Returns false if that is not possible.
 	///
-	/// The clients show the passenger on the vehicle. The core does not move the passenger
-	/// with the vehicle and does not handle vehicle controls.
+	/// The clients show the passenger on the vehicle. Each tick the passenger goes to the
+	/// position of the vehicle, and a player that is the first passenger controls the vehicle
+	/// (see `VehicleMove`); the sneak key takes a player off (`PlayerDismount`).
 	pub fn mount(&mut self, vehicle: impl Into<EntityRef>, passenger: impl Into<EntityRef>) -> bool {
 		let (vehicle, passenger) = (vehicle.into(), passenger.into());
 		if vehicle == passenger {
@@ -953,10 +954,12 @@ impl GameContext {
 		}
 	}
 
-	pub(crate) fn handle_player_command(&mut self, player: PlayerId, instance: InstanceId, action: PlayerCommandAction) {
+	pub(crate) fn handle_player_command(&mut self, player: PlayerId, instance: InstanceId, action: PlayerCommandAction, jump_boost: i32) {
 		let sprinting = match action {
 			PlayerCommandAction::StartSprinting => true,
 			PlayerCommandAction::StopSprinting => false,
+			PlayerCommandAction::StartJumpWithHorse => return self.handle_vehicle_jump(player, instance, jump_boost),
+			PlayerCommandAction::OpenVehicleInventory => return self.handle_vehicle_inventory(player, instance),
 			_ => return,
 		};
 		let Some(p) = self.players.get_mut(player) else { return };
@@ -977,6 +980,11 @@ impl GameContext {
 		if p.is_sneaking() == sneaking {
 			return;
 		}
+		// Vanilla: the sneak key takes a passenger off its vehicle.
+		if sneaking && p.vehicle().is_some() && self.handle_sneak_dismount(player, instance) {
+			return;
+		}
+		let Some(p) = self.players.get_mut(player) else { return };
 		p.set_sneaking(sneaking);
 		self.fire(&mut PlayerToggleSneak {
 			player,

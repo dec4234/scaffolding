@@ -1353,7 +1353,12 @@ fn turtles_and_frogs_lay_eggs_that_hatch() {
 	mob_state_mut(&mut w.ctx, turtle).unwrap().has_egg = true;
 	w.ticks(300);
 	assert!(!mob_state(&w.ctx, turtle).unwrap().has_egg, "the turtle laid its eggs");
-	assert!(w.mobs(MobKind::Turtle).len() > 1, "baby turtles");
+	let world = w.ctx.instances.get(w.instance).unwrap();
+	let eggs = (3..=9)
+		.flat_map(|x| (3..=9).map(move |z| BlockPos::new(x, FLOOR as i32, z)))
+		.filter(|p| world.get_block(*p).and_then(scaffolding_core::instance::block::block_name) == Some("minecraft:turtle_egg"))
+		.count();
+	assert_eq!(eggs, 1, "a turtle egg block on the sand (it hatches with random ticks, see `eggs`)");
 
 	let tadpole = w.spawn(MobKind::Tadpole, -5.5, -5.5);
 	mob_state_mut(&mut w.ctx, tadpole).unwrap().age = -2;
@@ -1441,3 +1446,6 @@ fn a_saved_mob_with_no_physics_gets_physics_when_it_loads() {
 	load_mob(&mut entity, &nbt).unwrap();
 	assert!(entity.physics().is_some());
 }
+
+/// The tests of the mob work of milestone 15 (the ocean mobs, variants, riding, bees, villagers).
+mod milestone15;

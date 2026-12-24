@@ -5,21 +5,14 @@ See [PLAN.md](PLAN.md) for completed work. Start with tests and CI (24), then mi
 Keep game state on the game loop and use typed events, IDs, and attachments. Put vanilla mechanics in
 `scaffolding-vanilla` and optional gameplay in feature-gated crates. Show each milestone in an example or testbed.
 
-## 15: Mobs
+## 15: Mobs (follow-ups)
 
-- Add tropical fish, pufferfish, dolphins, and glow squid.
-- Finish villager AI, trading, gossip, reputation, breeding, villages, raids, and panic.
-- Add riding, taming, and breeding for horses, donkeys, mules, llamas, and camels (27).
-- Add bee nests, hives, pollination, and crop growth. Hatch turtle eggs and frogspawn with random ticks.
-- Finish panda genes, cat variants, and sniffer seeds. Check variants and entity metadata with a vanilla client in `mobs`.
+- Let raiders ride ravagers, and let raid witches heal raiders.
+- Add exploration map trades, Select Trade slot filling, and villager item pickup.
 
 ## 16: World generation
 
 - Make feature placement independent of chunk request order and worker count.
-
-## 17: HTTP admin API (optional)
-
-- If requested, expose `GameContext::execute_remote_command` through a JSON API for web panels.
 
 ## 19: Custom content
 

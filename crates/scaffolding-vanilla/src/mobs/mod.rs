@@ -27,6 +27,13 @@
 //! | Drowned | the zombie goals, but it attacks only a target in water or at night; throws its trident; goes to water in the day; swims up and walks out to a beach at night; swims up to its target; spawns in water |
 //! | Squid | the vanilla pulse swim, swims away from an attacker; spawns in oceans and rivers |
 //! | Cod, salmon | panic, flee players, swim around; spawn in oceans and rivers |
+//! | Tropical fish, pufferfish, dolphin, glow squid | see `ocean` |
+//! | Pillager, vindicator, evoker, vex, ravager | see `illagers`; patrols and raids are in `raids` |
+//!
+//! Milestone 15 adds: the variants and the panda genes (`variants`), bees and hives (`bees`),
+//! turtle eggs, frogspawn and sniffer eggs (`eggs`), riding, taming and breeding of horses,
+//! donkeys, mules, llamas and camels (`horses`), villager trades, gossip, reputation and breeding
+//! (`trading`, `villager`), and raids (`raids`).
 //!
 //! Fish, squid and tadpoles out of water lose air and then take drown damage, and a fish on
 //! land flops (see `water`).
@@ -52,9 +59,17 @@
 //! it. `MobRules::sky_darkness` replaces the value of all instances with a fixed value.
 
 pub mod goals;
+pub mod eggs;
 pub mod golem;
+pub mod ocean;
 pub mod passive;
 pub mod spawning;
+pub mod variants;
+pub mod bees;
+pub mod horses;
+pub mod illagers;
+pub mod raids;
+pub mod trading;
 #[cfg(test)]
 mod tests;
 pub mod villager;
@@ -167,6 +182,15 @@ pub enum MobKind {
 	Axolotl,
 	Sniffer,
 	Strider,
+	TropicalFish,
+	Pufferfish,
+	Dolphin,
+	GlowSquid,
+	Pillager,
+	Vindicator,
+	Evoker,
+	Vex,
+	Ravager,
 }
 
 /// The vanilla spawn category of a mob (each has its own mob cap).
@@ -182,6 +206,8 @@ pub enum MobCategory {
 	Ambient,
 	/// Axolotls (vanilla mob cap 5).
 	Axolotls,
+	/// Glow squid (vanilla mob cap 5).
+	UndergroundWaterCreature,
 	/// No natural spawning and no mob cap (a villager, the golems).
 	Misc,
 }
@@ -192,7 +218,7 @@ impl MobCategory {
 	/// farther than the second value. `None` for a category with no despawn.
 	pub fn despawn_distances(self) -> Option<(f64, f64)> {
 		match self {
-			MobCategory::Monster | MobCategory::WaterCreature | MobCategory::Ambient | MobCategory::Axolotls => Some((128.0, 32.0)),
+			MobCategory::Monster | MobCategory::WaterCreature | MobCategory::Ambient | MobCategory::Axolotls | MobCategory::UndergroundWaterCreature => Some((128.0, 32.0)),
 			MobCategory::WaterAmbient => Some((64.0, 32.0)),
 			MobCategory::Creature | MobCategory::Misc => None,
 		}
@@ -200,7 +226,7 @@ impl MobCategory {
 }
 
 impl MobKind {
-	pub const ALL: [MobKind; 45] = [
+	pub const ALL: [MobKind; 54] = [
 		MobKind::Zombie,
 		MobKind::Skeleton,
 		MobKind::Creeper,
@@ -246,6 +272,15 @@ impl MobKind {
 		MobKind::Axolotl,
 		MobKind::Sniffer,
 		MobKind::Strider,
+		MobKind::TropicalFish,
+		MobKind::Pufferfish,
+		MobKind::Dolphin,
+		MobKind::GlowSquid,
+		MobKind::Pillager,
+		MobKind::Vindicator,
+		MobKind::Evoker,
+		MobKind::Vex,
+		MobKind::Ravager,
 	];
 
 	/// The vanilla entity type name, for example `"zombie"`.
@@ -296,6 +331,15 @@ impl MobKind {
 			MobKind::Axolotl => "axolotl",
 			MobKind::Sniffer => "sniffer",
 			MobKind::Strider => "strider",
+			MobKind::TropicalFish => "tropical_fish",
+			MobKind::Pufferfish => "pufferfish",
+			MobKind::Dolphin => "dolphin",
+			MobKind::GlowSquid => "glow_squid",
+			MobKind::Pillager => "pillager",
+			MobKind::Vindicator => "vindicator",
+			MobKind::Evoker => "evoker",
+			MobKind::Vex => "vex",
+			MobKind::Ravager => "ravager",
 		}
 	}
 
@@ -310,11 +354,12 @@ impl MobKind {
 
 	pub fn category(self) -> MobCategory {
 		match self {
-			MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Husk | MobKind::Stray | MobKind::ZombieVillager | MobKind::Witch | MobKind::Drowned => {
+			MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Husk | MobKind::Stray | MobKind::ZombieVillager | MobKind::Witch | MobKind::Drowned | MobKind::Pillager | MobKind::Vindicator | MobKind::Evoker | MobKind::Vex | MobKind::Ravager => {
 				MobCategory::Monster
 			}
-			MobKind::Squid => MobCategory::WaterCreature,
-			MobKind::Cod | MobKind::Salmon | MobKind::Tadpole => MobCategory::WaterAmbient,
+			MobKind::Squid | MobKind::Dolphin => MobCategory::WaterCreature,
+			MobKind::Cod | MobKind::Salmon | MobKind::Tadpole | MobKind::TropicalFish | MobKind::Pufferfish => MobCategory::WaterAmbient,
+			MobKind::GlowSquid => MobCategory::UndergroundWaterCreature,
 			MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::WanderingTrader => MobCategory::Misc,
 			MobKind::Bat => MobCategory::Ambient,
 			MobKind::Axolotl => MobCategory::Axolotls,
@@ -332,15 +377,24 @@ impl MobKind {
 		matches!(self, MobKind::Zombie | MobKind::Husk | MobKind::ZombieVillager)
 	}
 
-	/// True for the mobs that spawn in water: the drowned, the squid, the fish and the axolotl.
+	/// True for the mobs that spawn in water: the drowned, the squid, the fish, the dolphin and
+	/// the axolotl.
 	pub fn spawns_in_water(self) -> bool {
-		matches!(self, MobKind::Drowned | MobKind::Squid | MobKind::Cod | MobKind::Salmon | MobKind::Axolotl)
+		matches!(
+			self,
+			MobKind::Drowned | MobKind::Squid | MobKind::GlowSquid | MobKind::Cod | MobKind::Salmon | MobKind::TropicalFish | MobKind::Pufferfish | MobKind::Dolphin | MobKind::Axolotl
+		)
 	}
 
 	/// True for the mobs that live in water and lose air on land: the squid, the fish and the
 	/// tadpole.
 	pub fn needs_water(self) -> bool {
-		matches!(self, MobKind::Squid | MobKind::Cod | MobKind::Salmon | MobKind::Tadpole)
+		matches!(self, MobKind::Squid | MobKind::GlowSquid | MobKind::Cod | MobKind::Salmon | MobKind::TropicalFish | MobKind::Pufferfish | MobKind::Tadpole)
+	}
+
+	/// True for the fish: the cod, the salmon, the tropical fish and the pufferfish.
+	pub fn is_fish(self) -> bool {
+		matches!(self, MobKind::Cod | MobKind::Salmon | MobKind::TropicalFish | MobKind::Pufferfish)
 	}
 
 	/// True for the skeletons: the skeleton and the stray.
@@ -477,6 +531,52 @@ pub struct MobState {
 	/// A bee that stung (it dies some time later).
 	#[serde(default)]
 	pub has_stung: bool,
+	/// A bee with nectar (from a flower; it goes to its hive and makes honey).
+	#[serde(default)]
+	pub nectar: bool,
+	/// The crops that a bee grew with its nectar.
+	#[serde(default)]
+	pub crops_grown: u8,
+	/// The temper of an untame horse, donkey, mule or llama (`horses`).
+	#[serde(default)]
+	pub temper: i32,
+	/// The movement speed and the jump strength of a horse, donkey, mule, llama or camel (0 for
+	/// the default of the kind).
+	#[serde(default)]
+	pub speed: f32,
+	#[serde(default)]
+	pub jump: f32,
+	/// A donkey, mule or llama with a chest.
+	#[serde(default)]
+	pub chest: bool,
+	/// The strength of a llama (1 to 5).
+	#[serde(default)]
+	pub strength: u8,
+	/// The level of a villager (1 novice to 5 master; 0 is 1) and its trade experience.
+	#[serde(default)]
+	pub villager_level: i32,
+	#[serde(default)]
+	pub villager_xp: i32,
+	/// The villager reached the experience of the next level; it gets the level when the trade
+	/// window closes.
+	#[serde(default)]
+	pub level_up_pending: bool,
+	/// The restocks of a villager: the day, the restocks on that day and the tick of the last one.
+	#[serde(default)]
+	pub restock_day: i64,
+	#[serde(default)]
+	pub restocks: u8,
+	#[serde(default)]
+	pub last_restock: u64,
+	/// The gossip of a villager about players (`trading`).
+	#[serde(default)]
+	pub gossips: Vec<trading::Gossip>,
+	/// The day of the last gossip decay of a villager.
+	#[serde(default)]
+	pub gossip_day: i64,
+	/// The food of a villager (bread 4, carrots, potatoes and beetroots 1), for breeding.
+	#[serde(default)]
+	pub food: i32,
 	/// A timer of the kind: the scute of an armadillo, the despawn of a wandering trader, the
 	/// golem summon of a villager, the time since the sting of a bee, the play dead of an
 	/// axolotl.
@@ -488,6 +588,30 @@ pub struct MobState {
 	/// The ticks with no threat (an armadillo).
 	#[serde(default)]
 	pub calm: i32,
+	/// The blocks that a sniffer dug (the last 20).
+	#[serde(default)]
+	pub explored: Vec<[i32; 3]>,
+	/// The main gene and the hidden gene of a panda (`variants::PandaGene`).
+	#[serde(default)]
+	pub genes: [u8; 2],
+	/// The collar color of a tame wolf or cat (a dye color; red when `None`).
+	#[serde(default)]
+	pub collar: Option<u8>,
+	/// A patrol captain or the captain of a raid wave (it has the ominous banner).
+	#[serde(default)]
+	pub captain: bool,
+	/// A member of a patrol.
+	#[serde(default)]
+	pub patrolling: bool,
+	/// The far point of the walk of a patrol captain.
+	#[serde(default)]
+	pub patrol_target: Option<[i32; 3]>,
+	/// The raid of a raider (`raids::Raid::id`).
+	#[serde(skip)]
+	pub raid: Option<u32>,
+	/// The network ID of the evoker of a vex.
+	#[serde(skip)]
+	pub vex_owner: Option<i32>,
 }
 
 fn default_air() -> i32 {
@@ -535,12 +659,36 @@ impl MobState {
 			sleeping: false,
 			has_egg: false,
 			has_stung: false,
+			nectar: false,
+			crops_grown: 0,
+			temper: 0,
+			speed: 0.0,
+			jump: 0.0,
+			chest: false,
+			strength: 0,
+			villager_level: 1,
+			villager_xp: 0,
+			level_up_pending: false,
+			restock_day: 0,
+			restocks: 0,
+			last_restock: 0,
+			gossips: Vec::new(),
+			gossip_day: 0,
+			food: 0,
 			timer: match kind {
 				MobKind::WanderingTrader => villager::TRADER_DESPAWN_DELAY,
 				_ => 0,
 			},
 			phase: 0,
 			calm: 0,
+			explored: Vec::new(),
+			genes: [0, 0],
+			collar: None,
+			captain: false,
+			patrolling: false,
+			patrol_target: None,
+			raid: None,
+			vex_owner: None,
 		}
 	}
 
@@ -587,6 +735,10 @@ pub struct MobRules {
 	/// The mob cap of bats (vanilla 15) and axolotls (vanilla 5), for 289 chunks.
 	pub ambient_cap: u32,
 	pub axolotl_cap: u32,
+	/// The mob cap of glow squid (vanilla 5), for 289 chunks.
+	pub underground_water_creature_cap: u32,
+	/// Pillager patrols (the vanilla game rule `spawn_patrols`). The default is true.
+	pub patrols: bool,
 }
 
 impl Default for MobRules {
@@ -602,6 +754,8 @@ impl Default for MobRules {
 			water_ambient_cap: 20,
 			ambient_cap: 15,
 			axolotl_cap: 5,
+			underground_water_creature_cap: 5,
+			patrols: true,
 		}
 	}
 }
@@ -638,6 +792,7 @@ impl MobRules {
 			MobCategory::WaterAmbient => self.water_ambient_cap,
 			MobCategory::Ambient => self.ambient_cap,
 			MobCategory::Axolotls => self.axolotl_cap,
+			MobCategory::UndergroundWaterCreature => self.underground_water_creature_cap,
 			MobCategory::Misc => 0,
 		}
 	}
@@ -774,7 +929,11 @@ fn create_with(kind: MobKind, position: Vec3, baby: bool) -> Entity {
 		_ => {}
 	}
 	passive::configure_physics(kind, &mut e);
+	illagers::configure_physics(kind, &mut e);
+	illagers::equip(kind, &mut e);
 	e.attach(state);
+	ocean::init(kind, &mut e, &mut random);
+	horses::init(kind, &mut e, &mut random);
 	e
 }
 
@@ -790,6 +949,9 @@ fn mob_ai(state: &MobState) -> AiBehavior {
 		ai.mob.navigator.options.water_cost = 0.0;
 	}
 	passive::configure(kind, &mut ai);
+	variants::configure(state, &mut ai);
+	horses::configure(state, &mut ai);
+	illagers::configure(kind, &mut ai);
 	if matches!(kind, MobKind::IronGolem | MobKind::SnowGolem) {
 		ai.on_interact(|ctx, entity, player, hand| {
 			golem::interact(ctx, entity, player, hand);
@@ -797,9 +959,17 @@ fn mob_ai(state: &MobState) -> AiBehavior {
 	} else if kind.is_animal() || kind == MobKind::Tadpole {
 		let food = kind.food();
 		ai.on_interact(move |ctx, entity, player, hand| {
-			if !passive::interact(ctx, entity, player, hand) {
+			if !horses::interact(ctx, entity, player, hand) && !passive::interact(ctx, entity, player, hand) {
 				interact(ctx, entity, player, hand, food);
 			}
+		})
+	} else if kind == MobKind::Dolphin {
+		ai.on_interact(|ctx, entity, player, hand| {
+			ocean::feed_dolphin(ctx, entity, player, hand);
+		})
+	} else if matches!(kind, MobKind::Villager | MobKind::WanderingTrader) {
+		ai.on_interact(|ctx, entity, player, _| {
+			trading::interact(ctx, entity, player);
 		})
 	} else if kind == MobKind::Creeper {
 		ai.on_interact(ignite_creeper)
@@ -814,6 +984,8 @@ fn save_mob(entity: &Entity) -> Option<NbtCompound> {
 	let state = entity.get::<MobState>()?;
 	let mut nbt = NbtCompound::new_no_name();
 	nbt.add("state", serde_json::to_string(state).ok()?);
+	horses::save_chest(entity, &mut nbt);
+	trading::save_offers(entity, &mut nbt);
 	Some(nbt)
 }
 
@@ -827,6 +999,11 @@ fn load_mob(entity: &mut Entity, nbt: &NbtCompound) -> anyhow::Result<()> {
 		entity.set_physics(made.physics().cloned());
 	}
 	entity.attach(state);
+	variants::apply_metadata(entity);
+	bees::set_flags_of(entity);
+	horses::apply_metadata(entity);
+	horses::load_chest(entity, nbt);
+	trading::load_offers(entity, nbt);
 	Ok(())
 }
 
@@ -856,6 +1033,7 @@ fn goal_set(kind: MobKind, ty: EntityType) -> AiBehavior {
 				NearestAttackableTarget::new(TargetFilter::types(["villager", "wandering_trader"].iter().filter_map(|n| EntityType::from_name(n))), 35.0).with_must_see(false),
 			)
 			.target_goal(3, NearestAttackableTarget::new(TargetFilter::types([iron_golem]), 35.0)),
+		MobKind::Pillager | MobKind::Vindicator | MobKind::Evoker | MobKind::Vex | MobKind::Ravager => illagers::goals(kind, ai),
 		MobKind::Witch => ai
 			.goal(1, Float)
 			.goal(2, potion_attack())
@@ -929,6 +1107,7 @@ fn goal_set(kind: MobKind, ty: EntityType) -> AiBehavior {
 			.goal(8, RandomLookAround::new()),
 		MobKind::Villager | MobKind::WanderingTrader => villager::goals(kind, ai),
 		MobKind::IronGolem | MobKind::SnowGolem => golem::goals(kind, ai),
+		MobKind::TropicalFish | MobKind::Pufferfish | MobKind::Dolphin | MobKind::GlowSquid => ocean::goals(kind, ai),
 		_ => passive::goals(kind, ai),
 	}
 }
@@ -987,8 +1166,33 @@ pub fn wool(color: u8) -> &'static str {
 /// with the chance of `door_breaker_chance`.
 pub fn spawn(ctx: &mut GameContext, instance: InstanceId, kind: MobKind, position: Vec3) -> Option<EntityId> {
 	let mut entity = create(kind, position);
-	roll_door_breaking(ctx, instance, &mut entity, &mut Random::from_counter());
+	let mut random = Random::from_counter();
+	roll_door_breaking(ctx, instance, &mut entity, &mut random);
+	assign_variant(ctx, instance, &mut entity, &mut random);
 	ctx.spawn_entity(instance, entity)
+}
+
+/// Give a new mob the variant of the biome at its position (`variants::assign`), and the AI of
+/// the variant (the panda genes).
+pub fn assign_variant(ctx: &GameContext, instance: InstanceId, entity: &mut Entity, random: &mut Random) {
+	let (biome, moon) = biome_and_moon(ctx, instance, entity.position());
+	variants::assign(entity, biome, moon, random);
+	refresh_ai(entity);
+}
+
+/// The biome at a position (plains if it is not known) and the moon brightness of the instance.
+fn biome_and_moon(ctx: &GameContext, instance: InstanceId, p: Vec3) -> (&'static str, f32) {
+	let Some(world) = ctx.instances.get(instance) else { return ("minecraft:plains", 1.0) };
+	let at = BlockPos::new(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+	let biome = world.biome(at).and_then(scaffolding_core::instance::generator::biome_name).unwrap_or("minecraft:plains");
+	(biome, moon_brightness(world.time().day()))
+}
+
+/// Make the AI of a mob again from its state (after a change of its variant or genes).
+pub fn refresh_ai(entity: &mut Entity) {
+	if let Some(state) = entity.get::<MobState>().cloned() {
+		entity.set_behavior(mob_ai(&state));
+	}
 }
 
 /// Give a new zombie the door breaking skill with the chance of `door_breaker_chance` (vanilla
@@ -1165,6 +1369,15 @@ pub fn loot(state: &MobState, on_fire: bool, killed_by_player: bool) -> Vec<(&'s
 		MobKind::Turtle => vec![("seagrass", 0, 2)],
 		MobKind::Parrot => vec![("feather", 1, 2)],
 		MobKind::Strider => vec![("string", 2, 5)],
+		MobKind::TropicalFish => vec![("tropical_fish", 1, 1)],
+		MobKind::Pufferfish => vec![("pufferfish", 1, 1)],
+		MobKind::Dolphin => vec![(meat("cod", "cooked_cod"), 0, 1)],
+		MobKind::GlowSquid => vec![("glow_ink_sac", 1, 3)],
+		MobKind::Pillager => vec![("arrow", 0, 2)],
+		MobKind::Vindicator => vec![("emerald", 0, 1)],
+		MobKind::Evoker => vec![("totem_of_undying", 1, 1), ("emerald", 0, 1)],
+		MobKind::Ravager => vec![("saddle", 1, 1)],
+		MobKind::Vex => Vec::new(),
 		MobKind::WanderingTrader
 		| MobKind::Goat
 		| MobKind::Wolf
@@ -1185,7 +1398,7 @@ pub fn loot(state: &MobState, on_fire: bool, killed_by_player: bool) -> Vec<(&'s
 pub fn rare_loot(state: &MobState, killed_by_player: bool) -> Vec<(&'static str, f64)> {
 	match state.kind {
 		MobKind::Drowned if killed_by_player => vec![("copper_ingot", 0.11)],
-		MobKind::Cod | MobKind::Salmon => vec![("bone_meal", 0.05)],
+		MobKind::Cod | MobKind::Salmon | MobKind::TropicalFish | MobKind::Pufferfish => vec![("bone_meal", 0.05)],
 		MobKind::Rabbit if killed_by_player => vec![("rabbit_foot", 0.1)],
 		_ => Vec::new(),
 	}
@@ -1226,9 +1439,23 @@ fn drop_loot(ctx: &mut GameContext, e: &mut EntityDeath) {
 			items.push(stack);
 		}
 	}
-	let equipment: Vec<ItemStack> = EquipmentSlot::ALL.iter().filter_map(|slot| entity.equipment().get(*slot).cloned()).collect();
+	let horse_like = horses::is_horse_like(state.kind);
+	if horse_like {
+		items.extend(horses::death_drops(entity));
+	}
+	items.extend(raids::death_drops(&state, &mut random));
+	let equipment: Vec<ItemStack> = EquipmentSlot::ALL
+		.iter()
+		.filter(|slot| !(horse_like && matches!(slot, EquipmentSlot::Saddle | EquipmentSlot::Body)))
+		// The banner of a captain always drops (below); the vex sword never.
+		.filter(|slot| !(state.captain && **slot == EquipmentSlot::Head) && state.kind != MobKind::Vex)
+		.filter_map(|slot| entity.equipment().get(*slot).cloned())
+		.collect();
 	if by_player {
 		items.extend(equipment.iter().filter(|_| random.chance(EQUIPMENT_DROP_CHANCE)).cloned());
+	}
+	if state.captain {
+		items.extend(illagers::ominous_banner());
 	}
 	// A charged creeper: the first mob with a head that it kills drops the head.
 	if let Some(EntityRef::Entity(creeper)) = e.source.attacker
@@ -1325,6 +1552,11 @@ impl Plugin for MobsPlugin {
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		ctx.resources.insert(self.rules.clone());
 		crate::experience::enable(ctx);
+		eggs::enable(ctx);
+		bees::enable(ctx);
+		horses::enable(ctx);
+		illagers::enable(ctx);
+		raids::enable(ctx);
 		ctx.entity_persistence.register("scaffolding:mob", save_mob, load_mob);
 		crate::pvp::projectile::start_flights(ctx);
 		// LOW: before the drops, so that an infected villager drops nothing.
@@ -1335,7 +1567,13 @@ impl Plugin for MobsPlugin {
 		ctx.events.listen::<EntityDamage>().ignore_cancelled().handle(armadillo_shell);
 		ctx.events.listen::<EntityDamage>().priority(Priority::MONITOR).ignore_cancelled().handle(passive::record_hit);
 		ctx.events.listen::<EntityDamage>().priority(Priority::MONITOR).ignore_cancelled().handle(golem::defend_villagers);
+		ctx.events.listen::<EntityDamage>().priority(Priority::MONITOR).ignore_cancelled().handle(villager_gossip);
 		ctx.events.listen::<EntityDamage>().priority(Priority::MONITOR).ignore_cancelled().handle(axolotl_play_dead);
+		ctx.events.listen::<EntityDamage>().priority(Priority::MONITOR).ignore_cancelled().handle(|ctx, e| {
+			if let EntityRef::Entity(target) = e.target {
+				ocean::glow_squid_hurt(ctx, target);
+			}
+		});
 		ctx.events.on(|ctx, e: &mut ServerTick| spawning::tick(ctx, e.tick));
 		ctx.events.on(generated_mob);
 	}
@@ -1365,7 +1603,14 @@ fn generated_mob(ctx: &mut GameContext, e: &mut GeneratedEntitySpawn) {
 	if let Some(item) = made.equipment().get(EquipmentSlot::MainHand) {
 		entity.set_equipment(EquipmentSlot::MainHand, Some(item.clone()));
 	}
+	let position = entity.position();
 	entity.attach(state);
+	let (biome, moon) = biome_and_moon(ctx, e.instance, position);
+	let mut random = Random::new(ctx.tick ^ position.x.to_bits() ^ position.z.to_bits().rotate_left(7));
+	if let Some(entity) = ctx.entities.get_mut(e.entity) {
+		variants::assign(entity, biome, moon, &mut random);
+		refresh_ai(entity);
+	}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1535,13 +1780,36 @@ pub(crate) fn finish_cure(ctx: &mut GameContext, entity: EntityId) {
 	let Some(e) = ctx.entities.get(entity) else { return };
 	let (instance, at) = (e.instance(), e.position());
 	let player = e.get::<MobState>().and_then(|s| s.cured_by);
-	if convert(ctx, entity, "villager").is_none() {
-		return;
+	let Some(villager) = convert(ctx, entity, "villager") else { return };
+	// Vanilla: the cured villager likes the player that cured it.
+	if let Some(uuid) = player.and_then(|p| ctx.players.get(p)).map(|p| p.uuid)
+		&& let Some(s) = mob_state_mut(ctx, villager)
+	{
+		trading::add_gossip(s, uuid, trading::Gossip::MAJOR_POSITIVE, 20);
+		trading::add_gossip(s, uuid, trading::Gossip::MINOR_POSITIVE, 25);
 	}
 	if let Some(player) = player.filter(|p| ctx.players.get(*p).is_some_and(|p| p.instance() == instance)) {
 		add_effect(ctx, player, Effect::new(EffectType::NAUSEA, 200, 0));
 	}
 	world_event(ctx, instance, at, WorldEventType::ZombieVillagerConverted);
+}
+
+/// Gossip of a hit on a villager by a player: the villager gets 25 minor negative, and a kill
+/// gives the villagers that see it 25 major negative (vanilla `onReputationEventFrom`).
+fn villager_gossip(ctx: &mut GameContext, e: &mut EntityDamage) {
+	let (EntityRef::Entity(victim), Some(EntityRef::Player(player))) = (e.target, e.source.attacker) else { return };
+	let Some(uuid) = ctx.players.get(player).map(|p| p.uuid) else { return };
+	if mob_state(ctx, victim).is_none_or(|s| s.kind != MobKind::Villager) {
+		return;
+	}
+	let killed = ctx.health(victim).is_none_or(|h| h.current() <= 0.0);
+	if killed {
+		if let Some(at) = ctx.entities.get(victim).map(|v| v.position()) {
+			trading::witness(ctx, e.instance, at, uuid, trading::Gossip::MAJOR_NEGATIVE, 25);
+		}
+	} else if let Some(s) = mob_state_mut(ctx, victim) {
+		trading::add_gossip(s, uuid, trading::Gossip::MINOR_NEGATIVE, 25);
+	}
 }
 
 /// The effects of a hit: a husk gives hunger (7 seconds, more in hard difficulty), and a stray
@@ -1657,7 +1925,7 @@ pub fn mob_experience(state: &MobState, equipment: usize, random: &mut Random) -
 			xp
 		}
 		MobCategory::Creature if !state.is_baby() => 1 + random.below(3) as i32,
-		MobCategory::WaterCreature | MobCategory::WaterAmbient | MobCategory::Axolotls => 1 + random.below(3) as i32,
+		MobCategory::WaterCreature | MobCategory::WaterAmbient | MobCategory::Axolotls | MobCategory::UndergroundWaterCreature => 1 + random.below(3) as i32,
 		_ => 0,
 	}
 }

@@ -30,7 +30,14 @@ const SERVER_JAR_SHA1: &str = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c";
 const SERVER_JAR_URL: &str = "https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar";
 const TEMPLATE_FOLDER: &str = "data/minecraft/structure/";
 /// The folders of the JSON data in `vanilla_data.bin`.
-const DATA_FOLDERS: [&str; 3] = ["data/minecraft/recipe/", "data/minecraft/loot_table/blocks/", "data/minecraft/predicate/"];
+const DATA_FOLDERS: [&str; 6] = [
+	"data/minecraft/recipe/",
+	"data/minecraft/loot_table/blocks/",
+	"data/minecraft/predicate/",
+	"data/minecraft/villager_trade/",
+	"data/minecraft/trade_set/",
+	"data/minecraft/tags/villager_trade/",
+];
 
 type Result<T> = std::result::Result<T, String>;
 

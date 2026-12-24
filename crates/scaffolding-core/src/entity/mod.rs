@@ -329,6 +329,9 @@ pub(crate) struct Tracked {
 	/// The distance in chunks at which players can see this entity. The server view distance
 	/// limits it.
 	pub view_distance: i32,
+	/// The attribute values that the viewers get (attribute ID, value), and true if they changed.
+	pub attributes: Vec<(i32, f64)>,
+	pub attributes_changed: bool,
 }
 
 impl Tracked {
@@ -350,6 +353,8 @@ impl Tracked {
 			predicted_motion: None,
 			grid: None,
 			view_distance,
+			attributes: Vec::new(),
+			attributes_changed: false,
 		}
 	}
 }
@@ -791,6 +796,24 @@ impl Entity {
 
 	pub fn set_equipment(&mut self, slot: EquipmentSlot, item: Option<ItemStack>) {
 		self.tracked.equipment.set(slot, item);
+	}
+
+	/// Set the base value of an attribute (`attribute::MOVEMENT_SPEED`) that the viewers get
+	/// (Update Attributes), for example the speed and the jump strength of a horse, which the
+	/// client of its rider uses. The core sends the max health itself.
+	pub fn set_attribute(&mut self, attribute: i32, value: f64) {
+		let attributes = &mut self.tracked.attributes;
+		match attributes.iter_mut().find(|(id, _)| *id == attribute) {
+			Some((_, v)) if *v == value => return,
+			Some((_, v)) => *v = value,
+			None => attributes.push((attribute, value)),
+		}
+		self.tracked.attributes_changed = true;
+	}
+
+	/// The value of an attribute that `set_attribute` set.
+	pub fn attribute(&self, attribute: i32) -> Option<f64> {
+		self.tracked.attributes.iter().find(|(id, _)| *id == attribute).map(|(_, v)| *v)
 	}
 
 	/// Play an animation for the viewers.

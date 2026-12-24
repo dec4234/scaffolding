@@ -33,6 +33,14 @@ pub enum MenuKind {
 	Smithing,
 	/// A grindstone: slots 0 and 1 are the inputs and slot 2 the result.
 	Grindstone,
+	/// A villager trade window: slots 0 and 1 are the payment and slot 2 the result. The client
+	/// shows the offers of Merchant Offers (send it with `GameContext::menu_window_id`), and a
+	/// click on an offer (Select Trade) goes to `MenuLogic::button` with the offer index.
+	Merchant,
+	/// The inventory of a horse, donkey, mule, llama or camel (Open Horse Screen): slot 0 is the
+	/// saddle, slot 1 the body armor (or the carpet of a llama), then `columns` columns of 3 chest
+	/// slots. The client shows the entity in the window.
+	Horse { columns: u8, entity: crate::entity::EntityId },
 }
 
 impl MenuKind {
@@ -46,6 +54,8 @@ impl MenuKind {
 			MenuKind::Furnace | MenuKind::BlastFurnace | MenuKind::Smoker | MenuKind::Grindstone => 3,
 			MenuKind::Stonecutter => 2,
 			MenuKind::Smithing => 4,
+			MenuKind::Merchant => 3,
+			MenuKind::Horse { columns, .. } => 2 + columns.min(5) as usize * 3,
 		}
 	}
 
@@ -71,6 +81,9 @@ impl MenuKind {
 			MenuKind::Smithing => 21,
 			MenuKind::Smoker => 22,
 			MenuKind::Stonecutter => 24,
+			MenuKind::Merchant => 19,
+			// Open Horse Screen, not Open Screen.
+			MenuKind::Horse { .. } => -1,
 		}
 	}
 }

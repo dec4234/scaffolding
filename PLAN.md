@@ -47,6 +47,8 @@
 - Villagers with the vanilla schedule: beds, job sites (the profession comes from the job site block), meeting at bells, farmers that harvest crops. Wandering traders that despawn.
 - The AI of the other passive and neutral mobs: mooshroom, rabbit, horse, donkey, mule, llama, trader llama, goat, wolf, cat, ocelot, fox, polar bear, panda, turtle, bat, parrot, bee, armadillo, camel, frog, tadpole, axolotl, sniffer and strider. Taming of wolves, cats and parrots, sit and follow, owner defense, and natural spawning in the vanilla biomes (with the ambient and axolotl caps).
 
+- Milestone 15: tropical fish, pufferfish, dolphins and glow squid (`ocean`); cat, wolf, rabbit, frog, fox, parrot, axolotl, goat and other variants with the vanilla biome rules, panda genes (lazy, worried, playful, aggressive, weak, brown) and collar dyes (`variants`); bee nests and hives with block entity storage, pollination, crop growth, honey and angry bees (`bees`); turtle eggs, frogspawn and sniffer eggs that hatch with random ticks (`random_ticks`, `eggs`); vehicle movement, jumps, inventories and dismounts in the core (`game/vehicle.rs`), with horse, donkey, mule, llama and camel taming, saddles, armor, chests and breeding (`horses`); villager trades from the vanilla 26.3 trade data, levels, restocks, gossip, reputation prices, Hero of the Village, golem anger and villager breeding (`trading`, `villager`); pillagers, vindicators, evokers (fangs and vexes), vexes and ravagers (`illagers`); patrols, ominous bottles, Bad Omen, Raid Omen, raid waves with a boss bar and Hero of the Village (`raids`). The `mobs` testbed has `/variants`, `/hive`, `/eggs`, `/patrol` and `/raid`; a vanilla 26.3 client shows the variants, the genes, the banners and the raid bar.
+
 ### World generation (16)
 - Java seed handling and random sources, checked against vanilla 26.3 vectors.
 - `worldgen_reference` testbed: vanilla reference worlds and stage-by-stage reports.
@@ -125,6 +127,8 @@ The Nether generator for 26.3 matches vanilla exactly. `worldgen_reference compa
 - **Level layout.** The 26.3 level layout keeps the Nether regions in `dimensions/minecraft/the_nether/region`, not in `DIM-1`.
 
 ## What remains
+
+- Mobs: villager trades with exploration maps are left out (no structure search for maps), Select Trade does not fill the trade slots, villagers do not pick up items, raiders can hit each other with arrows, raiders do not ride ravagers, and witches in raids do not heal other raiders.
 
 - Crafting has no recipe book, no special recipes (armor dye, banner and book copies, fireworks, map extension, repair, shield and pot decoration), no armor trims and no campfire cooking. Anvils, grindstones, enchanting tables, looms, cartography tables and brewing stands have no menus yet.
 

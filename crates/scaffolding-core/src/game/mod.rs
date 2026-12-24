@@ -20,6 +20,7 @@ pub use save::SaveReport;
 #[cfg(feature = "timings")]
 pub mod timings;
 mod ui;
+mod vehicle;
 
 use crate::attachment::Attachments;
 use crate::command::{CommandSender, Commands};
@@ -430,6 +431,7 @@ impl GameContext {
 			Packet::ChangeGameMode(p) => self.handle_change_game_mode(id, p.gamemode),
 			Packet::ClickContainer(p) => self.handle_click(id, p),
 			Packet::ClickContainerButton(p) => self.handle_click_button(id, p.window_id.0, p.button_id.0),
+			Packet::SelectTrade(p) => self.handle_select_trade(id, p.selected_slot.0),
 			Packet::CloseContainerServer(p) => self.handle_close_window(id, p.window_id.0),
 			Packet::Interact(p) => {
 				let offset = Vec3::new(p.target_offset.x, p.target_offset.y, p.target_offset.z);
@@ -437,7 +439,8 @@ impl GameContext {
 			}
 			Packet::Attack(p) => self.handle_attack(id, instance, p.entity_id.0),
 			Packet::Punch(_) => self.handle_swing(id, instance, Hand::Main),
-			Packet::PlayerCommand(p) => self.handle_player_command(id, instance, p.action),
+			Packet::PlayerCommand(p) => self.handle_player_command(id, instance, p.action, p.jump_boost.0),
+			Packet::MoveVehicleServer(p) => self.handle_move_vehicle(id, instance, Vec3::new(p.x, p.y, p.z), p.yaw, p.pitch, p.on_ground),
 			Packet::PlayerInput(p) => self.handle_player_input(id, instance, p.flags),
 			Packet::ClientInformationPlay(p) => {
 				let parts = (0..8).filter(|i| p.displayed_skin_parts.flags.get_bit(*i)).fold(0u8, |acc, i| acc | (1 << i));
@@ -894,6 +897,7 @@ impl GameContext {
 		ctx.timed("path searches", Self::tick_paths);
 		ctx.timed("entity behaviors", Self::tick_entities);
 		ctx.timed("entity physics", Self::tick_physics);
+		ctx.timed("passengers", Self::move_passengers);
 		ctx.timed("item entities", Self::tick_items);
 		ctx.timed("deaths", Self::tick_deaths);
 		ctx.timed("queued commands", Self::apply_commands);

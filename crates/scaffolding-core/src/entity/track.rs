@@ -90,6 +90,26 @@ pub(crate) fn spawn_packets(tracked: &Tracked, info: &SpawnInfo, placement: &Pla
 	if let Some(equipment) = tracked.equipment.full() {
 		out.push(Packet::SetEquipment(SetEquipmentPacket::new(id, equipment)));
 	}
+	if !tracked.attributes.is_empty() {
+		out.push(attributes_packet(tracked));
+	}
+}
+
+/// Update Attributes with all attributes of `Tracked::attributes`.
+fn attributes_packet(tracked: &Tracked) -> Packet {
+	use sandstone::protocol::packets::UpdateAttributesPacket;
+	use sandstone::protocol::packets::packet_parts::AttributeProperty;
+	use sandstone::protocol::serialization::serializer_types::PrefixedArray;
+	let properties = tracked
+		.attributes
+		.iter()
+		.map(|(id, value)| AttributeProperty {
+			id: VarInt(*id),
+			value: *value,
+			modifiers: PrefixedArray::new(vec![]),
+		})
+		.collect();
+	Packet::UpdateAttributes(UpdateAttributesPacket::new(VarInt(tracked.network_id), PrefixedArray::new(properties)))
 }
 
 /// The update packets of one tick.
@@ -244,6 +264,9 @@ pub(crate) fn take_shared_updates(tracked: &mut Tracked, is_player: bool, mut up
 	}
 	if let Some(equipment) = tracked.equipment.take_changes() {
 		updates.viewers.push(Packet::SetEquipment(SetEquipmentPacket::new(id, equipment)));
+	}
+	if std::mem::take(&mut tracked.attributes_changed) {
+		updates.viewers.push(attributes_packet(tracked));
 	}
 	for animation in tracked.animations.drain(..) {
 		updates.viewers.push(Packet::EntityAnimation(EntityAnimationPacket::new(id, animation as u8)));

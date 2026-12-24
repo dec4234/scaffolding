@@ -16,8 +16,10 @@
 //!    light, a sky light test, and a light level (with the sky darken value of the instance, see
 //!    `MobRules::sky_darkness_in`) of at most a random 0 to 7; for creatures, a grass block below and a raw light of more than 8.
 //! 4. The mobs that spawn in water (`MobKind::spawns_in_water`) need water at the feet and no
-//!    full block above, not a floor. Squid and fish spawn from 13 blocks under the sea level up
-//!    to the sea level, with water below and above. A drowned needs the monster light, and then
+//!    full block above, not a floor. Squid, dolphins and fish spawn from 13 blocks under the sea
+//!    level up to the sea level, with water below and above (tropical fish also in the water of
+//!    lush caves). Glow squid spawn in dark water (light 0) 33 blocks or more under the sea
+//!    level, with their own cap of 5. A drowned needs the monster light, and then
 //!    a chance of 1 in 15 in a river, or 1 in 40 at 5 blocks or more under the sea level in
 //!    other biomes.
 //!
@@ -184,8 +186,12 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 		},
 		MobCategory::WaterCreature => match b {
 			_ if river => &[(MobKind::Squid, 2)],
-			"ocean" | "deep_ocean" | "frozen_ocean" | "deep_frozen_ocean" => &[(MobKind::Squid, 1)],
+			"ocean" | "deep_ocean" => &[(MobKind::Squid, 1), (MobKind::Dolphin, 1)],
+			"frozen_ocean" | "deep_frozen_ocean" => &[(MobKind::Squid, 1)],
 			"cold_ocean" | "deep_cold_ocean" => &[(MobKind::Squid, 3)],
+			"lukewarm_ocean" => &[(MobKind::Squid, 10), (MobKind::Dolphin, 2)],
+			"deep_lukewarm_ocean" => &[(MobKind::Squid, 8), (MobKind::Dolphin, 2)],
+			"warm_ocean" => &[(MobKind::Squid, 10), (MobKind::Dolphin, 2)],
 			_ if ocean => &[(MobKind::Squid, 10)],
 			_ => &[],
 		},
@@ -194,9 +200,14 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 			"ocean" | "deep_ocean" => &[(MobKind::Cod, 10)],
 			"cold_ocean" | "deep_cold_ocean" => &[(MobKind::Cod, 15), (MobKind::Salmon, 15)],
 			"frozen_ocean" | "deep_frozen_ocean" => &[(MobKind::Salmon, 15)],
-			"lukewarm_ocean" | "deep_lukewarm_ocean" => &[(MobKind::Cod, 15)],
+			"lukewarm_ocean" => &[(MobKind::Cod, 15), (MobKind::Pufferfish, 5), (MobKind::TropicalFish, 25)],
+			"deep_lukewarm_ocean" => &[(MobKind::Cod, 8), (MobKind::Pufferfish, 5), (MobKind::TropicalFish, 25)],
+			"warm_ocean" => &[(MobKind::Pufferfish, 15), (MobKind::TropicalFish, 25)],
+			"mangrove_swamp" | "lush_caves" => &[(MobKind::TropicalFish, 25)],
 			_ => &[],
 		},
+		// Vanilla `BiomeDefaultFeatures.caveSpawns`: glow squid in the overworld biomes.
+		MobCategory::UndergroundWaterCreature => &[(MobKind::GlowSquid, 10)],
 		MobCategory::Monster => match b {
 			_ if river => RIVER,
 			_ if ocean => OCEAN,
@@ -249,6 +260,7 @@ pub(crate) fn tick(ctx: &mut GameContext, tick: u64) {
 		spawn_category(ctx, instance, MobCategory::WaterAmbient, &rules);
 		spawn_category(ctx, instance, MobCategory::Ambient, &rules);
 		spawn_category(ctx, instance, MobCategory::Axolotls, &rules);
+		spawn_category(ctx, instance, MobCategory::UndergroundWaterCreature, &rules);
 		if tick.is_multiple_of(CREATURE_INTERVAL) {
 			spawn_category(ctx, instance, MobCategory::Creature, &rules);
 		}
@@ -426,6 +438,7 @@ fn spawn_in_chunk(ctx: &mut GameContext, instance: InstanceId, chunk: ChunkPos, 
 			super::equip_randomly(&mut entity, k, level, random(ctx));
 			let mut door_random = Random::new(random(ctx).next_u64());
 			super::roll_door_breaking(ctx, instance, &mut entity, &mut door_random);
+			super::assign_variant(ctx, instance, &mut entity, &mut door_random);
 			if let Some(s) = entity.get_mut::<MobState>() {
 				s.persistent = category == MobCategory::Creature;
 			}
@@ -474,7 +487,7 @@ pub fn can_spawn_at(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, 
 			let sea = world.dimension_type.sea_level;
 			pos.y < sea && (sky.max(block) as u32) <= random(ctx).below(4)
 		}
-		MobCategory::WaterCreature | MobCategory::WaterAmbient | MobCategory::Axolotls | MobCategory::Misc => false,
+		MobCategory::WaterCreature | MobCategory::WaterAmbient | MobCategory::Axolotls | MobCategory::UndergroundWaterCreature | MobCategory::Misc => false,
 	}
 }
 
@@ -523,6 +536,17 @@ fn can_spawn_in_water(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos
 	if kind == MobKind::Axolotl {
 		// Vanilla `Axolotl.checkAxolotlSpawnRules`: clay below.
 		return block_name(floor) == Some("minecraft:clay");
+	}
+	if kind == MobKind::GlowSquid {
+		// Vanilla `GlowSquid.checkGlowSquidSpawnRules`: 33 blocks or more under the sea level, in
+		// the dark.
+		let (Some(sky), Some(block)) = (world.sky_light(pos), world.block_light(pos)) else { return false };
+		return pos.y <= sea - 33 && sky.max(block) == 0;
+	}
+	let lush = world.biome(pos).and_then(biome_name).is_some_and(|b| b.ends_with("lush_caves"));
+	if kind == MobKind::TropicalFish && lush {
+		// Vanilla `TropicalFish.checkTropicalFishSpawnRules`: also in the water of lush caves.
+		return is_water(floor) && is_water(top);
 	}
 	if kind != MobKind::Drowned {
 		// Vanilla `WaterAnimal.checkSurfaceWaterAnimalSpawnRules`.

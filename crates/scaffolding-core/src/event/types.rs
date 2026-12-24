@@ -1553,3 +1553,111 @@ impl Event for CustomClick {
 	}
 }
 cancellable!(CustomClick);
+
+/// A player moved the entity that it rides and controls (Move Vehicle from the client, for
+/// example a saddled horse). The player must be the first passenger. Cancel the event to put the
+/// vehicle back (the client gets Move Vehicle with the old position), or change `to`.
+#[derive(Debug, Clone, Copy)]
+pub struct VehicleMove {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub vehicle: EntityId,
+	pub from: Location,
+	pub to: Location,
+	pub on_ground: bool,
+	cancelled: bool,
+}
+
+impl VehicleMove {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, vehicle: EntityId, from: Location, to: Location, on_ground: bool) -> Self {
+		Self {
+			player,
+			instance,
+			vehicle,
+			from,
+			to,
+			on_ground,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for VehicleMove {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(VehicleMove);
+
+/// A player that rides an entity released the jump key (vanilla "start jump with horse"): a
+/// horse jumps, a camel dashes. `power` is from 0 to 100 (the jump bar).
+#[derive(Debug, Clone, Copy)]
+pub struct VehicleJump {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub vehicle: EntityId,
+	pub power: i32,
+}
+
+impl Event for VehicleJump {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// A player that rides an entity pressed the inventory key (vanilla "open vehicle inventory"),
+/// for example on a horse or a llama. The core opens nothing: a plugin opens the screen.
+#[derive(Debug, Clone, Copy)]
+pub struct VehicleInventoryOpen {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub vehicle: EntityId,
+}
+
+impl Event for VehicleInventoryOpen {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// A player that rides something pressed the sneak key to get off. Cancel the event to keep the
+/// player on the vehicle. If it is not cancelled, the player gets off and goes beside the
+/// vehicle.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerDismount {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub vehicle: EntityRef,
+	pub(crate) cancelled: bool,
+}
+
+impl Event for PlayerDismount {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerDismount);
