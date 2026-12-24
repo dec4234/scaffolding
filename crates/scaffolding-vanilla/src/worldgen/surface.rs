@@ -108,6 +108,26 @@ impl BiomeZoom {
 	pub fn biome(&self, x: i32, y: i32, z: i32) -> &'static str {
 		zoom_biome(self.zoom_seed, x, y, z, |qx, qy, qz| self.noise_biome(qx, qy, qz))
 	}
+
+	/// `biome`, with `cell` as a cache. If the 8 quarts around a block have one biome, the zoom
+	/// gives that biome for each block of the same 4 x 4 x 4 cell (the cell of `zoom_biome`).
+	/// `cell` keeps the last such cell and its biome.
+	fn biome_in_cell(&self, x: i32, y: i32, z: i32, cell: &mut Option<((i32, i32, i32), &'static str)>) -> &'static str {
+		let key = ((x - 2) >> 2, (y - 2) >> 2, (z - 2) >> 2);
+		if let Some((last, biome)) = *cell
+			&& last == key
+		{
+			return biome;
+		}
+		let (quart_x, quart_y, quart_z) = key;
+		let first = self.noise_biome(quart_x, quart_y, quart_z);
+		let same = (1..8).all(|index| self.noise_biome(quart_x + (index >> 2 & 1), quart_y + (index >> 1 & 1), quart_z + (index & 1)) == first);
+		if same {
+			*cell = Some((key, first));
+			return first;
+		}
+		self.biome(x, y, z)
+	}
 }
 
 /// `BiomeManager.getBiome`: the noise biome (from `noise_biome` at a quart position) that the
@@ -303,10 +323,16 @@ fn frozen_temperature(x: i32, z: i32, temperature: f32) -> f32 {
 	temperature
 }
 
+/// The index of a vanilla biome in `BIOME_TEMPERATURES`, or `None` for an unknown biome. The
+/// material rules use it as the bit of the biome in a biome set.
+fn biome_index(biome: &str) -> Option<usize> {
+	BIOME_TEMPERATURES.binary_search_by(|(name, _)| (*name).cmp(biome)).ok()
+}
+
 /// `Biome.getTemperature` (`getHeightAdjustedTemperature`) of a vanilla biome at a block, or
 /// `None` for an unknown biome.
 pub fn biome_temperature(biome: &str, x: i32, y: i32, z: i32, sea_level: i32) -> Option<f32> {
-	let (_, base) = BIOME_TEMPERATURES.iter().find(|(name, _)| *name == biome)?;
+	let (_, base) = BIOME_TEMPERATURES.get(biome_index(biome)?)?;
 	let frozen = biome == "minecraft:frozen_ocean" || biome == "minecraft:deep_frozen_ocean";
 	let temperature = if frozen {
 		frozen_temperature(x, z, *base)
@@ -404,8 +430,9 @@ pub struct MaterialSystem {
 	iceberg_pillar: NoiseStack,
 	iceberg_pillar_roof: NoiseStack,
 	iceberg_surface: NoiseStack,
-	/// The noises of the noise threshold conditions (`getOrCreateNoise`).
-	rule_noises: HashMap<&'static str, NoiseStack>,
+	/// The noises of the noise threshold conditions (`getOrCreateNoise`). The index of a noise
+	/// is its slot in the column cache of the 2D conditions (`RuleContext::noise_2d`).
+	rule_noises: Vec<(&'static str, NoiseStack)>,
 	/// The density functions of the ore vein rules, compiled with the router.
 	densities: HashMap<&'static str, Arc<Sampler>>,
 	/// The material rule of the noise settings.
@@ -546,9 +573,17 @@ enum DensityGetter<'a> {
 /// A compiled condition (`ConditionEvaluator`).
 enum Condition<'a> {
 	Constant(bool),
-	Biome(&'a [&'static str]),
+	/// The biomes as a set of bits (`biome_index`). `names` are the biomes of the rule, for a
+	/// biome that is not in the table.
+	Biome {
+		bits: u128,
+		names: &'a [&'static str],
+	},
+	/// A noise threshold. A 2D noise (`is_3d == false`) is sampled one time for each column, as
+	/// the `LazyXZCondition` of vanilla does; `slot` is its index in `RuleContext::noise_2d`.
 	Noise {
 		noise: &'a NoiseStack,
+		slot: usize,
 		min: f64,
 		max: f64,
 		is_3d: bool,
@@ -713,6 +748,15 @@ struct RuleContext<'a, 's> {
 	stone_depth_below: i32,
 	stone_depth_above: i32,
 	biome: Option<&'static str>,
+	/// The last cell of one biome (`BiomeZoom::biome_in_cell`).
+	biome_cell: Option<((i32, i32, i32), &'static str)>,
+	/// The bit of `biome` in a biome set (`biome_index`), or 0 for an unknown biome.
+	biome_bit: Option<u128>,
+	/// The last biome that `biome_bit` looked up, and its bit. The biomes of a chunk come from
+	/// one table, so the same pointer usually gives the same biome without a search.
+	last_biome: (&'static str, u128),
+	/// The value of each 2D rule noise in the column, by the index in `rule_noises`.
+	noise_2d: Vec<Option<f64>>,
 }
 
 impl<'a, 's> RuleContext<'a, 's> {
@@ -737,6 +781,10 @@ impl<'a, 's> RuleContext<'a, 's> {
 			stone_depth_below: 0,
 			stone_depth_above: 0,
 			biome: None,
+			biome_cell: None,
+			biome_bit: None,
+			last_biome: ("", 0),
+			noise_2d: vec![None; system.rule_noises.len()],
 		}
 	}
 
@@ -749,11 +797,13 @@ impl<'a, 's> RuleContext<'a, 's> {
 		self.surface_depth = self.system.surface_depth(x, z);
 		self.surface_secondary = None;
 		self.min_surface_level = None;
+		self.noise_2d.fill(None);
 	}
 
 	/// `updateY`.
 	fn update_y(&mut self, stone_depth_above: i32, stone_depth_below: i32, water_height: i32, y: i32) {
 		self.biome = None;
+		self.biome_bit = None;
 		self.block_y = y;
 		self.water_height = water_height;
 		self.stone_depth_below = stone_depth_below;
@@ -769,7 +819,30 @@ impl<'a, 's> RuleContext<'a, 's> {
 
 	/// `getBiome`.
 	fn biome(&mut self) -> &'static str {
-		self.biome.get_or_insert_with(|| self.biomes.biome(self.block_x, self.block_y, self.block_z))
+		if let Some(biome) = self.biome {
+			return biome;
+		}
+		let biome = self.biomes.biome_in_cell(self.block_x, self.block_y, self.block_z, &mut self.biome_cell);
+		self.biome = Some(biome);
+		biome
+	}
+
+	/// The bit of `getBiome` in a biome set, or 0 for an unknown biome.
+	fn biome_bit(&mut self) -> u128 {
+		if let Some(bit) = self.biome_bit {
+			return bit;
+		}
+		let biome = self.biome();
+		let (last, last_bit) = self.last_biome;
+		let bit = if std::ptr::eq(biome, last) {
+			last_bit
+		} else {
+			let bit = biome_index(biome).map_or(0, |index| 1u128 << index);
+			self.last_biome = (biome, bit);
+			bit
+		};
+		self.biome_bit = Some(bit);
+		bit
 	}
 
 	/// `getMinSurfaceLevel`: the preliminary surface of the column (the volume path in the
@@ -812,22 +885,37 @@ impl<'a, 's> RuleContext<'a, 's> {
 	fn test(&mut self, condition: &Condition) -> bool {
 		match condition {
 			Condition::Constant(value) => *value,
-			Condition::Biome(biomes) => {
-				let biome = self.biome();
-				biomes.contains(&biome)
-			}
+			Condition::Biome {
+				bits,
+				names,
+			} => match self.biome_bit() {
+				0 => {
+					let biome = self.biome();
+					names.contains(&biome)
+				}
+				bit => bits & bit != 0,
+			},
 			Condition::Noise {
 				noise,
+				slot,
 				min,
 				max,
 				is_3d,
 			} => {
-				let y = if *is_3d {
-					self.block_y as f64
+				let value = if *is_3d {
+					noise.get(self.block_x as f64, self.block_y as f64, self.block_z as f64) as f64
 				} else {
-					0.0
+					match self.noise_2d.get(*slot).copied().flatten() {
+						Some(value) => value,
+						None => {
+							let value = noise.get(self.block_x as f64, 0.0, self.block_z as f64) as f64;
+							if let Some(cached) = self.noise_2d.get_mut(*slot) {
+								*cached = Some(value);
+							}
+							value
+						}
+					}
 				};
-				let value = noise.get(self.block_x as f64, y, self.block_z as f64) as f64;
 				value >= *min && value <= *max
 			}
 			Condition::VerticalGradient {
@@ -983,7 +1071,12 @@ impl MaterialSystem {
 			}
 		}
 		let instantiate = |key: &str| noises::by_key(key).map(|n| n.instantiate(&seeds)).unwrap_or_default();
-		let rule_noises = noise_keys.into_iter().map(|key| (key, instantiate(key))).collect();
+		let mut rule_noises: Vec<(&'static str, NoiseStack)> = Vec::new();
+		for key in noise_keys {
+			if !rule_noises.iter().any(|(k, _)| *k == key) {
+				rule_noises.push((key, instantiate(key)));
+			}
+		}
 		let mut block_names = Vec::new();
 		collect_blocks(&rule, &mut block_names);
 		let states = block_names.into_iter().map(|name| (name, block_state(name))).collect();
@@ -1039,15 +1132,19 @@ impl MaterialSystem {
 				Some(c) => self.compile_condition(c),
 				None => Condition::Constant(false),
 			},
-			MaterialCondition::Biome(biomes) => Condition::Biome(biomes),
+			MaterialCondition::Biome(biomes) => Condition::Biome {
+				bits: biomes.iter().filter_map(|name| biome_index(name)).fold(0, |bits, index| bits | 1u128 << index),
+				names: biomes,
+			},
 			MaterialCondition::NoiseThreshold {
 				noise,
 				min,
 				max,
 				is_3d,
-			} => match self.rule_noises.get(noise) {
-				Some(noise) => Condition::Noise {
+			} => match self.rule_noises.iter().enumerate().find(|(_, (key, _))| key == noise) {
+				Some((slot, (_, noise))) => Condition::Noise {
 					noise,
+					slot,
 					min: *min,
 					max: *max,
 					is_3d: *is_3d,
@@ -1400,6 +1497,16 @@ mod tests {
 		for name in names {
 			assert!(default_state(name).is_some(), "{name}");
 		}
+	}
+
+	#[test]
+	fn the_biome_table_is_sorted_and_fits_a_biome_set() {
+		assert!(BIOME_TEMPERATURES.len() <= 128);
+		assert!(BIOME_TEMPERATURES.windows(2).all(|pair| pair[0].0 < pair[1].0));
+		for (index, (name, _)) in BIOME_TEMPERATURES.iter().enumerate() {
+			assert_eq!(biome_index(name), Some(index));
+		}
+		assert_eq!(biome_index("minecraft:unknown"), None);
 	}
 
 	#[test]

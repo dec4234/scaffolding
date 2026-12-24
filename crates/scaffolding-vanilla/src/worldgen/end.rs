@@ -529,8 +529,8 @@ mod tests {
 		assert_eq!(again.to_packet_data(), forward[0].to_packet_data());
 	}
 
-	/// Four workers that generate overlapping chunks at the same time, with a small cache, give
-	/// the same spikes as one worker.
+	/// Four workers that generate overlapping chunks at the same time, with a small cache and
+	/// parallel cascades, give the same spikes as one worker with no helper threads.
 	#[test]
 	fn parallel_workers_give_the_same_spikes() {
 		let positions: Vec<ChunkPos> = (-4..=4).flat_map(|z| (-4..=4).map(move |x| ChunkPos::new(x, z))).collect();
@@ -539,10 +539,12 @@ mod tests {
 			generator.generate(pos, &mut chunk);
 			chunk.to_packet_data()
 		};
-		let single = EndGenerator::new(7, DimensionType::THE_END);
+		let mut single = EndGenerator::new(7, DimensionType::THE_END);
+		single.features_mut().set_helper_threads(0);
 		let want: Vec<_> = positions.iter().map(|p| generate(&single, *p)).collect();
 		let mut parallel = EndGenerator::new(7, DimensionType::THE_END);
 		parallel.features_mut().set_cache_capacity(150);
+		parallel.features_mut().set_helper_threads(8);
 		let parallel = &parallel;
 		let got: Vec<Vec<Option<_>>> = std::thread::scope(|scope| {
 			let workers: Vec<_> = (0..4)

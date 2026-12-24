@@ -76,6 +76,7 @@ use scaffolding_core::instance::dimension::DimensionType;
 use scaffolding_core::{Chunk, ChunkPos};
 use sorter::FeatureSteps;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 /// The six vanilla heightmap types (`Heightmap.Types`).
@@ -617,7 +618,9 @@ impl Region<'_> {
 }
 
 /// The generator side of the feature stage: the chunks after the terrain stage and the biomes.
-pub trait TerrainSource {
+/// The fixed order makes terrain and decorates chunks on more than one thread, so a source must
+/// be `Sync`.
+pub trait TerrainSource: Sync {
 	/// A chunk after the terrain stage, with its biomes and its postprocessing marks.
 	fn terrain(&self, pos: ChunkPos) -> TerrainChunk;
 
@@ -645,7 +648,9 @@ pub const FEATURE_CACHE_CHUNKS: usize = 2048;
 
 /// The most terrain chunks that a `FeatureStage` keeps for restores and for overlapping requests.
 /// It removes the least recently used terrain first. A restore needs the terrain of up to 25
-/// chunks, and the restores along the border of an area share most of these chunks.
+/// chunks, and the restores along the border of an area share most of these chunks. Terrain that
+/// a request still holds (such as the terrain of a cascade in the fixed order) is not removed, so
+/// the cache can have more chunks while such a request runs.
 pub const TERRAIN_CACHE_CHUNKS: usize = 128;
 
 /// The order in which a `FeatureStage` decorates the chunks.
@@ -681,6 +686,23 @@ pub struct FeatureStage {
 	/// The most chunks in the cache (`FEATURE_CACHE_CHUNKS`).
 	capacity: usize,
 	order: DecorationOrder,
+	/// The helper threads that run now (`parallel_for`), for all workers together.
+	helpers: AtomicUsize,
+	/// The most helper threads at the same time (`set_helper_threads`).
+	max_helpers: usize,
+}
+
+/// Helper threads that `FeatureStage::parallel_for` reserved. The drop gives them back, also if a
+/// helper panics.
+struct HelperSlots<'a> {
+	count: &'a AtomicUsize,
+	reserved: usize,
+}
+
+impl Drop for HelperSlots<'_> {
+	fn drop(&mut self) {
+		self.count.fetch_sub(self.reserved, Ordering::AcqRel);
+	}
 }
 
 #[derive(Default)]
@@ -793,6 +815,60 @@ impl FeatureStage {
 			terrain: Mutex::new(TerrainCache::default()),
 			capacity: FEATURE_CACHE_CHUNKS,
 			order: DecorationOrder::default(),
+			helpers: AtomicUsize::new(0),
+			max_helpers: std::thread::available_parallelism().map_or(0, |n| n.get()),
+		}
+	}
+
+	/// Use at most `threads` helper threads at the same time, for all workers together. The fixed
+	/// order uses them to make the terrain of a cascade and to decorate the chunks of one phase in
+	/// parallel. With 0, each worker does its cascade alone. The default is the number of CPUs. The
+	/// finished chunks do not depend on this value.
+	pub fn set_helper_threads(&mut self, threads: usize) {
+		self.max_helpers = threads;
+	}
+
+	/// Run `work` for each item, on this thread and on the helper threads that are free. The items
+	/// can run in any order and at the same time.
+	fn parallel_for<T: Sync>(&self, items: &[T], work: impl Fn(&T) + Sync) {
+		let slots = HelperSlots {
+			count: &self.helpers,
+			reserved: self.reserve_helpers(items.len().saturating_sub(1)),
+		};
+		if slots.reserved == 0 {
+			items.iter().for_each(work);
+			return;
+		}
+		let next = AtomicUsize::new(0);
+		let run = || {
+			while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+				work(item);
+			}
+		};
+		std::thread::scope(|scope| {
+			for _ in 0..slots.reserved {
+				// If the system cannot make a thread, the threads that run do the work.
+				if std::thread::Builder::new().name("decoration helper".into()).spawn_scoped(scope, &run).is_err() {
+					break;
+				}
+			}
+			run();
+		});
+		drop(slots);
+	}
+
+	/// Reserve up to `wanted` helper threads, as many as are free.
+	fn reserve_helpers(&self, wanted: usize) -> usize {
+		let mut current = self.helpers.load(Ordering::Acquire);
+		loop {
+			let reserved = wanted.min(self.max_helpers.saturating_sub(current));
+			if reserved == 0 {
+				return 0;
+			}
+			match self.helpers.compare_exchange_weak(current, current + reserved, Ordering::AcqRel, Ordering::Acquire) {
+				Ok(_) => return reserved,
+				Err(now) => current = now,
+			}
 		}
 	}
 
@@ -1050,10 +1126,17 @@ impl FeatureStage {
 		let entry = cache.chunks.entry(pos).or_default();
 		entry.1 = clock;
 		let handle = entry.0.clone();
-		if cache.chunks.len() > TERRAIN_CACHE_CHUNKS
-			&& let Some(oldest) = cache.chunks.iter().min_by_key(|(_, (_, used))| *used).map(|(p, _)| *p)
-		{
-			cache.chunks.remove(&oldest);
+		if cache.chunks.len() > TERRAIN_CACHE_CHUNKS {
+			// Remove only the terrain that no request holds, so that two requests that need the
+			// same terrain at the same time share it.
+			let mut free: Vec<(u64, ChunkPos)> = cache.chunks.iter().filter(|(_, (terrain, _))| Arc::strong_count(terrain) == 1).map(|(p, (_, used))| (*used, *p)).collect();
+			let excess = (cache.chunks.len() - TERRAIN_CACHE_CHUNKS).min(free.len());
+			if excess > 0 {
+				free.select_nth_unstable(excess - 1);
+				for (_, p) in &free[..excess] {
+					cache.chunks.remove(p);
+				}
+			}
 		}
 		handle
 	}

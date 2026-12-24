@@ -34,9 +34,16 @@
 //! The postprocessing of a chunk reads its 8 neighbors, so it needs these neighbors at level 9:
 //! the 5 x 5 chunks around the chunk are decorated before the chunk is finished. The cached
 //! chunks are never postprocessed. A finished chunk is a postprocessed copy.
+//!
+//! A request runs its cascade in parallel (`run_cascade`). It finds all the chunks that the
+//! cascade decorates (`cascade`), makes the terrain of their areas on the helper threads, then
+//! decorates the chunks one phase at a time, with the chunks of one phase in parallel. The areas
+//! of two chunks with the same phase do not overlap, and each chunk waits for the chunks before
+//! it (`decorate_one`), so the result is the same as in one thread.
 
 use super::{Busy, CachedChunk, Claimed, FeatureCache, FeatureStage, ProtoChunk, SharedTerrain, TerrainSource, neighbors};
 use scaffolding_core::{Chunk, ChunkPos};
+use std::borrow::Cow;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// The phase of each chunk position, by X modulo 3, then Z modulo 3.
@@ -78,9 +85,68 @@ type Local = HashMap<ChunkPos, (ProtoChunk, u8)>;
 
 impl FeatureStage {
 	/// Decorate `pos` in the fixed order, if it is not decorated yet: first the chunks that come
-	/// before it (`before`), then the chunk. If another worker is decorating `pos`, this returns at
-	/// once. The 9 chunks of that decoration are busy, so a decoration that overlaps it waits.
+	/// before it (`before`), then the chunk.
 	pub(super) fn ensure_decorated(&self, source: &dyn TerrainSource, pos: ChunkPos) {
+		let plan = Self::cascade(&self.lock(), [pos]);
+		self.run_cascade(source, plan);
+	}
+
+	/// The chunks of `targets` that are not decorated, and the chunks that must be decorated before
+	/// them, recursively. The decorated set is closed, so the search stops at a decorated chunk.
+	fn cascade(cache: &FeatureCache, targets: impl IntoIterator<Item = ChunkPos>) -> Vec<ChunkPos> {
+		let mut seen: HashSet<ChunkPos> = HashSet::new();
+		let mut stack: Vec<ChunkPos> = targets.into_iter().collect();
+		let mut plan = Vec::new();
+		while let Some(p) = stack.pop() {
+			if cache.decorated.contains(&p) || !seen.insert(p) {
+				continue;
+			}
+			plan.push(p);
+			stack.extend(before(p));
+		}
+		plan
+	}
+
+	/// Decorate the chunks of a cascade: make the terrain of their areas in parallel, then decorate
+	/// one phase at a time, with the chunks of one phase in parallel. The handles of the terrain
+	/// stay here until the cascade is done, so the shared terrain cache does not remove terrain that
+	/// the cascade still needs.
+	fn run_cascade(&self, source: &dyn TerrainSource, plan: Vec<ChunkPos>) {
+		if plan.is_empty() {
+			return;
+		}
+		let fetch: Vec<ChunkPos> = {
+			let cache = self.lock();
+			let mut seen = HashSet::new();
+			plan.iter()
+				.flat_map(|p| neighbors(*p))
+				.filter(|p| !cache.chunks.contains_key(p) && !cache.busy.contains(p) && seen.insert(*p))
+				.collect()
+		};
+		let prefetched: HashMap<ChunkPos, SharedTerrain> = fetch.iter().map(|p| (*p, self.terrain_handle(*p))).collect();
+		self.make_terrain(source, &fetch, &prefetched);
+		let mut by_phase: [Vec<ChunkPos>; 9] = Default::default();
+		for p in plan {
+			by_phase[phase(p) as usize].push(p);
+		}
+		for chunks in &by_phase {
+			self.parallel_for(chunks, |p| self.decorate_one(source, *p, &prefetched));
+		}
+	}
+
+	/// Make the terrain of the chunks of `fetch` that have none yet, in parallel.
+	fn make_terrain(&self, source: &dyn TerrainSource, fetch: &[ChunkPos], prefetched: &HashMap<ChunkPos, SharedTerrain>) {
+		let todo: Vec<(ChunkPos, &SharedTerrain)> = fetch.iter().filter_map(|p| prefetched.get(p).filter(|t| t.get().is_none()).map(|t| (*p, t))).collect();
+		self.parallel_for(&todo, |(p, terrain)| {
+			terrain.get_or_init(|| source.terrain(*p));
+		});
+	}
+
+	/// Decorate one chunk whose earlier chunks (`before`) are decorated, if it is not decorated
+	/// yet. If another worker forgot an earlier chunk, this decorates it again first. If another
+	/// worker is decorating `pos`, this returns at once. The 9 chunks of that decoration are busy,
+	/// so a decoration that overlaps it waits.
+	fn decorate_one(&self, source: &dyn TerrainSource, pos: ChunkPos, shared: &HashMap<ChunkPos, SharedTerrain>) {
 		let area: Vec<ChunkPos> = neighbors(pos).collect();
 		let level = phase(pos);
 		loop {
@@ -98,17 +164,22 @@ impl FeatureStage {
 				(missing, fetch)
 			};
 			if !missing.is_empty() {
-				for d in missing {
-					self.ensure_decorated(source, d);
-				}
+				let plan = Self::cascade(&self.lock(), missing);
+				self.run_cascade(source, plan);
 				continue;
 			}
 			// Make the terrain of the new chunks with no chunk busy, so that other workers can
 			// decorate near chunks at the same time.
-			let prefetched: HashMap<ChunkPos, SharedTerrain> = fetch.into_iter().map(|p| (p, self.terrain_handle(p))).collect();
-			for (p, terrain) in &prefetched {
-				terrain.get_or_init(|| source.terrain(*p));
-			}
+			let prefetched: Cow<HashMap<ChunkPos, SharedTerrain>> = if fetch.iter().all(|p| shared.contains_key(p)) {
+				Cow::Borrowed(shared)
+			} else {
+				let mut own = shared.clone();
+				for p in &fetch {
+					own.entry(*p).or_insert_with(|| self.terrain_handle(*p));
+				}
+				Cow::Owned(own)
+			};
+			self.make_terrain(source, &fetch, &prefetched);
 
 			let mut cache = self.wait_free(self.lock(), &area);
 			if cache.decorated.contains(&pos) {
@@ -140,10 +211,8 @@ impl FeatureStage {
 	pub(super) fn generate_fixed(&self, source: &dyn TerrainSource, pos: ChunkPos, out: &mut Chunk) {
 		let area: Vec<ChunkPos> = neighbors(pos).collect();
 		loop {
-			// The requested chunk first, so that the terrain of the chunk is made first.
-			for n in std::iter::once(pos).chain(within_two(pos)) {
-				self.ensure_decorated(source, n);
-			}
+			let plan = Self::cascade(&self.lock(), within_two(pos));
+			self.run_cascade(source, plan);
 			let mut cache = self.wait_free(self.lock(), &area);
 			// Another worker can forget a decorated chunk while this worker waits.
 			if within_two(pos).any(|p| !cache.decorated.contains(&p)) {
