@@ -27,6 +27,34 @@ fn random_spread_gives_the_vanilla_placement_chunks() {
 	assert_eq!(placement::potential_structure_chunk(seed, 1, 4, 4, SpreadType::Linear, 0, 0), None);
 }
 
+/// The placement chunks of an area, found by grid cell, are the chunks of the area where
+/// `is_structure_chunk` is true, for each set (also the concentric rings near a stronghold).
+#[test]
+fn structure_chunks_in_an_area_match_the_check_of_each_chunk() {
+	let generator = OverworldGenerator::new(12345, DimensionType::OVERWORLD);
+	let state = generator.structures();
+	let mut areas = vec![(ChunkPos::new(-150, 20), ChunkPos::new(-100, 70)), (ChunkPos::new(-8, -8), ChunkPos::new(8, 8))];
+	if let Some(ring) = state.ring_positions(&generator).values().find_map(|r| r.order.first().copied()) {
+		areas.push((ChunkPos::new(ring.x - 8, ring.z - 8), ChunkPos::new(ring.x + 8, ring.z + 8)));
+	}
+	for (min, max) in areas {
+		for set in state.sets() {
+			let mut found = Vec::new();
+			placement::structure_chunks_in(state, &generator, set, min, max, &mut found);
+			found.sort_unstable_by_key(|p| (p.x, p.z));
+			let mut expected = Vec::new();
+			for x in min.x..=max.x {
+				for z in min.z..=max.z {
+					if state.is_structure_chunk(&generator, set, x, z) {
+						expected.push(ChunkPos::new(x, z));
+					}
+				}
+			}
+			assert_eq!(found, expected, "{} in {min:?} to {max:?}", set.name);
+		}
+	}
+}
+
 #[test]
 fn locate_uses_vanilla_start_chunks_and_offsets() {
 	use scaffolding_core::instance::generator::ChunkGenerator;

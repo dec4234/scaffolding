@@ -99,6 +99,45 @@ pub fn is_structure_chunk(state: &StructureState, source: &dyn StructureSource, 
 	true
 }
 
+/// The chunks from `min` to `max` (with both) where `is_structure_chunk` of a set is true, in no
+/// set order. A random spread placement has one potential chunk in each grid cell of `spacing`
+/// chunks, so this tests one chunk for each cell, not each chunk of the area.
+pub fn structure_chunks_in(state: &StructureState, source: &dyn StructureSource, set: &StructureSetDef, min: ChunkPos, max: ChunkPos, out: &mut Vec<ChunkPos>) {
+	let inside = |pos: ChunkPos| pos.x >= min.x && pos.x <= max.x && pos.z >= min.z && pos.z <= max.z;
+	match set.placement.kind {
+		PlacementKind::RandomSpread {
+			spacing,
+			separation,
+			spread_type,
+		} => {
+			if spacing <= 0 || spacing <= separation {
+				return;
+			}
+			for grid_x in min.x.div_euclid(spacing)..=max.x.div_euclid(spacing) {
+				for grid_z in min.z.div_euclid(spacing)..=max.z.div_euclid(spacing) {
+					let Some(pos) = potential_structure_chunk(state.seed(), set.placement.salt, spacing, separation, spread_type, grid_x * spacing, grid_z * spacing) else {
+						continue;
+					};
+					if inside(pos) && is_structure_chunk(state, source, set, pos.x, pos.z) {
+						out.push(pos);
+					}
+				}
+			}
+		}
+		PlacementKind::ConcentricRings {
+			..
+		} => {
+			if let Some(rings) = state.ring_positions(source).get(set.name) {
+				for pos in &rings.order {
+					if inside(*pos) && is_structure_chunk(state, source, set, pos.x, pos.z) {
+						out.push(*pos);
+					}
+				}
+			}
+		}
+	}
+}
+
 /// `ChunkGeneratorStructureState.generateRingPositions`: the chunks of a concentric rings
 /// placement with `concentricRingsSeed` = `seed`. Each position moves to a random preferred biome
 /// within 112 blocks (`BiomeSource.findBiomeHorizontal`), if there is one.

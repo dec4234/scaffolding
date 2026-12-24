@@ -792,8 +792,10 @@ pub struct StructureState {
 	/// The chunks of each concentric rings set with a placeable structure, made at the first use.
 	rings: OnceLock<HashMap<&'static str, RingPositions>>,
 	templates: Option<Arc<StructureTemplates>>,
-	/// The starts of the last chunks.
+	/// The starts of the last chunks with a placement.
 	cache: Mutex<StartCache>,
+	/// The starts of a chunk with no placement: none.
+	no_starts: Arc<[StructureStart]>,
 }
 
 /// The ring positions of one set, in the vanilla order and as a set.
@@ -829,6 +831,7 @@ impl StructureState {
 			rings: OnceLock::new(),
 			templates,
 			cache: Mutex::new(StartCache::default()),
+			no_starts: Arc::from(Vec::new()),
 		}
 	}
 
@@ -956,9 +959,25 @@ impl StructureState {
 	/// starts, because their pieces change when they are placed, and the last
 	/// `START_CACHE_CHUNKS` chunks with no start.
 	pub fn starts(&self, source: &dyn StructureSource, pos: ChunkPos) -> Arc<[StructureStart]> {
+		// Most chunks have no placement of any set. They have no start, and the placement check
+		// needs no lock, so they do not use the cache.
+		if !self.has_placement(source, pos) {
+			return self.no_starts.clone();
+		}
 		if let Some(starts) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(pos) {
 			return starts;
 		}
+		self.make_starts(source, pos)
+	}
+
+	/// Whether a set of the dimension has a placement in a chunk. A chunk with no placement has
+	/// no start.
+	fn has_placement(&self, source: &dyn StructureSource, pos: ChunkPos) -> bool {
+		self.sets.iter().any(|set| self.is_structure_chunk(source, set, pos.x, pos.z))
+	}
+
+	/// Makes the starts of a chunk that is not in the cache, and puts them in the cache.
+	fn make_starts(&self, source: &dyn StructureSource, pos: ChunkPos) -> Arc<[StructureStart]> {
 		let starts: Arc<[StructureStart]> = self
 			.tries_with_pieces(source, pos)
 			.into_iter()
@@ -994,13 +1013,30 @@ impl StructureState {
 	/// The starts of `createReferences` for each structure, in the order of the search.
 	fn reference_starts(&self, source: &dyn StructureSource, pos: ChunkPos) -> BTreeMap<&'static str, Vec<StructureStart>> {
 		let (min_x, min_z) = (pos.x * 16, pos.z * 16);
+		// The chunks with a placement, in the order of the search (X, then Z). The placement
+		// check needs no lock, and most chunks have no placement.
+		let min = ChunkPos::new(pos.x - REFERENCE_RADIUS, pos.z - REFERENCE_RADIUS);
+		let max = ChunkPos::new(pos.x + REFERENCE_RADIUS, pos.z + REFERENCE_RADIUS);
+		let mut placed = Vec::new();
+		for set in &self.sets {
+			placement::structure_chunks_in(self, source, set, min, max, &mut placed);
+		}
+		placed.sort_unstable_by_key(|p| (p.x, p.z));
+		placed.dedup();
+		let mut chunks: Vec<(ChunkPos, Option<Arc<[StructureStart]>>)> = placed.into_iter().map(|p| (p, None)).collect();
+		// Take the lock one time for all the chunks in the cache.
+		if !chunks.is_empty() {
+			let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+			for (chunk, starts) in &mut chunks {
+				*starts = cache.get(*chunk);
+			}
+		}
 		let mut out: BTreeMap<&'static str, Vec<StructureStart>> = BTreeMap::new();
-		for x in pos.x - REFERENCE_RADIUS..=pos.x + REFERENCE_RADIUS {
-			for z in pos.z - REFERENCE_RADIUS..=pos.z + REFERENCE_RADIUS {
-				for start in self.starts(source, ChunkPos::new(x, z)).iter() {
-					if start.bounding_box().is_some_and(|b| b.intersects_xz(min_x, min_z, min_x + 15, min_z + 15)) {
-						out.entry(start.structure.name).or_default().push(start.clone());
-					}
+		for (chunk, starts) in chunks {
+			let starts = starts.unwrap_or_else(|| self.make_starts(source, chunk));
+			for start in starts.iter() {
+				if start.bounding_box().is_some_and(|b| b.intersects_xz(min_x, min_z, min_x + 15, min_z + 15)) {
+					out.entry(start.structure.name).or_default().push(start.clone());
 				}
 			}
 		}
