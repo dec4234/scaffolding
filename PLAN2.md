@@ -5,10 +5,6 @@ See [PLAN.md](PLAN.md) for completed work. Start with tests and CI (24), then mi
 Keep game state on the game loop and use typed events, IDs, and attachments. Put vanilla mechanics in
 `scaffolding-vanilla` and optional gameplay in feature-gated crates. Show each milestone in an example or testbed.
 
-## 16: World generation
-
-- Make feature placement independent of chunk request order and worker count.
-
 ## 19: Custom content
 
 - Support clients without the `minecraft:core` pack.

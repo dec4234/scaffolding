@@ -486,6 +486,47 @@ mod tests {
 		assert_eq!(generator.surface_y(spawn.x, spawn.z), spawn.y);
 	}
 
+	/// The fixed decoration order: a chunk that is generated alone is the same as the chunk in an
+	/// area that two workers generate in opposite orders at the same time.
+	#[test]
+	fn the_request_order_and_the_workers_do_not_change_the_chunks() {
+		let dimension = DimensionType::THE_NETHER;
+		let center = ChunkPos::new(-23, 5);
+		let generate = |generator: &NetherGenerator, pos: ChunkPos| {
+			let mut chunk = Chunk::new(pos, &dimension);
+			generator.generate(pos, &mut chunk);
+			chunk.to_packet_data()
+		};
+		let alone = generate(&NetherGenerator::new(12345, dimension), center);
+		let shared = &NetherGenerator::new(12345, dimension);
+		let area: Vec<ChunkPos> = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| ChunkPos::new(center.x + dx, center.z + dz))).collect();
+		let got: Vec<Vec<_>> = std::thread::scope(|scope| {
+			let workers: Vec<_> = (0..2)
+				.map(|worker| {
+					let area = &area;
+					let generate = &generate;
+					scope.spawn(move || {
+						let mut order: Vec<ChunkPos> = area.clone();
+						if worker == 1 {
+							order.reverse();
+						}
+						order.into_iter().map(|pos| (pos, generate(shared, pos))).collect()
+					})
+				})
+				.collect();
+			workers.into_iter().map(|w| w.join().unwrap()).collect()
+		});
+		for out in &got {
+			for (pos, data) in out {
+				if *pos == center {
+					assert!(*data == alone, "the chunk {pos:?} alone");
+				}
+				let first = got[0].iter().find(|(p, _)| p == pos).map(|(_, d)| d);
+				assert!(first == Some(data), "the chunk {pos:?} of the two workers");
+			}
+		}
+	}
+
 	/// `/locate biome` finds each Nether biome, and the biome at the result is the one it names.
 	/// It finds no overworld biome.
 	#[test]

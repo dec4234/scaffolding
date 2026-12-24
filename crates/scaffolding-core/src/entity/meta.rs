@@ -92,6 +92,14 @@ impl Metadata {
 		self.values.get(&index)
 	}
 
+	/// Remove a value, for example a value of the wrong type that an old save restored. Remove
+	/// it before the entity spawns: the clients that already show the entity keep the value
+	/// until it spawns for them again. Returns the value that was removed.
+	pub fn remove(&mut self, index: u8) -> Option<MetadataValue> {
+		self.dirty.remove(&index);
+		self.values.remove(&index)
+	}
+
 	pub(crate) fn resend(&mut self, index: u8) {
 		self.dirty.insert(index);
 	}

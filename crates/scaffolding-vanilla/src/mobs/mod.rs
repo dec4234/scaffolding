@@ -993,6 +993,30 @@ fn save_mob(entity: &Entity) -> Option<NbtCompound> {
 	Some(nbt)
 }
 
+/// Older versions put the bee flags (a Byte at index 18) on each loaded mob, and the core saves
+/// the metadata with the entity. Other mobs have no Byte at index 18, or no index 18 at all, so
+/// the client disconnects with "Network Protocol Error". Remove the Byte, and make the values of
+/// the mobs that have a Byte at index 18 again from the state (`horses::apply_metadata` and
+/// `bees::set_flags_of` make theirs after this).
+fn repair_index_18(entity: &mut Entity, state: &MobState) {
+	if state.kind == MobKind::Bee || !matches!(entity.metadata().get(18), Some(MetadataValue::Byte(_))) {
+		return;
+	}
+	let metadata = entity.metadata_mut();
+	metadata.remove(18);
+	match state.kind {
+		MobKind::Sheep => {
+			let sheared = if state.sheared { 0x10 } else { 0 };
+			metadata.set(index::SHEEP_WOOL, MetadataValue::Byte(state.color | sheared));
+		}
+		MobKind::Wolf | MobKind::Cat | MobKind::Parrot if state.owner.is_some() => {
+			let sitting = if state.sitting { passive::SITTING } else { 0 };
+			metadata.set(passive::meta::TAME_FLAGS, MetadataValue::Byte(passive::TAMED | sitting));
+		}
+		_ => {}
+	}
+}
+
 fn load_mob(entity: &mut Entity, nbt: &NbtCompound) -> anyhow::Result<()> {
 	let state: MobState = serde_json::from_str(&nbt.get_string("state").ok_or_else(|| anyhow::anyhow!("missing mob state"))?)?;
 	anyhow::ensure!(state.kind.entity_type() == entity.entity_type(), "saved mob kind does not match the entity");
@@ -1002,6 +1026,7 @@ fn load_mob(entity: &mut Entity, nbt: &NbtCompound) -> anyhow::Result<()> {
 		let made = create_with(state.kind, entity.position(), state.is_baby());
 		entity.set_physics(made.physics().cloned());
 	}
+	repair_index_18(entity, &state);
 	entity.attach(state);
 	variants::apply_metadata(entity);
 	bees::set_flags_of(entity);

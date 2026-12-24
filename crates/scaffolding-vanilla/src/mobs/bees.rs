@@ -451,9 +451,10 @@ pub(crate) fn enable(ctx: &mut GameContext) {
 // The bee
 // ---------------------------------------------------------------------------------------------
 
-/// Put the bee flags of the state in the metadata.
+/// Put the bee flags of the state in the metadata. Other mobs keep their metadata: index 18 has
+/// other types on them (for example the Boolean "ignited" of a creeper).
 pub fn set_flags_of(entity: &mut scaffolding_core::Entity) {
-	let Some(s) = entity.get::<MobState>() else { return };
+	let Some(s) = entity.get::<MobState>().filter(|s| s.kind == MobKind::Bee) else { return };
 	let mut flags = 0;
 	if s.has_stung {
 		flags |= BEE_HAS_STUNG;

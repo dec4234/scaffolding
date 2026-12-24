@@ -57,6 +57,7 @@
 - All features and structures, with block entities and entities.
 - [Nether generation](#nether-generation) matches vanilla across three reference seeds with the same decoration order.
 - Worker-thread generation and `/pregen <radius>`.
+- A fixed decoration order (`DecorationOrder::Fixed`, the default): each chunk has a phase from 0 to 8 from its X and Z modulo 3, and of two chunks whose areas overlap, the chunk with the lower phase is decorated first. The finished chunks do not depend on the request order, the worker count, or the cache. A chunk is finished when the 5 x 5 chunks around it are decorated, so its postprocessing reads final neighbors. The reference comparison keeps the vanilla request order (`DecorationOrder::Requests`) to replay the recorded order.
 - No holes and no tick spikes in sprint flight at view distance 12.
 
 ### Custom content (19)
@@ -132,6 +133,6 @@ The Nether generator for 26.3 matches vanilla exactly. `worldgen_reference compa
 
 - Crafting has no recipe book, no special recipes (armor dye, banner and book copies, fireworks, map extension, repair, shield and pot decoration), no armor trims and no campfire cooking. Anvils, grindstones, enchanting tables, looms, cartography tables and brewing stands have no menus yet.
 
-- The finished chunks depend on the decoration order, as in vanilla. A Scaffolding server decorates in the order of its requests, so a world is not the same block for block as a vanilla world of the same seed. Milestone 16 in [PLAN2.md](PLAN2.md) has the work to make the order fixed.
+- Vanilla decorates in the order of its requests, so a vanilla world is not the same block for block as another vanilla world of the same seed. A Scaffolding server decorates in a fixed order, so all Scaffolding worlds of a seed are the same, but they are not the same block for block as a vanilla world where the features of neighbor chunks overlap.
 - The generation does not schedule fluid ticks, so a generated spring flows only after a block next to it changes (`FluidPlugin`).
 - The postprocessing has no sky light, so in the Overworld a mushroom does not break in bright light.

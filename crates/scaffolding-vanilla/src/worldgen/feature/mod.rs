@@ -8,11 +8,12 @@
 //! - `Region` is the `WorldGenRegion` of one chunk: the chunk and its 8 neighbors. A feature can
 //!   read and write each block of these 9 chunks.
 //! - `FeatureStage` decorates chunks as vanilla does, and keeps the chunks that are not finished.
-//!   A chunk is finished when it and its 8 neighbors are decorated, because the features of a
-//!   chunk can write to its neighbors. If the cache removes a chunk that is needed again while a
-//!   cached chunk has features of its neighbors, the stage restores it: it decorates the
-//!   decorated neighbors of the chunk again in a new local cache. An area with no cached chunks
-//!   left generates again as new chunks do.
+//!   In the order of the requests, a chunk is finished when it and its 8 neighbors are decorated,
+//!   because the features of a chunk can write to its neighbors. If the cache removes a chunk
+//!   that is needed again while a cached chunk has features of its neighbors, the stage restores
+//!   it: it decorates the decorated neighbors of the chunk again in a new local cache. An area
+//!   with no cached chunks left generates again as new chunks do. The fixed order (`fixed`) has
+//!   its own rules for finished chunks, restores, and the cache.
 //! - The workers share the stage. Each decoration and each restore runs with no lock held, on the
 //!   9 chunks that the worker took out of the cache. Decorations of areas that do not overlap run
 //!   in parallel. A small shared terrain cache (`TERRAIN_CACHE_CHUNKS`) keeps the terrain of the
@@ -26,8 +27,15 @@
 //!   the shape updates of the blocks that the generation marked.
 //!
 //! The result of a block where the features of two chunks overlap depends on the order in which
-//! the chunks are decorated, as in vanilla. `FeatureStage` decorates the 8 neighbors of a chunk in
-//! a fixed order, so the same requests in the same order on one worker give the same chunks.
+//! the chunks are decorated. In vanilla, this order comes from the requests and the worker
+//! threads. `FeatureStage` has two orders (`DecorationOrder`):
+//!
+//! - `Fixed` (the default, in `fixed`): each chunk has a phase from 0 to 8 (from its X and Z
+//!   modulo 3), and of two chunks whose areas overlap, the chunk with the lower phase is always
+//!   decorated first. The finished chunks are thus the same for each request order, worker count,
+//!   and cache size.
+//! - `Requests`: the chunks are decorated in the order of the requests, as vanilla does. The
+//!   reference comparison uses it to decorate in the recorded vanilla order (`decorate_chunk`).
 
 pub mod basalt;
 pub mod cave;
@@ -45,6 +53,7 @@ pub mod overworld;
 pub mod placement;
 pub mod postprocess;
 pub mod predicate;
+mod fixed;
 pub mod provider;
 pub mod sculk;
 pub mod simple;
@@ -163,6 +172,7 @@ impl From<Chunk> for TerrainChunk {
 /// A chunk after the terrain stage, with its heightmaps (a vanilla `ProtoChunk`), its
 /// postprocessing list, and the block entities and entities that the features give it (in the
 /// `Chunk`).
+#[derive(Clone)]
 pub struct ProtoChunk {
 	chunk: Chunk,
 	/// `WORLD_SURFACE_WG` and `OCEAN_FLOOR_WG` at the end of the terrain stage.
@@ -628,12 +638,27 @@ pub trait TerrainSource {
 }
 
 /// The most chunks that a `FeatureStage` keeps. It removes the least recently used chunks first.
-pub const FEATURE_CACHE_CHUNKS: usize = 1024;
+/// With `DecorationOrder::Fixed`, the first area of a view distance of 12 decorates about 1300
+/// chunks and uses about 1500 chunks. A smaller cache removes chunks that are needed again, and
+/// the stage must make them again (`work_of_a_flight` in `fixed`).
+pub const FEATURE_CACHE_CHUNKS: usize = 2048;
 
 /// The most terrain chunks that a `FeatureStage` keeps for restores and for overlapping requests.
 /// It removes the least recently used terrain first. A restore needs the terrain of up to 25
 /// chunks, and the restores along the border of an area share most of these chunks.
 pub const TERRAIN_CACHE_CHUNKS: usize = 128;
+
+/// The order in which a `FeatureStage` decorates the chunks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DecorationOrder {
+	/// A fixed order from the chunk positions: the finished chunks do not depend on the order of
+	/// the requests or on the number of workers.
+	#[default]
+	Fixed,
+	/// The order of the requests, as in vanilla: a chunk is decorated when the first request
+	/// needs it. `decorate_chunk` can set the order of an area before the requests.
+	Requests,
+}
 
 /// The feature stage of one dimension: the vanilla decoration of each chunk, and the chunks that
 /// are not finished yet.
@@ -655,6 +680,7 @@ pub struct FeatureStage {
 	terrain: Mutex<TerrainCache>,
 	/// The most chunks in the cache (`FEATURE_CACHE_CHUNKS`).
 	capacity: usize,
+	order: DecorationOrder,
 }
 
 #[derive(Default)]
@@ -766,7 +792,19 @@ impl FeatureStage {
 			released: Condvar::new(),
 			terrain: Mutex::new(TerrainCache::default()),
 			capacity: FEATURE_CACHE_CHUNKS,
+			order: DecorationOrder::default(),
 		}
+	}
+
+	/// Set the decoration order. Set it before the first chunk: the chunks that are already
+	/// decorated keep the features of the old order.
+	pub fn set_decoration_order(&mut self, order: DecorationOrder) {
+		self.order = order;
+	}
+
+	/// The decoration order.
+	pub fn decoration_order(&self) -> DecorationOrder {
+		self.order
 	}
 
 	/// Keep at most `capacity` chunks in the cache (at least 25, the chunks that one decoration
@@ -786,6 +824,12 @@ impl FeatureStage {
 		self.lock().decorated.len()
 	}
 
+	/// The chunk is decorated, or a worker is decorating it.
+	#[cfg(test)]
+	pub(crate) fn is_decorated(&self, pos: ChunkPos) -> bool {
+		self.lock().decorated.contains(&pos)
+	}
+
 	fn lock(&self) -> MutexGuard<'_, FeatureCache> {
 		self.cache.lock().unwrap_or_else(|e| e.into_inner())
 	}
@@ -801,6 +845,14 @@ impl FeatureStage {
 	/// Generate the finished chunk at `pos` into `out`: the terrain of the chunk and the features
 	/// of the chunk and of its 8 neighbors.
 	pub fn generate(&self, source: &dyn TerrainSource, pos: ChunkPos, out: &mut Chunk) {
+		match self.order {
+			DecorationOrder::Fixed => self.generate_fixed(source, pos, out),
+			DecorationOrder::Requests => self.generate_requests(source, pos, out),
+		}
+	}
+
+	/// `generate` in the order of the requests.
+	fn generate_requests(&self, source: &dyn TerrainSource, pos: ChunkPos, out: &mut Chunk) {
 		let prefetched = {
 			let cache = self.lock();
 			if let Some(cached) = cache.chunks.get(&pos).filter(|c| c.finished) {
@@ -880,10 +932,15 @@ impl FeatureStage {
 	}
 
 	/// Decorate one chunk (`applyBiomeDecoration`) if it is not decorated yet, with no request to
-	/// finish a chunk. A caller can decorate the chunks of an area in a fixed order first, and
-	/// then `generate` finishes them.
+	/// finish a chunk. With `DecorationOrder::Requests`, a caller can decorate the chunks of an
+	/// area in its own order first, and then `generate` finishes them. With
+	/// `DecorationOrder::Fixed`, the stage first decorates the chunks that come before this chunk
+	/// in the fixed order.
 	pub fn decorate_chunk(&self, source: &dyn TerrainSource, pos: ChunkPos) {
-		self.decorate_shared(source, pos, &HashMap::new());
+		match self.order {
+			DecorationOrder::Fixed => self.ensure_decorated(source, pos),
+			DecorationOrder::Requests => self.decorate_shared(source, pos, &HashMap::new()),
+		}
 	}
 
 	/// Finish the center chunk of `protos` (the chunk and its 8 neighbors in the order of

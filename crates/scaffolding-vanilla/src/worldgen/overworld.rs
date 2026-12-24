@@ -139,6 +139,11 @@ impl OverworldGenerator {
 		}
 	}
 
+	/// The feature stage, for example to set its cache capacity or its decoration order.
+	pub fn features_mut(&mut self) -> &mut FeatureStage {
+		&mut self.features
+	}
+
 	/// Use other structure templates for the structure starts and pieces. The generator uses the
 	/// built-in vanilla templates (`StructureTemplates::vanilla`) by default. With `None`, the
 	/// structures that need templates (villages, mansions, and others) do not start.

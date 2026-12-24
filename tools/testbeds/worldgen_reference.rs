@@ -51,7 +51,7 @@ use scaffolding::instance::generator::{ChunkGenerator, VoidGenerator};
 use scaffolding::vanilla::storage::LevelStorage;
 use scaffolding::vanilla::storage::level_dat::{LevelData, read_world_seed};
 use scaffolding::vanilla::worldgen::end::EndGenerator;
-use scaffolding::vanilla::worldgen::feature::TerrainSource;
+use scaffolding::vanilla::worldgen::feature::{DecorationOrder as FeatureOrder, TerrainSource};
 use scaffolding::vanilla::worldgen::nether::NetherGenerator;
 use scaffolding::vanilla::worldgen::overworld::OverworldGenerator;
 use scaffolding::vanilla::worldgen::reference::{
@@ -745,16 +745,19 @@ fn candidate(name: &str, dimension: &scaffolding::instance::dimension::Dimension
 		// types themselves for the stages, the spawn, and the structures.
 		"vanilla" if dimension.name == DimensionType::OVERWORLD.name => {
 			let mut overworld = OverworldGenerator::new(seed, *dimension);
+			overworld.features_mut().set_decoration_order(FeatureOrder::Requests);
 			overworld.set_structure_templates(templates);
 			Ok(Candidate::Overworld(Box::new(overworld)))
 		}
 		"vanilla" if dimension.name == DimensionType::THE_NETHER.name => {
 			let mut nether = NetherGenerator::new(seed, *dimension);
+			nether.features_mut().set_decoration_order(FeatureOrder::Requests);
 			nether.set_structure_templates(templates);
 			Ok(Candidate::Nether(Box::new(nether)))
 		}
 		"vanilla" if dimension.name == DimensionType::THE_END.name => {
 			let mut end = EndGenerator::new(seed, *dimension);
+			end.features_mut().set_decoration_order(FeatureOrder::Requests);
 			end.set_structure_templates(templates);
 			Ok(Candidate::End(Box::new(end)))
 		}
@@ -958,7 +961,9 @@ fn compare_nether_stages(
 	templates: Option<Arc<StructureTemplates>>,
 ) -> anyhow::Result<(DimensionReport, ProbeCheck, bool)> {
 	let (stages, probes) = load_stages(dir, dimension, seed)?.context("Nether stage references are required (run `stages`)")?;
+	// The candidate decorates in the recorded vanilla order, not in the fixed order.
 	let mut generator = NetherGenerator::new(seed, *dimension);
+	generator.features_mut().set_decoration_order(FeatureOrder::Requests);
 	generator.set_structure_templates(templates.clone());
 	let no_adaptation = Beardifier::default();
 	let mut report = DimensionReport::new(dimension.name);
@@ -1073,6 +1078,7 @@ fn other_order_chunks(
 				let templates = templates.clone();
 				scope.spawn(move || {
 					let mut generator = NetherGenerator::new(seed, *dimension);
+					generator.features_mut().set_decoration_order(FeatureOrder::Requests);
 					generator.set_structure_templates(templates);
 					if let Order::Decorate(decorations) = &order {
 						for pos in decorations {

@@ -1447,5 +1447,45 @@ fn a_saved_mob_with_no_physics_gets_physics_when_it_loads() {
 	assert!(entity.physics().is_some());
 }
 
+/// A loaded mob gets only the metadata of its own kind. The bee flags (a Byte at index 18) on a
+/// creeper, whose index 18 is a Boolean, make the client disconnect with "Network Protocol Error".
+#[test]
+fn a_loaded_mob_gets_no_metadata_of_other_kinds() {
+	for kind in MobKind::ALL {
+		let saved = create(kind, Vec3::default());
+		let nbt = save_mob(&saved).unwrap();
+		let mut entity = Entity::new(kind.entity_type(), Vec3::default());
+		load_mob(&mut entity, &nbt).unwrap();
+		let byte_18 = matches!(entity.metadata().get(18), Some(MetadataValue::Byte(_)));
+		let wants_byte_18 = matches!(saved.metadata().get(18), Some(MetadataValue::Byte(_)))
+			|| matches!(kind, MobKind::Bee | MobKind::Sheep)
+			|| super::horses::is_horse_like(kind) && kind != MobKind::Camel;
+		assert!(!byte_18 || wants_byte_18, "{kind:?} got a Byte at index 18");
+	}
+	let saved = create(MobKind::Creeper, Vec3::default());
+	let mut creeper = Entity::new(MobKind::Creeper.entity_type(), Vec3::default());
+	load_mob(&mut creeper, &save_mob(&saved).unwrap()).unwrap();
+	assert_eq!(creeper.metadata().get(index::CREEPER_IGNITED), None);
+}
+
+/// A mob that an older version saved with the bee flags in its metadata loads with no Byte at
+/// index 18, and a sheep gets its wool from its state again.
+#[test]
+fn a_mob_saved_with_the_bee_flags_loads_with_the_right_index_18() {
+	for kind in [MobKind::Creeper, MobKind::Skeleton, MobKind::Spider, MobKind::Zombie] {
+		let saved = create(kind, Vec3::default());
+		let mut entity = Entity::new(kind.entity_type(), Vec3::default());
+		entity.metadata_mut().set(18, MetadataValue::Byte(0));
+		load_mob(&mut entity, &save_mob(&saved).unwrap()).unwrap();
+		assert_eq!(entity.metadata().get(18), None, "{kind:?}");
+	}
+	let saved = create(MobKind::Sheep, Vec3::default());
+	let color = saved.get::<MobState>().unwrap().color;
+	let mut sheep = Entity::new(MobKind::Sheep.entity_type(), Vec3::default());
+	sheep.metadata_mut().set(18, MetadataValue::Byte(0));
+	load_mob(&mut sheep, &save_mob(&saved).unwrap()).unwrap();
+	assert_eq!(sheep.metadata().get(index::SHEEP_WOOL), Some(&MetadataValue::Byte(color)));
+}
+
 /// The tests of the mob work of milestone 15 (the ocean mobs, variants, riding, bees, villagers).
 mod milestone15;

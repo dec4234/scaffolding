@@ -512,7 +512,7 @@ mod tests {
 		let positions: Vec<ChunkPos> = (-3..=3).flat_map(|z| (-3..=3).map(move |x| ChunkPos::new(x, z))).collect();
 		let first = EndGenerator::new(7, DimensionType::THE_END);
 		let mut second = EndGenerator::new(7, DimensionType::THE_END);
-		second.features_mut().set_cache_capacity(25);
+		second.features_mut().set_cache_capacity(150);
 		let generate = |generator: &EndGenerator, pos: ChunkPos| {
 			let mut chunk = Chunk::new(pos, &DimensionType::THE_END);
 			generator.generate(pos, &mut chunk);
@@ -520,7 +520,7 @@ mod tests {
 		};
 		let forward: Vec<Chunk> = positions.iter().map(|p| generate(&first, *p)).collect();
 		let backward: Vec<Chunk> = positions.iter().rev().map(|p| generate(&second, *p)).collect();
-		assert!(second.features_mut().cached_chunks() <= 25 + 25);
+		assert!(second.features_mut().cached_chunks() <= 150);
 		for (a, b) in forward.iter().zip(backward.iter().rev()) {
 			assert_eq!(a.to_packet_data(), b.to_packet_data(), "chunk {:?}", a.pos());
 		}
@@ -542,7 +542,7 @@ mod tests {
 		let single = EndGenerator::new(7, DimensionType::THE_END);
 		let want: Vec<_> = positions.iter().map(|p| generate(&single, *p)).collect();
 		let mut parallel = EndGenerator::new(7, DimensionType::THE_END);
-		parallel.features_mut().set_cache_capacity(40);
+		parallel.features_mut().set_cache_capacity(150);
 		let parallel = &parallel;
 		let got: Vec<Vec<Option<_>>> = std::thread::scope(|scope| {
 			let workers: Vec<_> = (0..4)
@@ -575,7 +575,7 @@ mod tests {
 	#[test]
 	fn an_area_that_left_the_cache_generates_again_with_the_same_spikes() {
 		let mut generator = EndGenerator::new(7, DimensionType::THE_END);
-		generator.features_mut().set_cache_capacity(25);
+		generator.features_mut().set_cache_capacity(200);
 		let generate = |generator: &EndGenerator, pos: ChunkPos| {
 			let mut chunk = Chunk::new(pos, &DimensionType::THE_END);
 			generator.generate(pos, &mut chunk);
@@ -588,7 +588,13 @@ mod tests {
 				generate(&generator, ChunkPos::new(x, z));
 			}
 		}
-		assert!(generator.features_mut().decorated_chunks() < 100, "the decorated chunks far behind are forgotten");
+		let features = generator.features_mut();
+		assert!(features.decorated_chunks() < 600, "the decorated chunks far behind are forgotten");
+		for x in -4..=4 {
+			for z in -4..=4 {
+				assert!(!features.is_decorated(ChunkPos::new(x, z)), "the stage forgets the chunk {x} {z}");
+			}
+		}
 		for (pos, chunk) in home.iter().zip(&before) {
 			assert_eq!(generate(&generator, *pos).to_packet_data(), chunk.to_packet_data(), "chunk {pos:?}");
 		}
