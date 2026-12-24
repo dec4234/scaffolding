@@ -146,37 +146,39 @@ impl GameContext {
 		true
 	}
 
-	/// Put the passengers at the position of their vehicle: players for their chunks and viewers,
-	/// and entities (the client draws them on their seats).
+	/// Put the passengers on their vehicle: a player and an entity that is not living (a name tag
+	/// display) at the position of the vehicle, for the chunks and the viewers, and a living
+	/// entity on the top of the vehicle, so that the eyes of a mob rider are above its vehicle.
+	/// The client draws each passenger on its seat.
 	pub(crate) fn move_passengers(&mut self) {
-		let mut moves: Vec<(EntityRef, Vec3)> = Vec::new();
+		let mut moves: Vec<(EntityRef, Vec3, Vec3)> = Vec::new();
 		for (_, e) in self.entities.iter() {
 			if e.passengers().is_empty() {
 				continue;
 			}
-			// The server keeps a passenger at the position of its vehicle; the client draws it
-			// on its seat.
-			let seat = e.position();
+			let feet = e.position();
+			let seat = Vec3::new(feet.x, e.bounding_box().max.y, feet.z);
 			for passenger in e.passengers() {
-				moves.push((*passenger, seat));
+				moves.push((*passenger, feet, seat));
 			}
 		}
-		for (passenger, seat) in moves {
+		for (passenger, feet, seat) in moves {
 			match passenger {
 				EntityRef::Player(id) => {
 					if let Some(p) = self.players.get_mut(id)
 						&& p.pending_teleport.is_none()
 					{
-						p.position = seat;
+						p.position = feet;
 						p.fall_distance = 0.0;
 					}
 				}
 				EntityRef::Entity(id) => {
-					if let Some(e) = self.entities.get_mut(id)
-						&& e.position() != seat
-					{
-						e.set_position(seat);
-						e.set_velocity(Vec3::default());
+					if let Some(e) = self.entities.get_mut(id) {
+						let to = if e.entity_type().is_living() { seat } else { feet };
+						if e.position() != to {
+							e.set_position(to);
+							e.set_velocity(Vec3::default());
+						}
 					}
 				}
 			}

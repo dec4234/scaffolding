@@ -1461,13 +1461,15 @@ impl Goal for PotionAttack {
 	}
 }
 
-/// The splash potion that a witch throws at a target (vanilla `Witch.performRangedAttack`):
-/// slowness for a target 8 blocks away or more with no slowness; else poison for a target with 8
-/// health or more and no poison; else weakness (25 %) for a target 3 blocks away or less with no
-/// weakness; else harming.
+/// The splash potion that a witch throws at a target (vanilla `Witch.performRangedAttack`): for
+/// a raider, healing with 4 health or less, else regeneration; slowness for a target 8 blocks
+/// away or more with no slowness; else poison for a target with 8 health or more and no poison;
+/// else weakness (25 %) for a target 3 blocks away or less with no weakness; else harming.
 pub fn witch_potion(ctx: &GameContext, target: EntityRef, distance: f64, random: f64) -> &'static str {
 	let health = ctx.health(target).map_or(0.0, |h| h.current());
-	if distance >= 8.0 && !has_effect(ctx, target, EffectType::SLOWNESS) {
+	if super::illagers::is_raider_target(ctx, target) {
+		if health <= 4.0 { "healing" } else { "regeneration" }
+	} else if distance >= 8.0 && !has_effect(ctx, target, EffectType::SLOWNESS) {
 		"slowness"
 	} else if health >= 8.0 && !has_effect(ctx, target, EffectType::POISON) {
 		"poison"
@@ -1496,6 +1498,10 @@ pub fn throw_potion(ai: &mut Ai, target: EntityRef, _power: f32) {
 	let velocity = spread(ai, Vec3::new(dx, dy + distance * 0.2, dz), 0.75, 8.0);
 	let from = Vec3::new(p.x, eye.y - 0.1, p.z);
 	crate::pvp::projectile::throw_potion(ai.ctx, ai.entity, from, velocity, item);
+	// A witch heals a raider once, then forgets it.
+	if super::illagers::is_raider_target(ai.ctx, target) {
+		ai.set_target(None);
+	}
 }
 
 /// The skeleton bow attack (`RangedAttack` with `shoot_bow`): an arrow each 40 ticks (20 in hard

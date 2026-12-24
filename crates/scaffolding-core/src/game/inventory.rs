@@ -398,8 +398,6 @@ impl GameContext {
 		}
 	}
 
-	/// A Click Container Button packet (a stonecutter recipe, an enchantment): the button of the
-	/// logic of the open menu.
 	/// The window ID of the menu that a player has open, for packets of the menu (for example
 	/// Merchant Offers), or `None` if no menu is open.
 	pub fn menu_window_id(&self, player: PlayerId) -> Option<i32> {
@@ -415,6 +413,8 @@ impl GameContext {
 		}
 	}
 
+	/// A Click Container Button packet (a stonecutter recipe, an enchantment): the button of the
+	/// logic of the open menu, then the button handler of the menu (`Menu::on_button`).
 	pub(crate) fn handle_click_button(&mut self, id: PlayerId, window_id: i32, button: i32) {
 		let Some(player) = self.players.get_mut(id) else { return };
 		if window_id != player.window.window_id as i32 || player.game_mode == GameMode::Spectator {
@@ -430,6 +430,22 @@ impl GameContext {
 		}
 		logic.update(items);
 		menu.sync_logic_properties();
+		if menu.on_button.is_some()
+			&& let Some(mut menu) = self.players.get_mut(id).and_then(|p| p.menu.take())
+		{
+			// The handler gets the menu out of the player, and the menu goes back after it.
+			if let Some(mut handler) = menu.on_button.take() {
+				handler(self, id, button, &mut menu);
+				if menu.on_button.is_none() {
+					menu.on_button = Some(handler);
+				}
+			}
+			menu.update_logic();
+			match self.players.get_mut(id) {
+				Some(p) if p.menu.is_none() && p.window.window_id as i32 == window_id => p.menu = Some(menu),
+				_ => return,
+			}
+		}
 		self.after_menu_change(id, window_id, Vec::new(), Vec::new(), before);
 	}
 

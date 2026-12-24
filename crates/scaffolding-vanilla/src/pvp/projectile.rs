@@ -452,6 +452,31 @@ fn impact_particles(ctx: &GameContext, instance: InstanceId, impact: Vec3, parti
 	}
 }
 
+/// The vehicle at the bottom of the vehicles of a player or an entity (itself if it rides
+/// nothing).
+fn root_vehicle(ctx: &GameContext, mut current: EntityRef) -> EntityRef {
+	// A chain of vehicles has no loops (`GameContext::mount`); the limit is for safety.
+	for _ in 0..16 {
+		let vehicle = match current {
+			EntityRef::Player(id) => ctx.players.get(id).and_then(|p| p.vehicle()),
+			EntityRef::Entity(id) => ctx.entities.get(id).and_then(|e| e.vehicle()),
+		};
+		match vehicle {
+			Some(v) => current = v,
+			None => break,
+		}
+	}
+	current
+}
+
+/// True if two players or entities ride the same vehicle, or one carries the other (vanilla
+/// `isPassengerOfSameVehicle`): a projectile does not hit the vehicle of its shooter, for
+/// example the ravager of a pillager.
+fn same_vehicle(ctx: &GameContext, a: EntityRef, b: EntityRef) -> bool {
+	let (ra, rb) = (root_vehicle(ctx, a), root_vehicle(ctx, b));
+	(ra != a || rb != b) && ra == rb
+}
+
 fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 	let Some(e) = ctx.entities.get(id) else { return false };
 	let Some(flight) = e.get::<Flight>() else { return false };
@@ -466,7 +491,7 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 	delta.y -= e.physics().map_or(0.0, |p| p.gravity);
 	let block = block_hit(ctx, instance, from, delta);
 	let target = targets(ctx, instance)
-		.filter(|&target| target != owner)
+		.filter(|&target| target != owner && !same_vehicle(ctx, owner, target))
 		.filter_map(|target| {
 			// Vanilla: a projectile hits a box that is larger by 0.3 on each side.
 			let b = bounds(ctx, target)?;

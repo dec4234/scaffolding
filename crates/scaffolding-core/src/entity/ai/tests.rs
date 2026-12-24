@@ -719,3 +719,46 @@ fn benchmark_200_zombies_follow_a_player_through_a_maze() {
 		assert!(slowest < Duration::from_millis(50), "a tick took {slowest:?}");
 	}
 }
+
+/// A goal with the move flag that counts its ticks.
+struct CountMoves(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Goal for CountMoves {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::MOVE
+	}
+
+	fn can_start(&mut self, _ai: &mut Ai) -> bool {
+		true
+	}
+
+	fn tick(&mut self, ai: &mut Ai) {
+		self.0.fetch_add(1, Ordering::Relaxed);
+		ai.walk_to(at(20, 0), 1.0);
+	}
+}
+
+/// A mob on a living entity keeps its move goals but does not walk, and sits on the top of its
+/// vehicle. A mob in a boat keeps no move goals.
+#[test]
+fn a_mob_rider_keeps_its_move_goals_on_a_living_vehicle() {
+	let (mut ctx, instance) = context();
+	let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+	let ai = AiBehavior::new(ty("pillager")).goal(0, CountMoves(count.clone()));
+	let rider = ctx.spawn_entity(instance, Entity::new(ty("pillager"), at(0, 0)).with_ai(ai)).unwrap();
+	let ravager = ctx.spawn_entity(instance, Entity::new(ty("ravager"), at(0, 0))).unwrap();
+	assert!(ctx.mount(ravager, rider));
+	run(&mut ctx, 10);
+	assert!(count.load(Ordering::Relaxed) > 0, "the move goal runs");
+	let (seat, feet) = (ctx.entities.get(rider).unwrap().position(), ctx.entities.get(ravager).unwrap().position());
+	assert!((seat.x - feet.x).abs() < 1e-9 && (seat.z - feet.z).abs() < 1e-9, "the rider does not walk away: {seat:?}");
+	assert!((seat.y - feet.y - ty("ravager").size().1).abs() < 1e-6, "the rider sits on the top: {seat:?}");
+	assert!(ai_of(&mut ctx, rider).mob.navigator.is_done(), "the path ends at once");
+
+	let boat = ctx.spawn_entity(instance, Entity::new(ty("oak_boat"), at(4, 0))).unwrap();
+	assert!(ctx.mount(boat, rider));
+	run(&mut ctx, 1);
+	let before = count.load(Ordering::Relaxed);
+	run(&mut ctx, 10);
+	assert_eq!(count.load(Ordering::Relaxed), before, "no move goals in a boat");
+}

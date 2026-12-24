@@ -35,6 +35,12 @@ pub trait ChunkGenerator: Send + Sync {
 		None
 	}
 
+	/// The biome of the biome source at a block position, without chunks (for example for the
+	/// biome preview of a vanilla explorer map). The default generator has no biome source.
+	fn sample_biome(&self, _x: i32, _y: i32, _z: i32) -> Option<&'static str> {
+		None
+	}
+
 	/// The spawn point of a new instance with this generator. The default is the surface at 0, 0
 	/// (`surface_y(0, 0)`). A generator can search for a better point, as the vanilla overworld
 	/// does.
@@ -68,6 +74,10 @@ impl<G: ChunkGenerator + ?Sized> ChunkGenerator for Box<G> {
 
 	fn locate_biome(&self, names: &[&str], origin: [i32; 3]) -> Option<(&'static str, [i32; 3])> {
 		(**self).locate_biome(names, origin)
+	}
+
+	fn sample_biome(&self, x: i32, y: i32, z: i32) -> Option<&'static str> {
+		(**self).sample_biome(x, y, z)
 	}
 }
 

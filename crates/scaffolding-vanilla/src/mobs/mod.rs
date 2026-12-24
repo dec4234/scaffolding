@@ -19,11 +19,11 @@
 //! | Husk | the zombie goals; does not burn in the sun; its hit gives hunger; spawns in deserts |
 //! | Stray | the skeleton goals; its arrows give slowness; spawns in snowy biomes |
 //! | Zombie villager | the zombie goals; a zombie that kills a villager makes one (normal: 50 %, hard: always) |
-//! | Villager | float, flee zombies and illagers, panic, sleep in a bed at night, work at a job site, meet at the bell, open and close doors, stroll, look; lightning makes it a witch (see `villager`) |
+//! | Villager | float, flee zombies and illagers, panic, sleep in a bed at night, pick up food, work at a job site, meet at the bell, open and close doors, stroll, look; lightning makes it a witch (see `villager`) |
 //! | Wandering trader | float, flee zombies and illagers, panic, stroll, look; it goes away after 48000 ticks |
 //! | Iron golem, snow golem | see `golem` |
 //! | The other passive mobs | see `passive` |
-//! | Witch | float, throw potions (harming, slowness, poison, weakness), stroll, look; drinks potions (water breathing, fire resistance, healing, swiftness); takes 15 % of magic damage; targets: last attacker, players |
+//! | Witch | float, throw potions (harming, slowness, poison, weakness; healing or regeneration at a hurt raider in a raid), stroll, look; drinks potions (water breathing, fire resistance, healing, swiftness); takes 15 % of magic damage; targets: last attacker, players |
 //! | Drowned | the zombie goals, but it attacks only a target in water or at night; throws its trident; goes to water in the day; swims up and walks out to a beach at night; swims up to its target; spawns in water |
 //! | Squid | the vanilla pulse swim, swims away from an attacker; spawns in oceans and rivers |
 //! | Cod, salmon | panic, flee players, swim around; spawn in oceans and rivers |
@@ -577,6 +577,9 @@ pub struct MobState {
 	/// The food of a villager (bread 4, carrots, potatoes and beetroots 1), for breeding.
 	#[serde(default)]
 	pub food: i32,
+	/// The wheat of a farmer villager that did not make bread yet (3 wheat make 1 bread).
+	#[serde(default)]
+	pub wheat: i32,
 	/// A timer of the kind: the scute of an armadillo, the despawn of a wandering trader, the
 	/// golem summon of a villager, the time since the sting of a bee, the play dead of an
 	/// axolotl.
@@ -675,6 +678,7 @@ impl MobState {
 			gossips: Vec::new(),
 			gossip_day: 0,
 			food: 0,
+			wheat: 0,
 			timer: match kind {
 				MobKind::WanderingTrader => villager::TRADER_DESPAWN_DELAY,
 				_ => 0,
@@ -1041,6 +1045,7 @@ fn goal_set(kind: MobKind, ty: EntityType) -> AiBehavior {
 			.goal(3, LookAtPlayer::new(8.0))
 			.goal(3, RandomLookAround::new())
 			.target_goal(1, HurtByTarget::new())
+			.target_goal(2, illagers::HealRaiders::default())
 			.target_goal(3, NearestAttackableTarget::players(16.0)),
 		MobKind::Squid => ai.goal(0, water::SquidSwim::new()),
 		MobKind::Cod | MobKind::Salmon => ai

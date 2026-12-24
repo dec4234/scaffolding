@@ -7,10 +7,11 @@
 //! | Vindicator | float, break doors, hit with an iron axe (13 damage), stroll, look; targets the same |
 //! | Evoker | float, keep 8 blocks from players, cast spells: fangs (6 damage each, every 100 ticks) and 3 vexes (every 340 ticks, at most 8 near), stroll, look; targets the same |
 //! | Vex | fly, hit (5.5 damage), the target of its evoker; it dies after 30 to 120 seconds |
-//! | Ravager | float, hit (12 damage, strong knockback), stroll, look; targets the same |
+//! | Ravager | float, hit (12 damage, strong knockback), stroll, look; targets the target of its rider, then the same |
 //!
 //! The illagers do not spawn by themselves: patrols and raids (`raids`) make them. A patrol
-//! captain and the first raider of each raid wave carry the ominous banner on the head.
+//! captain and the first raider of each raid wave carry the ominous banner on the head. An
+//! illager on a ravager keeps its attack goals and attacks from its seat; the ravager walks.
 
 use super::passive::Melee;
 use super::{MobKind, MobState, mob_state};
@@ -129,7 +130,8 @@ pub(crate) fn goals(kind: MobKind, ai: AiBehavior) -> AiBehavior {
 				.goal(9, LookAtPlayer::new(15.0)),
 		),
 		MobKind::Ravager => raider_targets(
-			ai.goal(0, super::goals::Float)
+			ai.target_goal(0, CopyRiderTarget)
+				.goal(0, super::goals::Float)
 				.goal(3, Melee::new(1.0, |_, _| 12.0).with_knockback(1.5).with_hit(ravager_hit))
 				.goal(4, MoveTowardsRaid::default())
 				.goal(5, RandomStroll::new(0.4))
@@ -164,6 +166,39 @@ pub(crate) fn tick(ai: &mut Ai, s: &MobState) {
 				st.timer = 20;
 			}
 		}
+	}
+}
+
+/// A ravager attacks the target of the mob that rides it. In vanilla the rider steers its
+/// vehicle (they share the navigation); here the ravager walks, so it goes after the target of
+/// its rider, for example the player that a pillager on it shoots at.
+#[derive(Debug, Default)]
+pub struct CopyRiderTarget;
+
+impl CopyRiderTarget {
+	fn rider_target(ai: &mut Ai) -> Option<EntityRef> {
+		let rider = ai.ctx.entities.get(ai.entity)?.passengers().first().copied()?;
+		let EntityRef::Entity(rider) = rider else { return None };
+		ai.ctx.entities.get_mut(rider)?.ai_mut()?.mob.target()
+	}
+}
+
+impl Goal for CopyRiderTarget {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::TARGET
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		Self::rider_target(ai).is_some_and(|t| ai.target() != Some(t))
+	}
+
+	fn can_continue(&mut self, _ai: &mut Ai) -> bool {
+		false
+	}
+
+	fn start(&mut self, ai: &mut Ai) {
+		let target = Self::rider_target(ai);
+		ai.set_target(target);
 	}
 }
 
@@ -546,6 +581,73 @@ impl Goal for MoveTowardsRaid {
 		let z = p.z + (center.z as f64 + 0.5 - p.z) / d * step;
 		let y = ground_y(ai.ctx, ai.instance(), x, z, p.y - 8.0, p.y + 8.0).unwrap_or(p.y);
 		ai.walk_to_new(Vec3::new(x, y, z), 1.0);
+	}
+}
+
+/// A witch of a raid targets a raider to heal (vanilla `NearestHealableRaiderTargetGoal`): at
+/// most once in 200 ticks, with a chance of 1 in 2 for each try, the nearest raider that it sees
+/// within 16 blocks (not a witch). The potion attack then throws a healing or regeneration potion
+/// at it (`goals::throw_potion`) and forgets the target.
+#[derive(Debug, Default)]
+pub struct HealRaiders {
+	cooldown: u32,
+	found: Option<EntityId>,
+}
+
+impl HealRaiders {
+	fn in_raid(ai: &Ai) -> bool {
+		mob_state(ai.ctx, ai.entity).and_then(|s| s.raid).is_some_and(|id| super::raids::center(ai.ctx, id).is_some())
+	}
+
+	fn nearest(ai: &mut Ai) -> Option<EntityId> {
+		let p = ai.position();
+		let mut near: Vec<(EntityId, f64)> = ai
+			.ctx
+			.entities
+			.in_instance(ai.instance())
+			.filter(|(id, e)| *id != ai.entity && !e.is_dead() && e.get::<MobState>().is_some_and(|s| is_raider(s.kind) && s.kind != MobKind::Witch))
+			.map(|(id, e)| (id, (e.position().x - p.x).powi(2) + (e.position().y - p.y).powi(2) + (e.position().z - p.z).powi(2)))
+			.filter(|(_, d)| *d <= 16.0 * 16.0)
+			.collect();
+		near.sort_by(|a, b| a.1.total_cmp(&b.1));
+		near.into_iter().map(|(id, _)| id).find(|id| ai.can_see(EntityRef::Entity(*id)))
+	}
+}
+
+impl Goal for HealRaiders {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::TARGET
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		if self.cooldown > 0 {
+			self.cooldown -= 1;
+			return false;
+		}
+		if ai.random().below(2) != 0 || !Self::in_raid(ai) {
+			return false;
+		}
+		self.found = Self::nearest(ai);
+		self.found.is_some()
+	}
+
+	fn can_continue(&mut self, _ai: &mut Ai) -> bool {
+		false
+	}
+
+	fn start(&mut self, ai: &mut Ai) {
+		self.cooldown = 200;
+		if let Some(id) = self.found.take() {
+			ai.set_target(Some(EntityRef::Entity(id)));
+		}
+	}
+}
+
+/// True if a target is a raider: a witch heals it instead of hurting it.
+pub fn is_raider_target(ctx: &GameContext, target: EntityRef) -> bool {
+	match target {
+		EntityRef::Entity(id) => ctx.entities.get(id).and_then(|e| e.get::<MobState>()).is_some_and(|s| is_raider(s.kind)),
+		EntityRef::Player(_) => false,
 	}
 }
 

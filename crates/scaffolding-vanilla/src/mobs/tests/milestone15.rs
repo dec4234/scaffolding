@@ -734,6 +734,7 @@ fn prices_follow_the_demand_and_the_reputation() {
 		price_multiplier: 0.05,
 		demand: 0,
 		special_price: 0,
+		map: None,
 	};
 	assert_eq!(offer.price_a(), 10);
 	offer.demand = 10;
@@ -772,8 +773,10 @@ fn farmer(w: &mut World) -> EntityId {
 			price_multiplier: 0.05,
 			demand: 0,
 			special_price: 0,
+			map: None,
 		}],
 		level: 1,
+		pending: Vec::new(),
 	});
 	w.ctx.spawn_entity(w.instance, e).unwrap()
 }
@@ -1066,4 +1069,199 @@ fn a_player_drinks_an_ominous_bottle() {
 	w.ticks(40);
 	assert_eq!(crate::effects::amplifier(&w.ctx, w.player, crate::effects::EffectType::BAD_OMEN), Some(3));
 	assert!(w.ctx.players.get(w.player).unwrap().inventory().get(36).is_none(), "the bottle is used up");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Milestone 15 follow-ups: ravager riders, raid witches, trades and villager pickup
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ravagers_of_late_waves_carry_riders_that_attack_from_the_seat() {
+	assert_eq!(raids::ravager_rider(3, 0), None);
+	assert_eq!(raids::ravager_rider(5, 0), Some(MobKind::Pillager));
+	assert_eq!(raids::ravager_rider(5, 1), Some(MobKind::Pillager));
+	assert_eq!(raids::ravager_rider(6, 0), None);
+	assert_eq!(raids::ravager_rider(7, 0), Some(MobKind::Evoker));
+	assert_eq!(raids::ravager_rider(7, 1), Some(MobKind::Vindicator));
+
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	village(&mut w);
+	let id = raids::start_raid(&mut w.ctx, w.instance, BlockPos::new(6, FLOOR as i32, 0), 1, Some(w.player)).unwrap();
+	// Go to the fifth wave (normal): its ravager carries a pillager.
+	w.ctx.resources.get_mut::<raids::Raids>().unwrap().raids[0].wave = 4;
+	w.ticks(raids::WAVE_COOLDOWN + 2);
+	let r = raid(&w);
+	assert_eq!(r.wave, 5);
+	let ravager = r.raiders.iter().copied().find(|e| mob_state(&w.ctx, *e).is_some_and(|s| s.kind == MobKind::Ravager)).expect("a ravager in wave 5");
+	let passengers = w.ctx.entities.get(ravager).unwrap().passengers().to_vec();
+	assert_eq!(passengers.len(), 1, "one rider");
+	let EntityRef::Entity(rider) = passengers[0] else { panic!("a mob rider") };
+	assert_eq!(mob_state(&w.ctx, rider).unwrap().kind, MobKind::Pillager);
+	assert_eq!(mob_state(&w.ctx, rider).unwrap().raid, Some(id));
+	assert!(r.raiders.contains(&rider), "the rider is a raider of the wave");
+	let (seat, feet) = (w.ctx.entities.get(rider).unwrap().position(), w.ctx.entities.get(ravager).unwrap().position());
+	assert!(seat.y >= feet.y + 2.0, "the rider sits on the top of the ravager: {seat:?} {feet:?}");
+
+	// Only the ravager and its rider stay. The rider shoots at a survival player near it, and its
+	// arrows do not hit its ravager.
+	for other in r.raiders.iter().copied().filter(|e| *e != ravager && *e != rider) {
+		w.ctx.remove_entity(other);
+	}
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Survival);
+	let arrow = EntityType::from_name("arrow").unwrap();
+	let mut shot = false;
+	for _ in 0..300 {
+		// The player stays 6 blocks from the ravager, and does not die.
+		let at = w.ctx.entities.get(ravager).unwrap().position();
+		move_player(&mut w, Vec3::new(at.x + 6.0, FLOOR, at.z));
+		w.ctx.heal(EntityRef::Player(w.player), 20.0);
+		w.ticks(1);
+		shot |= w.ctx.entities.iter().any(|(_, e)| e.entity_type() == arrow);
+		if shot {
+			break;
+		}
+	}
+	assert!(shot, "the pillager shoots from its seat");
+	w.ticks(20);
+	let health = w.ctx.health(ravager).unwrap();
+	assert_eq!(health.current(), health.max(), "the arrows of the rider do not hit its ravager");
+	assert_eq!(w.ctx.entities.get(rider).unwrap().vehicle(), Some(EntityRef::Entity(ravager)), "the rider stays on");
+}
+
+#[test]
+fn a_raid_witch_heals_a_hurt_raider() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	village(&mut w);
+	let id = raids::start_raid(&mut w.ctx, w.instance, BlockPos::new(6, FLOOR as i32, 0), 1, Some(w.player)).unwrap();
+	// Far from the villager, so that the vindicator has no target.
+	let witch = w.spawn(MobKind::Witch, 40.5, 0.5);
+	let vindicator = w.spawn(MobKind::Vindicator, 44.5, 0.5);
+	for e in [witch, vindicator] {
+		mob_state_mut(&mut w.ctx, e).unwrap().raid = Some(id);
+	}
+	w.ctx.damage(vindicator, 20.0, DamageSource::new(DamageType::STARVE));
+	assert_eq!(w.ctx.health(vindicator).unwrap().current(), 4.0);
+	assert_eq!(goals::witch_potion(&w.ctx, EntityRef::Entity(vindicator), 4.0, 0.5), "healing");
+	assert_eq!(goals::witch_potion(&w.ctx, EntityRef::Entity(witch), 4.0, 0.5), "regeneration", "a raider with more than 4 health");
+	assert_eq!(goals::witch_potion(&w.ctx, EntityRef::Player(w.player), 4.0, 0.5), "poison", "a player gets poison");
+	// A potion that lands far from the raider heals almost nothing, and the witch tries again
+	// 200 ticks later: give it a few tries.
+	let mut healed = false;
+	for _ in 0..1000 {
+		w.ctx.entities.get_mut(vindicator).unwrap().teleport(Vec3::new(44.5, FLOOR, 0.5), 0.0, 0.0);
+		w.ticks(1);
+		if w.ctx.health(vindicator).unwrap().current() > 4.0 {
+			healed = true;
+			break;
+		}
+	}
+	assert!(healed, "the witch throws a healing potion at the raider");
+	assert_ne!(w.ctx.entities.get_mut(witch).unwrap().ai_mut().unwrap().mob.target(), Some(EntityRef::Entity(vindicator)), "the witch forgets the raider after the throw");
+}
+
+#[test]
+fn select_trade_moves_the_payment_from_the_inventory() {
+	use scaffolding_core::sandstone::protocol::packets::{Packet, SelectTradePacket};
+	let mut w = World::new();
+	let villager = farmer(&mut w);
+	{
+		let inv = w.ctx.players.get_mut(w.player).unwrap().inventory_mut();
+		inv.set(9, ItemStack::of("wheat").map(|i| i.with_count(10)));
+		inv.set(36, ItemStack::of("wheat").map(|i| i.with_count(64)));
+	}
+	assert!(trading::interact(&mut w.ctx, villager, w.player));
+	testing::receive(&mut w.ctx, w.player, Packet::SelectTrade(SelectTradePacket::new(VarInt(0))));
+	let p = w.ctx.players.get(w.player).unwrap();
+	let menu = p.menu().unwrap();
+	assert_eq!(menu.get(0).map(|i| (i.name(), i.count())), Some(("minecraft:wheat", 64)), "a full stack: the main slots first, then the hotbar");
+	assert_eq!(menu.get(2).map(|i| i.name()), Some("minecraft:emerald"), "the result is ready");
+	assert!(p.inventory().get(9).is_none());
+	assert_eq!(p.inventory().get(36).map(|i| i.count()), Some(10));
+
+	// A second click puts the payment back first, then takes it again: no wheat is lost.
+	testing::receive(&mut w.ctx, w.player, Packet::SelectTrade(SelectTradePacket::new(VarInt(0))));
+	let p = w.ctx.players.get(w.player).unwrap();
+	let in_menu = p.menu().unwrap().get(0).map_or(0, |i| i.count());
+	assert_eq!(in_menu + p.inventory().count_items(|i| i.name() == "minecraft:wheat"), 74);
+	assert_eq!(in_menu, 64);
+
+	// An offer that does not exist does nothing.
+	testing::receive(&mut w.ctx, w.player, Packet::SelectTrade(SelectTradePacket::new(VarInt(9))));
+	assert_eq!(w.ctx.players.get(w.player).unwrap().menu().unwrap().get(0).map(|i| i.count()), Some(64));
+}
+
+#[test]
+fn villagers_pick_up_food_and_farmers_wheat() {
+	use super::super::villager::{self, FARMER, MAX_FOOD};
+	let mut s = MobState::new(MobKind::Villager);
+	assert_eq!(villager::wanted_count(&s, "minecraft:bread", 5), 5);
+	assert_eq!(villager::wanted_count(&s, "minecraft:carrot", 3), 3);
+	assert_eq!(villager::wanted_count(&s, "minecraft:wheat", 3), 0, "only a farmer takes wheat");
+	assert_eq!(villager::wanted_count(&s, "minecraft:stone", 3), 0);
+	s.food = MAX_FOOD - 6;
+	assert_eq!(villager::wanted_count(&s, "minecraft:bread", 5), 1, "room for one bread");
+	s.food = 0;
+	s.profession = FARMER;
+	assert_eq!(villager::wanted_count(&s, "minecraft:wheat", 100), 48, "wheat for 16 bread");
+	assert_eq!(villager::wanted_count(&MobState::new(MobKind::WanderingTrader), "minecraft:bread", 5), 0);
+
+	let mut w = World::new();
+	let v = w.spawn(MobKind::Villager, 3.5, 0.5);
+	w.ctx.spawn_item(w.instance, Vec3::new(5.5, FLOOR, 0.5), ItemStack::of("bread").unwrap().with_count(2), Vec3::default()).unwrap();
+	w.ctx.spawn_item(w.instance, Vec3::new(20.5, FLOOR, 0.5), ItemStack::of("bread").unwrap(), Vec3::default()).unwrap();
+	let mut food = 0;
+	for _ in 0..200 {
+		w.ticks(1);
+		food = mob_state(&w.ctx, v).unwrap().food;
+		if food > 0 {
+			break;
+		}
+	}
+	assert_eq!(food, 8, "two bread are 8 food");
+	assert_eq!(w.items().len(), 1, "the far bread stays");
+
+	// With mob griefing off, villagers take nothing.
+	let mut w = World::with(MobsPlugin::new().natural_spawning(false).mob_griefing(false));
+	let v = w.spawn(MobKind::Villager, 3.5, 0.5);
+	w.ctx.spawn_item(w.instance, Vec3::new(3.5, FLOOR, 0.5), ItemStack::of("bread").unwrap(), Vec3::default()).unwrap();
+	w.ticks(40);
+	assert_eq!(mob_state(&w.ctx, v).unwrap().food, 0);
+	assert_eq!(w.items().len(), 1);
+}
+
+#[test]
+fn explorer_map_trades_wait_for_their_structure() {
+	if !crate::data::is_available() {
+		return;
+	}
+	let (_, defs) = trading::trade_set("cartographer/level_2").unwrap();
+	let mut random = Random::new(5);
+	let maps: Vec<Offer> = defs.iter().filter_map(|d| trading::make_offer(d, &mut random)).filter(|o| o.map.is_some()).collect();
+	assert!(!maps.is_empty(), "the explorer maps are not dropped");
+	let jungle = maps.iter().find(|o| o.result.name() == "minecraft:jungle_pyramid_map").expect("a jungle explorer map");
+	let map = jungle.map.as_ref().unwrap();
+	assert_eq!(map.destination, "#minecraft:on_jungle_pyramid_maps");
+	assert_eq!(map.decoration, "minecraft:jungle_temple");
+	assert_eq!((map.zoom, map.search_radius), (2, 100));
+	assert_eq!(jungle.cost_b.as_ref().map(|b| b.name()), Some("minecraft:compass"));
+
+	// A cartographer of level 2 in a world with no structures: the map trades are dropped, the
+	// others stay.
+	let mut w = World::new();
+	let mut e = create(MobKind::Villager, Vec3::new(3.5, FLOOR, 0.5));
+	{
+		let s = e.get_mut::<MobState>().unwrap();
+		s.profession = super::super::villager::PROFESSIONS.iter().position(|(n, _)| *n == "cartographer").unwrap() as i32;
+		s.villager_level = 2;
+		s.variant = 3; // savanna: it gets the jungle and desert village maps.
+		s.initialized = true;
+	}
+	let v = w.ctx.spawn_entity(w.instance, e).unwrap();
+	assert!(trading::interact(&mut w.ctx, v, w.player));
+	let offers = w.ctx.entities.get(v).unwrap().get::<Offers>().unwrap();
+	assert!(offers.pending.is_empty(), "the searches ended");
+	assert!(offers.offers.iter().all(|o| o.map.is_none() && scaffolding_core::ui::MapId::of(&o.result).is_none()));
+	assert!(!offers.offers.is_empty());
 }

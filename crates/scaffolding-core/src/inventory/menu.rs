@@ -114,6 +114,7 @@ type ClickHandler = Box<dyn FnMut(&mut GameContext, &mut MenuClick) + Send>;
 type CloseHandler = Box<dyn FnOnce(&mut GameContext, PlayerId, &mut Menu) + Send>;
 type TakeHandler = Box<dyn FnMut(&mut GameContext, PlayerId, usize, ItemStack) + Send>;
 type ChangeHandler = Box<dyn FnMut(&mut GameContext, PlayerId, &mut Menu) + Send>;
+type ButtonHandler = Box<dyn FnMut(&mut GameContext, PlayerId, u32, &mut Menu) + Send>;
 
 /// A custom inventory window. Open it with `GameContext::open_menu`.
 ///
@@ -143,6 +144,7 @@ pub struct Menu {
 	pub(crate) on_close: Option<CloseHandler>,
 	pub(crate) on_take: Option<TakeHandler>,
 	pub(crate) on_change: Option<ChangeHandler>,
+	pub(crate) on_button: Option<ButtonHandler>,
 	pub(crate) logic: Option<Box<dyn MenuLogic>>,
 	properties: Vec<i16>,
 	/// The properties that the viewer has (`None` for not sent).
@@ -173,6 +175,7 @@ impl Menu {
 			on_close: None,
 			on_take: None,
 			on_change: None,
+			on_button: None,
 			logic: None,
 			properties: vec![0; kind.property_count()],
 			sent_properties: vec![None; kind.property_count()],
@@ -324,6 +327,15 @@ impl Menu {
 	/// after a change by a plugin). For example, a furnace writes the items into its block entity.
 	pub fn on_change(mut self, handler: impl FnMut(&mut GameContext, PlayerId, &mut Menu) + Send + 'static) -> Self {
 		self.on_change = Some(Box::new(handler));
+		self
+	}
+
+	/// Set the handler that runs after the logic accepted a button (`MenuLogic::button`, or Select
+	/// Trade in a merchant window). It gets the player, the button and the menu, so that it can
+	/// move items between the player inventory and the menu (for example the payment of the
+	/// selected trade). The result of the logic is set again after it.
+	pub fn on_button(mut self, handler: impl FnMut(&mut GameContext, PlayerId, u32, &mut Menu) + Send + 'static) -> Self {
+		self.on_button = Some(Box::new(handler));
 		self
 	}
 

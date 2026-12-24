@@ -63,7 +63,12 @@
 //! - `/pillager`, `/vindicator`, `/evoker`, `/ravager`, `/vex`: the illagers. `/patrol`: a patrol
 //!   with a captain 24 to 48 blocks away; kill the captain for an ominous bottle (drink it for Bad
 //!   Omen). `/raid`: `/village`, a villager and a raid at once; the raid bar shows the waves. Win
-//!   all waves for Hero of the Village (lower villager prices).
+//!   all waves for Hero of the Village (lower villager prices). `/raid <wave>` starts at a wave:
+//!   wave 5 has a ravager with a pillager on it, and wave 4 has witches that heal hurt raiders.
+//!   `/jockey`: a ravager with a pillager on it, 10 blocks east; the pillager shoots from its seat.
+//! - `/food`: a villager and two bread 3 blocks from it; the villager walks to the bread and picks
+//!   it up. In the trade window, a click on a trade moves its payment from your inventory into
+//!   the payment slots.
 
 use scaffolding::command::{ArgumentType, CommandContext, CommandResult, argument, literal};
 use scaffolding::event::{PlayerJoin, PlayerPreJoin};
@@ -75,7 +80,7 @@ use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, BELL, COMPOSTER, DIRT, GRASS_BLOCK, OAK_DOOR, RED_BED, STONE_BRICKS, WATER};
 use scaffolding::vanilla::effects::{Effect, EffectType, add_effect};
 use scaffolding::vanilla::lightning::{LightningOptions, strike};
-use scaffolding::vanilla::mobs::raids::{spawn_patrol, start_raid};
+use scaffolding::vanilla::mobs::raids::{Raids, spawn_patrol, start_raid};
 use scaffolding::vanilla::mobs::spawning::count;
 use scaffolding::vanilla::mobs::{MobCategory, MobKind, MobRules, MobState, charge_creeper, create_baby, mob_state_mut, spawn};
 use scaffolding::vanilla::survival::{Difficulty, SurvivalRules};
@@ -108,6 +113,25 @@ fn spawn_ring(ctx: &mut GameContext, cmd: &CommandContext, kind: MobKind, n: usi
 
 /// A dark shelter east of the spawn (x 20 to 30, z -5 to 5) with a door gap, some short grass
 /// on the west side for the sheep, and a water pool in the north.
+/// `/raid [wave]`: a bed, a bell, a villager and a raid 5 blocks south, that starts at `wave`.
+fn raid(ctx: &mut GameContext, cmd: &CommandContext, wave: u32) -> CommandResult {
+	let (instance, position) = player_position(ctx, cmd)?;
+	let player = cmd.player()?;
+	let (x, z) = (position.x.floor() as i32, position.z.floor() as i32 + 5);
+	let world = ctx.instances.get_mut(instance).ok_or("No world")?;
+	world.set_block(BlockPos::new(x, TOP, z), with_property(RED_BED, "part", "head").ok_or("No bed state")?);
+	world.set_block(BlockPos::new(x, TOP, z + 1), RED_BED);
+	world.set_block(BlockPos::new(x - 3, TOP, z), BELL);
+	let villager = spawn(ctx, instance, MobKind::Villager, Vec3::new(x as f64 + 1.5, TOP as f64, z as f64 + 0.5)).ok_or("No spawn")?;
+	mob_state_mut(ctx, villager).ok_or("No mob state")?.home = Some([x, TOP, z]);
+	let id = start_raid(ctx, instance, BlockPos::new(x, TOP, z), 1, Some(player)).ok_or("No raids in peaceful difficulty")?;
+	if let Some(r) = ctx.resources.get_mut::<Raids>().and_then(|r| r.raids.iter_mut().find(|r| r.id == id)) {
+		// The raid spawns the wave after this one: set the waves that came before it.
+		r.wave = (wave - 1).min(r.waves.saturating_sub(1));
+	}
+	tell(ctx, cmd, format!("A village and a raid. Wave {wave} comes in 15 seconds."))
+}
+
 fn build(instance: &mut Instance) {
 	let grass = scaffolding::instance::block::default_state("short_grass").expect("vanilla block");
 	for x in 20..=30 {
@@ -260,18 +284,29 @@ impl Plugin for MobsTestbed {
 			let made = spawn_patrol(ctx, instance, &mut scaffolding::entity::ai::Random::new(seed));
 			tell(ctx, cmd, format!("A patrol of {made} illagers, 24 to 48 blocks away."))
 		}));
-		ctx.commands.register(literal("raid").executes(|ctx, cmd| {
+		ctx.commands.register(
+			literal("raid")
+				.executes(|ctx, cmd| raid(ctx, cmd, 1))
+				.then(argument("wave", ArgumentType::integer_range(1, 8)).executes(|ctx, cmd| {
+					let wave = cmd.args.integer("wave").ok_or("Missing wave")?;
+					raid(ctx, cmd, wave as u32)
+				})),
+		);
+		ctx.commands.register(literal("jockey").executes(|ctx, cmd| {
 			let (instance, position) = player_position(ctx, cmd)?;
-			let player = cmd.player()?;
-			let (x, z) = (position.x.floor() as i32, position.z.floor() as i32 + 5);
-			let world = ctx.instances.get_mut(instance).ok_or("No world")?;
-			world.set_block(BlockPos::new(x, TOP, z), with_property(RED_BED, "part", "head").ok_or("No bed state")?);
-			world.set_block(BlockPos::new(x, TOP, z + 1), RED_BED);
-			world.set_block(BlockPos::new(x - 3, TOP, z), BELL);
-			let villager = spawn(ctx, instance, MobKind::Villager, Vec3::new(x as f64 + 1.5, TOP as f64, z as f64 + 0.5)).ok_or("No spawn")?;
-			mob_state_mut(ctx, villager).ok_or("No mob state")?.home = Some([x, TOP, z]);
-			start_raid(ctx, instance, BlockPos::new(x, TOP, z), 1, Some(player)).ok_or("No raids in peaceful difficulty")?;
-			tell(ctx, cmd, "A village and a raid. The first wave comes in 15 seconds.")
+			let at = Vec3::new(position.x + 10.0, TOP as f64, position.z);
+			let ravager = spawn(ctx, instance, MobKind::Ravager, at).ok_or("No spawn")?;
+			let pillager = spawn(ctx, instance, MobKind::Pillager, at).ok_or("No spawn")?;
+			ctx.mount(ravager, pillager);
+			tell(ctx, cmd, "A ravager with a pillager on it, 10 blocks east of you.")
+		}));
+		ctx.commands.register(literal("food").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let at = Vec3::new(position.x + 4.0, TOP as f64, position.z);
+			spawn(ctx, instance, MobKind::Villager, at).ok_or("No spawn")?;
+			let bread = ItemStack::of("bread").ok_or("No bread item")?.with_count(2);
+			ctx.spawn_item(instance, Vec3::new(at.x + 3.0, at.y, at.z), bread, Vec3::default());
+			tell(ctx, cmd, "A villager and two bread, 4 and 7 blocks east of you.")
 		}));
 		ctx.commands.register(literal("breaker").executes(|ctx, cmd| {
 			let (instance, position) = player_position(ctx, cmd)?;
@@ -420,7 +455,7 @@ impl Plugin for MobsTestbed {
 			if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(
 					TextComponent::new(
-						"Mobs: /zombie /skeleton /creeper /spider /cow /pig /sheep /chicken /husk /stray /zombie_villager /villager /witch /drowned /squid /cod /salmon [count], /door, /breaker, /cure, /lightning, /charged, /xp, /kit, /babies, /variants, /hive, /eggs, /patrol, /raid, /night, /day, /spawning, /difficulty, /mode, /heal, /count, /clearmobs.",
+						"Mobs: /zombie /skeleton /creeper /spider /cow /pig /sheep /chicken /husk /stray /zombie_villager /villager /witch /drowned /squid /cod /salmon [count], /door, /breaker, /cure, /lightning, /charged, /xp, /kit, /babies, /variants, /hive, /eggs, /patrol, /raid [wave], /jockey, /food, /night, /day, /spawning, /difficulty, /mode, /heal, /count, /clearmobs.",
 					)
 					.color(TextColor::Aqua),
 				);

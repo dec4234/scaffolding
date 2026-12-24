@@ -12,6 +12,11 @@
 //!   or more. The raiders of each wave (vanilla `RaiderType`) come about 32 blocks from the
 //!   center, with a horn sound, and walk to the center; the first one is a captain. The boss bar
 //!   shows the health of the wave. 300 ticks after a wave ends, the next one comes.
+//! - A ravager of the wave of the normal wave count (5) carries a pillager; in the waves from the
+//!   hard wave count (7), the first ravager carries an evoker and the others a vindicator
+//!   (vanilla `Raid.spawnGroup`). The rider is a raider of the wave, and it attacks from its seat.
+//! - A witch of a raid throws a potion at a hurt raider near it now and then: healing for a raider
+//!   with 4 health or less, else regeneration (vanilla `NearestHealableRaiderTargetGoal`).
 //! - The raid is won when the last wave dies: the players of the raid get Hero of the Village
 //!   for 40 minutes (the level of the omen). It is lost when no villager is near the center (the
 //!   raiders celebrate), and it stops after 48000 ticks. Peaceful has no raids.
@@ -343,6 +348,19 @@ pub fn wave_raiders(wave: u32, difficulty: Difficulty, random: &mut Random) -> V
 	out
 }
 
+/// The rider of a ravager of a wave (vanilla `Raid.spawnGroup`): a pillager in the wave of the
+/// normal wave count (5), and from the wave of the hard wave count (7) an evoker on the first
+/// ravager and a vindicator on the others. `index` counts the ravagers of the wave from 0.
+pub fn ravager_rider(wave: u32, index: u32) -> Option<MobKind> {
+	if wave == waves_for(Difficulty::Normal) {
+		Some(MobKind::Pillager)
+	} else if wave >= waves_for(Difficulty::Hard) {
+		Some(if index == 0 { MobKind::Evoker } else { MobKind::Vindicator })
+	} else {
+		None
+	}
+}
+
 fn spawn_wave(ctx: &mut GameContext, raid: &mut Raid) {
 	raid.wave += 1;
 	let mut random = Random::new(ctx.tick ^ (raid.id as u64) << 20 ^ raid.center.x as u64);
@@ -361,6 +379,7 @@ fn spawn_wave(ctx: &mut GameContext, raid: &mut Raid) {
 	}
 	let Some(at) = at else { return };
 	let mut health = 0.0;
+	let mut ravagers = 0;
 	for (i, kind) in kinds.into_iter().enumerate() {
 		let p = Vec3::new(at.x + random.spread(2) as f64, at.y, at.z + random.spread(2) as f64);
 		let mut e = super::create(kind, p);
@@ -372,8 +391,23 @@ fn spawn_wave(ctx: &mut GameContext, raid: &mut Raid) {
 			illagers::make_captain(&mut e);
 		}
 		health += e.health().map_or(0.0, |h| h.max());
-		if let Some(id) = ctx.spawn_entity(raid.instance, e) {
-			raid.raiders.push(id);
+		let Some(id) = ctx.spawn_entity(raid.instance, e) else { continue };
+		raid.raiders.push(id);
+		if kind != MobKind::Ravager {
+			continue;
+		}
+		let rider = ravager_rider(raid.wave, ravagers);
+		ravagers += 1;
+		let Some(rider) = rider else { continue };
+		let mut r = super::create(rider, p);
+		if let Some(s) = r.get_mut::<MobState>() {
+			s.raid = Some(raid.id);
+			s.persistent = true;
+		}
+		health += r.health().map_or(0.0, |h| h.max());
+		if let Some(rid) = ctx.spawn_entity(raid.instance, r) {
+			raid.raiders.push(rid);
+			ctx.mount(id, rid);
 		}
 	}
 	raid.wave_health = health;

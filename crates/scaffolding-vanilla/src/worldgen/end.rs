@@ -421,6 +421,10 @@ impl TerrainSource for EndGenerator {
 }
 
 impl ChunkGenerator for EndGenerator {
+	fn sample_biome(&self, x: i32, y: i32, z: i32) -> Option<&'static str> {
+		Some(StructureSource::noise_biome(self, x >> 2, y >> 2, z >> 2))
+	}
+
 	fn locate_biome(&self, names: &[&str], origin: [i32; 3]) -> Option<(&'static str, [i32; 3])> {
 		super::biome_search::locate(names, self.possible_biomes(), origin, self.level_min_y(), self.level_max_y() + 1, |x, y, z| self.noise_biome(x, y, z))
 	}

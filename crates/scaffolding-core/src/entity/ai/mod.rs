@@ -772,7 +772,12 @@ impl AiBehavior {
 impl EntityBehavior for AiBehavior {
 	fn tick(&mut self, ctx: &mut GameContext, entity: EntityId) {
 		let Some(e) = ctx.entities.get(entity) else { return };
-		let (instance, riding) = (e.instance(), e.vehicle().is_some());
+		let (instance, vehicle) = (e.instance(), e.vehicle());
+		let riding = vehicle.is_some();
+		// A mob that rides a living entity (a pillager on a ravager) keeps its move goals, so that
+		// it attacks from its seat, but the vehicle does the walking. Other riders (a boat, a
+		// minecart) keep no move goals.
+		let on_mount = matches!(vehicle, Some(EntityRef::Entity(v)) if ctx.entities.get(v).is_some_and(|v| v.entity_type().is_living()));
 		// A target that left, died or went to another instance is not a target.
 		if let Some(target) = self.mob.target
 			&& (!ctx.position_of(target).is_some_and(|(i, _)| i == instance) || ctx.health(target).is_some_and(|h| h.is_dead()))
@@ -780,7 +785,9 @@ impl EntityBehavior for AiBehavior {
 			fire_target_change(ctx, entity, Some(target), None, TargetReason::TargetLost);
 			self.mob.target = None;
 		}
-		self.goals.set_disabled(if riding {
+		self.goals.set_disabled(if on_mount {
+			GoalFlags::JUMP
+		} else if riding {
 			GoalFlags::MOVE | GoalFlags::JUMP
 		} else {
 			GoalFlags::NONE
@@ -795,6 +802,10 @@ impl EntityBehavior for AiBehavior {
 		self.goals.tick(&mut ai);
 		if !riding {
 			self.mob.tick_controls(ctx, entity);
+		} else if on_mount {
+			// The rider does not walk: its paths end at once, and only its head turns.
+			self.mob.navigator.stop();
+			self.mob.look_control.tick(ctx, entity, false, false);
 		}
 	}
 

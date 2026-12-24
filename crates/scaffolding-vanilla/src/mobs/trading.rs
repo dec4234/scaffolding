@@ -6,6 +6,14 @@
 //! (`Offers`), the same as vanilla. A trade with a villager type condition (a cartographer map)
 //! is only for villagers of those types.
 //!
+//! An explorer map trade (the `exploration_map` modifier of a cartographer) searches for the
+//! nearest structure of its tag within its search radius from the villager, on a worker thread
+//! (`/locate` does the same search). The trade comes when the search ends: the map shows the
+//! area of the structure at scale 2, with its icon and the vanilla biome preview (`MapsPlugin`
+//! must be enabled). If no structure is found, the trade is dropped, as vanilla does. A search
+//! that has not ended when the server stops is lost with its trade, and vanilla's
+//! `skip_existing_chunks` (skip structures that were explored) is not used.
+//!
 //! - A click on a villager with a profession (not a nitwit) or on a wandering trader opens the
 //!   merchant window (`MenuKind::Merchant`). A villager with no profession shakes its head.
 //! - The prices change with the demand of each trade (vanilla `getCostA`), with the reputation
@@ -176,6 +184,46 @@ pub struct Offer {
 	pub demand: i32,
 	/// The price change for the player that trades now (reputation and Hero of the Village).
 	pub special_price: i32,
+	/// The structure search of an explorer map trade that has no map yet (not saved).
+	pub map: Option<ExplorationMap>,
+}
+
+/// The `exploration_map` modifier of a trade (vanilla `ExplorationMapFunction`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplorationMap {
+	/// A structure tag (`#minecraft:on_jungle_pyramid_maps`) or a structure.
+	pub destination: String,
+	/// The map decoration type of the structure icon (`minecraft:jungle_temple`).
+	pub decoration: String,
+	/// The scale of the map (vanilla default 2).
+	pub zoom: u8,
+	/// The search radius in chunks (vanilla default 50).
+	pub search_radius: i32,
+}
+
+impl ExplorationMap {
+	fn from_modifier(m: &Value) -> Self {
+		Self {
+			destination: m.get("destination").and_then(Value::as_str).unwrap_or("#minecraft:on_treasure_maps").to_string(),
+			decoration: m.get("decoration").and_then(Value::as_str).unwrap_or("minecraft:mansion").to_string(),
+			zoom: m.get("zoom").and_then(Value::as_u64).unwrap_or(2).min(4) as u8,
+			search_radius: m.get("search_radius").and_then(Value::as_i64).unwrap_or(50).clamp(0, 1000) as i32,
+		}
+	}
+
+	/// The structure IDs of the destination.
+	fn structures(&self) -> Vec<&'static str> {
+		#[cfg(feature = "world-generation")]
+		{
+			use crate::worldgen::structure::data::{STRUCTURE_TAGS, STRUCTURES};
+			match self.destination.strip_prefix('#') {
+				Some(tag) => STRUCTURE_TAGS.iter().find(|(id, _)| *id == tag).map(|(_, names)| names.to_vec()).unwrap_or_default(),
+				None => STRUCTURES.iter().map(|d| d.name).filter(|n| *n == self.destination).collect(),
+			}
+		}
+		#[cfg(not(feature = "world-generation"))]
+		Vec::new()
+	}
 }
 
 impl Offer {
@@ -227,6 +275,7 @@ impl Offer {
 			},
 			demand: int("demand"),
 			special_price: 0,
+			map: None,
 		})
 	}
 
@@ -256,6 +305,9 @@ impl Offer {
 pub struct Offers {
 	pub offers: Vec<Offer>,
 	pub level: i32,
+	/// The explorer map trades that wait for their structure search (see the module
+	/// documentation). They are not saved.
+	pub pending: Vec<Offer>,
 }
 
 /// Save the offers into the mob NBT.
@@ -287,6 +339,7 @@ pub(crate) fn load_offers(entity: &mut Entity, nbt: &NbtCompound) {
 	entity.attach(Offers {
 		offers,
 		level,
+		pending: Vec::new(),
 	});
 }
 
@@ -430,8 +483,9 @@ fn apply_modifiers(def: &TradeDef, result: &mut ItemStack, random: &mut Random) 
 				let id = POTIONS[random.below(POTIONS.len() as u32) as usize];
 				*result = crate::potion::potion_item(result.name(), id)?.with_count(result.count());
 			}
-			// The checks of the vanilla data; the modifiers above give what they check.
-			"filtered" | "set_stew_effect" => {}
+			// The checks of the vanilla data; the modifiers above give what they check. An
+			// explorer map gets its map later (`Offer::map`).
+			"filtered" | "set_stew_effect" | "exploration_map" => {}
 			_ => return None,
 		}
 	}
@@ -449,6 +503,11 @@ pub fn make_offer(def: &TradeDef, random: &mut Random) -> Option<Offer> {
 		Some((id, count)) => Some(ItemStack::of(id)?.with_count(number(count, random).max(1))),
 		None => None,
 	};
+	let map = def
+		.modifiers
+		.iter()
+		.find(|m| m.get("type").and_then(Value::as_str).is_some_and(|t| t.trim_start_matches("minecraft:") == "exploration_map"))
+		.map(ExplorationMap::from_modifier);
 	Some(Offer {
 		cost_a,
 		cost_b,
@@ -459,6 +518,7 @@ pub fn make_offer(def: &TradeDef, random: &mut Random) -> Option<Offer> {
 		price_multiplier: def.reputation_discount,
 		demand: 0,
 		special_price: 0,
+		map,
 	})
 }
 
@@ -493,9 +553,11 @@ pub fn ensure_offers(entity: &mut Entity, random: &mut Random) -> bool {
 	let Some(s) = entity.get::<MobState>().cloned() else { return false };
 	if s.kind == MobKind::WanderingTrader {
 		if entity.get::<Offers>().is_none() {
+			let (pending, offers) = trader_offers(random).into_iter().partition(|o| o.map.is_some());
 			entity.attach(Offers {
-				offers: trader_offers(random),
+				offers,
 				level: 1,
+				pending,
 			});
 		}
 		return entity.get::<Offers>().is_some_and(|o| !o.offers.is_empty());
@@ -508,9 +570,15 @@ pub fn ensure_offers(entity: &mut Entity, random: &mut Random) -> bool {
 	let ty = VILLAGER_TYPES.get(s.variant as usize).copied();
 	while o.level < level(&s) {
 		o.level += 1;
-		o.offers.extend(pick(&format!("{profession}/level_{}", o.level), ty, random));
+		for offer in pick(&format!("{profession}/level_{}", o.level), ty, random) {
+			if offer.map.is_some() {
+				o.pending.push(offer);
+			} else {
+				o.offers.push(offer);
+			}
+		}
 	}
-	let has = !o.offers.is_empty();
+	let has = !o.offers.is_empty() || !o.pending.is_empty();
 	entity.attach(o);
 	has
 }
@@ -669,6 +737,7 @@ pub(crate) fn interact(ctx: &mut GameContext, merchant: EntityId, player: Player
 	}
 	let mut random = Random::new(ctx.tick ^ merchant_seed(ctx, merchant));
 	let has = ctx.entities.get_mut(merchant).is_some_and(|e| ensure_offers(e, &mut random));
+	search_maps(ctx, merchant);
 	if !has {
 		if let Some(e) = ctx.entities.get_mut(merchant) {
 			e.metadata_mut().set(super::villager::UNHAPPY, scaffolding_core::entity::meta::MetadataValue::VarInt(VarInt(40)));
@@ -706,12 +775,141 @@ pub(crate) fn interact(ctx: &mut GameContext, merchant: EntityId, player: Player
 			}
 			send_offers(ctx, player, merchant);
 		})
+		.on_button(move |ctx, player, button, menu| fill_payment(ctx, merchant, player, button as usize, menu))
 		.on_close(move |ctx, player, _| close(ctx, merchant, player));
 	ctx.resources.get_or_insert_with(Trading::default).with.push((merchant, player));
 	ctx.open_menu(player, menu);
 	send_offers(ctx, player, merchant);
 	ctx.play_sound_from(merchant, &Sound::new(if s.kind == MobKind::Villager { "minecraft:entity.villager.trade" } else { "minecraft:entity.wandering_trader.trade" }));
 	true
+}
+
+/// The player selected a trade (vanilla `MerchantMenu.tryMoveItems`): the payment slots go back
+/// into the player inventory, then the items of the costs of the trade come from the inventory
+/// into the empty payment slots, up to a full stack each. If an item does not fit back, the slots
+/// stay as they are.
+fn fill_payment(ctx: &mut GameContext, merchant: EntityId, player: PlayerId, index: usize, menu: &mut Menu) {
+	use scaffolding_core::inventory::slot;
+	let Some(offer) = ctx.entities.get(merchant).and_then(|e| e.get::<Offers>()).and_then(|o| o.offers.get(index)).cloned() else { return };
+	let Some(p) = ctx.players.get_mut(player) else { return };
+	let inventory = p.inventory_mut();
+	// The main slots and the hotbar, in the order of the vanilla merchant menu.
+	let storage: Vec<usize> = slot::MAIN.chain(slot::HOTBAR).collect();
+	for payment in 0..2 {
+		let Some(item) = menu.get(payment).cloned() else { continue };
+		let max = item.max_stack_size();
+		let mut left = item.count();
+		// Onto similar stacks first, then into empty slots, from the end (vanilla `moveItemStackTo`).
+		for i in storage.iter().rev().copied() {
+			if left <= 0 {
+				break;
+			}
+			if let Some(existing) = inventory.get(i).filter(|e| e.is_similar(&item) && e.count() < max) {
+				let n = (max - existing.count()).min(left);
+				inventory.set(i, existing.copy_with_count(existing.count() + n));
+				left -= n;
+			}
+		}
+		if left > 0
+			&& let Some(i) = storage.iter().rev().copied().find(|i| inventory.get(*i).is_none())
+		{
+			inventory.set(i, item.copy_with_count(left));
+			left = 0;
+		}
+		if left > 0 {
+			menu.set(payment, item.copy_with_count(left));
+			return;
+		}
+		menu.set(payment, None);
+	}
+	let costs = [Some(&offer.cost_a), offer.cost_b.as_ref()];
+	for (payment, cost) in costs.into_iter().enumerate() {
+		let Some(cost) = cost else { continue };
+		for i in storage.iter().copied() {
+			let Some(stack) = inventory.get(i).filter(|s| s.item() == cost.item()).cloned() else { continue };
+			let current = menu.get(payment).cloned();
+			if current.as_ref().is_some_and(|c| !c.is_similar(&stack)) {
+				continue;
+			}
+			let have = current.as_ref().map_or(0, ItemStack::count);
+			let max = stack.max_stack_size();
+			let n = (max - have).min(stack.count());
+			if n <= 0 {
+				break;
+			}
+			menu.set(payment, stack.copy_with_count(have + n));
+			if stack.count() > n {
+				inventory.set(i, stack.copy_with_count(stack.count() - n));
+			} else {
+				inventory.set(i, None);
+			}
+			if have + n >= max {
+				break;
+			}
+		}
+	}
+}
+
+/// Start the structure searches of the explorer map trades of a merchant that wait for one.
+fn search_maps(ctx: &mut GameContext, merchant: EntityId) {
+	let Some(jobs) = ctx.entities.get_mut(merchant).and_then(|e| e.get_mut::<Offers>()).map(|o| std::mem::take(&mut o.pending)) else { return };
+	let Some(e) = ctx.entities.get(merchant) else { return };
+	let (instance, p) = (e.instance(), e.position());
+	let Some((generator, loader)) = ctx.instances.get(instance).map(|w| (w.generator(), w.loader())) else { return };
+	let origin = [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
+	for offer in jobs {
+		let Some(map) = offer.map.clone() else { continue };
+		let (generator, loader) = (generator.clone(), loader.clone());
+		let names = map.structures();
+		let radius = map.search_radius;
+		let zoom = map.zoom;
+		let search = move || -> Option<([i32; 3], Vec<bool>)> {
+			if names.is_empty() {
+				return None;
+			}
+			let hit = match generator.locate_structure(&names, origin, loader.as_deref()) {
+				Ok(hit) => hit?,
+				Err(e) => {
+					log::warn!("The structure search of an explorer map failed: {e:#}");
+					return None;
+				}
+			};
+			let [x, y, z] = hit.position;
+			// The search radius is in chunks (vanilla `findNearestMapStructure`).
+			let limit = (radius as i64 + 1) * 16;
+			if (x as i64 - origin[0] as i64).abs() > limit || (z as i64 - origin[2] as i64).abs() > limit {
+				return None;
+			}
+			let (cx, cz) = crate::maps::WorldMap::center(x, z, zoom);
+			Some(([x, y, z], crate::maps::biome_water(generator.as_ref(), cx, cz, zoom)))
+		};
+		match tokio::runtime::Handle::try_current() {
+			Ok(runtime) => {
+				let task = runtime.spawn_blocking(search);
+				ctx.scheduler.spawn_async_then(task, move |ctx, result| finish_map(ctx, merchant, instance, offer, result.ok().flatten()));
+			}
+			Err(_) => {
+				let result = search();
+				finish_map(ctx, merchant, instance, offer, result);
+			}
+		}
+	}
+}
+
+/// A structure search of an explorer map trade ended: the trade gets its map, or is dropped.
+fn finish_map(ctx: &mut GameContext, merchant: EntityId, instance: scaffolding_core::InstanceId, mut offer: Offer, found: Option<([i32; 3], Vec<bool>)>) {
+	let Some(map) = offer.map.take() else { return };
+	let Some(([x, _, z], water)) = found else { return };
+	if ctx.entities.get(merchant).is_none_or(|e| e.instance() != instance) {
+		return;
+	}
+	let icon = crate::maps::decoration_icon(&map.decoration).unwrap_or(scaffolding_core::ui::MapIconType::Mansion);
+	let Some(id) = crate::maps::VanillaMaps::create_explorer(ctx, instance, x, z, map.zoom, icon, &water) else { return };
+	use scaffolding_core::sandstone::protocol::game::player::inventory::components::StructuredComponent;
+	offer.result = offer.result.with_component(StructuredComponent::MapId(VarInt(id.0)));
+	if let Some(o) = ctx.entities.get_mut(merchant).and_then(|e| e.get_mut::<Offers>()) {
+		o.offers.push(offer);
+	}
 }
 
 fn merchant_seed(ctx: &GameContext, merchant: EntityId) -> u64 {

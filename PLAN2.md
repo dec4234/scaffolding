@@ -5,11 +5,6 @@ See [PLAN.md](PLAN.md) for completed work. Start with tests and CI (24), then mi
 Keep game state on the game loop and use typed events, IDs, and attachments. Put vanilla mechanics in
 `scaffolding-vanilla` and optional gameplay in feature-gated crates. Show each milestone in an example or testbed.
 
-## 15: Mobs (follow-ups)
-
-- Let raiders ride ravagers, and let raid witches heal raiders.
-- Add exploration map trades, Select Trade slot filling, and villager item pickup.
-
 ## 16: World generation
 
 - Make feature placement independent of chunk request order and worker count.

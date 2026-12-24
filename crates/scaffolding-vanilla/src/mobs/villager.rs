@@ -13,6 +13,11 @@
 //! - `Work`: it walks to its job site and stays near it; a farmer harvests and plants the ripe
 //!   crops near it.
 //! - `Meet`: it walks around near the bell.
+//! - It picks up the food on the ground near it (vanilla `Villager.wantsToPickUp`): bread (4
+//!   food), carrots, potatoes and beetroots (1 food each), and a farmer picks up wheat too (3
+//!   wheat make 1 bread). It walks to such an item within 4 blocks (`GoToWantedItem`), up to 64
+//!   food. Seeds and bone meal stay on the ground: villagers have no inventory here. With
+//!   `MobRules::mob_griefing` off, villagers pick up nothing.
 //! - It runs from zombies and illagers, and panics when it takes damage. When three or more
 //!   villagers near each other see a zombie and no iron golem is near, they make an iron golem
 //!   (vanilla `Villager.spawnGolemIfNeeded`), at most once in 600 ticks.
@@ -208,6 +213,7 @@ pub(crate) fn goals(kind: MobKind, ai: AiBehavior) -> AiBehavior {
 			.goal(1, Flee::new(hostiles, 8.0, 0.6, 0.7))
 			.goal(2, super::goals::Panic::new(0.7))
 			.goal(2, Sleep::default())
+			.goal(2, GoToWantedItem::default())
 			.goal(3, CloseDoors::new())
 			.goal(3, Work::default())
 			.goal(4, Meet::default())
@@ -274,6 +280,138 @@ pub(crate) fn tick(ai: &mut Ai, s: &MobState) {
 		}
 	} else if ai.random().below(100) == 0 {
 		summon_golem(ai);
+	}
+	pick_up_items(ai);
+}
+
+/// The most food that a villager keeps.
+pub const MAX_FOOD: i32 = 64;
+
+/// The number of items of a stack that a villager takes now (vanilla `Villager.wantsToPickUp`,
+/// with the food points of `Villager.FOOD_POINTS`), or 0 if it does not want them.
+pub fn wanted_count(s: &MobState, item: &str, count: i32) -> i32 {
+	if s.kind != MobKind::Villager {
+		return 0;
+	}
+	let room = (MAX_FOOD - s.food).max(0);
+	let n = match item.trim_start_matches("minecraft:") {
+		"bread" => room / 4,
+		"carrot" | "potato" | "beetroot" => room,
+		// A farmer makes bread from 3 wheat at once.
+		"wheat" if s.profession == FARMER => ((room / 4) * 3 - s.wheat).max(0),
+		_ => 0,
+	};
+	n.min(count).max(0)
+}
+
+/// The villager takes the items: food, or wheat that makes bread.
+fn take_items(s: &mut MobState, item: &str, count: i32) {
+	match item.trim_start_matches("minecraft:") {
+		"bread" => s.food += 4 * count,
+		"wheat" => {
+			s.wheat += count;
+			while s.wheat >= 3 && s.food + 4 <= MAX_FOOD {
+				s.wheat -= 3;
+				s.food += 4;
+			}
+		}
+		_ => s.food += count,
+	}
+	s.food = s.food.min(MAX_FOOD);
+}
+
+/// The items on the ground that a villager wants and that `near` accepts: the item entity, its
+/// position and the count that the villager takes. Items with a pickup delay are not wanted.
+fn wanted_items(ai: &Ai, s: &MobState, near: impl Fn(&scaffolding_core::Entity) -> bool) -> Vec<(EntityId, Vec3, i32)> {
+	ai.ctx
+		.entities
+		.in_instance(ai.instance())
+		.filter_map(|(id, e)| {
+			let item = e.dropped_item().filter(|d| d.pickup_delay() == 0)?;
+			let n = wanted_count(s, item.stack().name(), item.stack().count());
+			(n > 0 && !e.is_dead() && near(e)).then(|| (id, e.position(), n))
+		})
+		.collect()
+}
+
+/// A villager picks up the wanted items that touch its box made larger by 1 to the sides
+/// (vanilla `Mob.aiStep` with the pickup reach of a villager).
+fn pick_up_items(ai: &mut Ai) {
+	if !super::MobRules::get(ai.ctx).mob_griefing {
+		return;
+	}
+	let Some(s) = state(ai) else { return };
+	let Some(reach) = ai.ctx.entities.get(ai.entity).map(|e| e.bounding_box().inflate(1.0, 0.0, 1.0)) else { return };
+	for (item, _, n) in wanted_items(ai, &s, |e| reach.intersects(&e.bounding_box())) {
+		let Some(s) = state(ai) else { return };
+		let Some(name) = ai.ctx.entities.get(item).and_then(|e| e.dropped_item()).map(|d| d.stack().name().to_string()) else { continue };
+		let n = wanted_count(&s, &name, n);
+		if n <= 0 {
+			continue;
+		}
+		let Some(taken) = ai.ctx.collect_item(ai.entity, item, n) else { continue };
+		if let Some(st) = state_mut(ai) {
+			take_items(st, &name, taken.count());
+		}
+	}
+}
+
+/// A villager walks to a wanted item within 4 blocks (vanilla `GoToWantedItem`), at 0.5 times
+/// its speed, for up to 100 ticks. It checks for items each 10 ticks.
+#[derive(Debug, Default)]
+pub struct GoToWantedItem {
+	item: Option<EntityId>,
+	ticks: u32,
+	wait: u32,
+}
+
+impl Goal for GoToWantedItem {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::MOVE
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		if self.wait > 0 {
+			self.wait -= 1;
+			return false;
+		}
+		self.wait = 10;
+		let Some(s) = state(ai) else { return false };
+		if s.sleeping || !super::MobRules::get(ai.ctx).mob_griefing {
+			return false;
+		}
+		let p = ai.position();
+		let distance = |q: Vec3| (q.x - p.x).powi(2) + (q.y - p.y).powi(2) + (q.z - p.z).powi(2);
+		self.item = wanted_items(ai, &s, |e| distance(e.position()) <= 16.0).into_iter().min_by(|a, b| distance(a.1).total_cmp(&distance(b.1))).map(|(id, _, _)| id);
+		self.item.is_some()
+	}
+
+	fn can_continue(&mut self, ai: &mut Ai) -> bool {
+		let p = ai.position();
+		self.ticks < 100
+			&& self
+				.item
+				.and_then(|id| ai.ctx.entities.get(id))
+				.is_some_and(|e| e.dropped_item().is_some() && (e.position().x - p.x).powi(2) + (e.position().z - p.z).powi(2) <= 36.0)
+	}
+
+	fn start(&mut self, _ai: &mut Ai) {
+		self.ticks = 0;
+	}
+
+	fn tick(&mut self, ai: &mut Ai) {
+		self.ticks += 1;
+		if !self.ticks.is_multiple_of(10) && !ai.mob.navigator.is_done() {
+			return;
+		}
+		if let Some(at) = self.item.and_then(|id| ai.ctx.entities.get(id)).map(|e| e.position()) {
+			ai.walk_to(at, 0.5);
+		}
+	}
+
+	fn stop(&mut self, ai: &mut Ai) {
+		self.item = None;
+		ai.stop_walking();
 	}
 }
 

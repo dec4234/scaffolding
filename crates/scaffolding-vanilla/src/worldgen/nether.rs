@@ -356,6 +356,10 @@ fn standing_y(chunk: &Chunk, x: u8, z: u8) -> Option<i32> {
 const SPAWN_SEARCH_CHUNKS: i32 = 4;
 
 impl ChunkGenerator for NetherGenerator {
+	fn sample_biome(&self, x: i32, y: i32, z: i32) -> Option<&'static str> {
+		Some(StructureSource::noise_biome(self, x >> 2, y >> 2, z >> 2))
+	}
+
 	fn locate_biome(&self, names: &[&str], origin: [i32; 3]) -> Option<(&'static str, [i32; 3])> {
 		let (min_y, max_y) = (self.dimension.min_y, self.dimension.min_y + self.dimension.height);
 		super::biome_search::locate(names, self.biomes.possible_biomes(), origin, min_y, max_y, self.biomes.locate_sampler())

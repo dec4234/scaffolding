@@ -239,22 +239,39 @@ impl GameContext {
 		if taken <= 0 {
 			return;
 		}
-		let collector = player.entity_id();
+		self.collect_item(player_id, item_id, taken);
+	}
 
-		let entity = self.entities.get_mut(item_id).expect("checked");
+	/// Take up to `count` items from an item entity for a collector, for example a mob that
+	/// picks up an item: the viewers see the items fly to the collector (Pickup Item), and the
+	/// item entity gets smaller or goes away. Returns the items taken, or `None` if `item` is not
+	/// an item entity or the collector does not exist. No event fires and the pickup delay is
+	/// not checked: the caller decides if the collector may take the items.
+	pub fn collect_item(&mut self, collector: impl Into<EntityRef>, item: EntityId, count: i32) -> Option<ItemStack> {
+		let collector = match collector.into() {
+			EntityRef::Player(id) => self.players.get(id)?.entity_id(),
+			EntityRef::Entity(id) => self.entities.get(id)?.network_id(),
+		};
+		let entity = self.entities.get(item)?;
+		let stack = entity.dropped.as_deref()?.stack.clone();
+		let taken = count.min(stack.count());
+		if taken <= 0 {
+			return None;
+		}
 		let collected = entity.network_id();
 		let packet = Packet::PickupItem(PickupItemPacket::new(VarInt(collected), VarInt(collector), VarInt(taken)));
-		let target = EntityRef::Entity(item_id);
+		let target = EntityRef::Entity(item);
 		for viewer in self.players.values().filter(|p| p.visible.contains_key(&target)) {
 			viewer.connection.send(packet.clone());
 		}
 		if taken >= stack.count() {
-			self.remove_entity(item_id);
-		} else {
+			self.remove_entity(item);
+		} else if let Some(entity) = self.entities.get_mut(item) {
 			entity.set_item_stack(stack.copy_with_count(stack.count() - taken));
 			// The pickup packet shrinks the client's stack even if its render tier stays the same.
 			entity.metadata_mut().resend(ITEM_INDEX);
 		}
+		Some(stack.copy_with_count(taken))
 	}
 }
 

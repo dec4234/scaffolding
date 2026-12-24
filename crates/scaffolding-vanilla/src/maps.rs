@@ -26,6 +26,7 @@ use sandstone::protocol_types::datatypes::nbt::{NbtByteArray, NbtCompound, NbtLi
 use scaffolding_core::event::{InstanceSave, ItemUse, ServerTick};
 use scaffolding_core::instance::block::{block_info, block_name, is_air, is_fluid};
 use scaffolding_core::instance::dimension::{DimensionKey, DimensionType};
+use scaffolding_core::instance::generator::ChunkGenerator;
 use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::ui::{MapCanvas, MapColor, MapData, MapIcon, MapIconType, MapId, MapShade, Sound, SoundCategory};
 use scaffolding_core::{Chunk, ChunkPos, GameContext, Hand, InstanceId, PlayerId, Plugin, Priority, Vec3};
@@ -90,6 +91,18 @@ pub struct WorldMap {
 	pub tracking_position: bool,
 	/// True if a far player shows as a small circle at the edge (vanilla: explorer maps).
 	pub unlimited_tracking: bool,
+	/// The icons at fixed blocks, for example the structure of an explorer map (vanilla keeps
+	/// them in the `map_decorations` component of the item). They are saved in the map file as
+	/// `targets`, which vanilla does not read.
+	pub targets: Vec<MapTarget>,
+}
+
+/// An icon at a fixed block of a map (vanilla `MapItemSavedData.addTargetDecoration`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapTarget {
+	pub kind: MapIconType,
+	pub x: i32,
+	pub z: i32,
 }
 
 impl WorldMap {
@@ -146,10 +159,31 @@ impl VanillaMaps {
 				center_z,
 				tracking_position: true,
 				unlimited_tracking: false,
+				targets: Vec::new(),
 			},
 		);
 		maps.unsaved.insert(id);
 		maps.new_maps = true;
+		Some(id)
+	}
+
+	/// Make an explorer map (vanilla `ExplorationMapFunction`): a map at `scale` that contains
+	/// the block `x`, `z`, with the player icons (also far players, as small circles), the icon
+	/// `icon` at the block, and the biome preview of `water` (see `biome_water`; empty for none).
+	/// Returns `None` if `MapsPlugin` is not enabled or the instance does not exist.
+	pub fn create_explorer(ctx: &mut GameContext, instance: InstanceId, x: i32, z: i32, scale: u8, icon: MapIconType, water: &[bool]) -> Option<MapId> {
+		let id = Self::create(ctx, instance, x, z, scale)?;
+		if let Some(world) = ctx.resources.get_mut::<VanillaMaps>().and_then(|m| m.maps.get_mut(&id)) {
+			world.unlimited_tracking = true;
+			world.targets.push(MapTarget {
+				kind: icon,
+				x,
+				z,
+			});
+		}
+		if let Some(map) = ctx.maps.get_mut(id) {
+			map.edit(|canvas| draw_biome_preview(canvas, water));
+		}
 		Some(id)
 	}
 
@@ -207,6 +241,144 @@ fn data_int(root: &NbtCompound, name: &str) -> Option<i32> {
 	}
 }
 
+/// The targets of a map file (see `WorldMap::targets`).
+fn read_targets(data: &NbtCompound) -> Vec<MapTarget> {
+	let Some(NbtTag::List(list)) = data.get("targets") else { return Vec::new() };
+	list.list
+		.iter()
+		.filter_map(|t| {
+			let NbtTag::Compound(c) = t else { return None };
+			let int = |name: &str| match c.get(name) {
+				Some(NbtTag::Int(v)) => Some(*v),
+				_ => None,
+			};
+			Some(MapTarget {
+				kind: icon_type(int("type")?)?,
+				x: int("x")?,
+				z: int("z")?,
+			})
+		})
+		.collect()
+}
+
+/// The icon type of a protocol ID.
+fn icon_type(id: i32) -> Option<MapIconType> {
+	use MapIconType::*;
+	const ALL: [MapIconType; 35] = [
+		WhiteArrow, GreenArrow, RedArrow, BlueArrow, WhiteCross, RedPointer, WhiteCircle, SmallWhiteCircle, Mansion, Monument, WhiteBanner, OrangeBanner, MagentaBanner, LightBlueBanner, YellowBanner,
+		LimeBanner, PinkBanner, GrayBanner, LightGrayBanner, CyanBanner, PurpleBanner, BlueBanner, BrownBanner, GreenBanner, RedBanner, BlackBanner, TreasureMarker, DesertVillage, PlainsVillage,
+		SavannaVillage, SnowyVillage, TaigaVillage, JungleTemple, SwampHut, TrialChambers,
+	];
+	ALL.get(usize::try_from(id).ok()?).copied().filter(|k| *k as i32 == id)
+}
+
+/// The icon of a vanilla map decoration type (`minecraft:jungle_temple`), for explorer maps.
+pub fn decoration_icon(name: &str) -> Option<MapIconType> {
+	Some(match name.trim_start_matches("minecraft:") {
+		"mansion" => MapIconType::Mansion,
+		"monument" => MapIconType::Monument,
+		"red_x" => MapIconType::TreasureMarker,
+		"village_desert" => MapIconType::DesertVillage,
+		"village_plains" => MapIconType::PlainsVillage,
+		"village_savanna" => MapIconType::SavannaVillage,
+		"village_snowy" => MapIconType::SnowyVillage,
+		"village_taiga" => MapIconType::TaigaVillage,
+		"jungle_temple" => MapIconType::JungleTemple,
+		"swamp_hut" => MapIconType::SwampHut,
+		"trial_chambers" => MapIconType::TrialChambers,
+		"target_x" => MapIconType::WhiteCross,
+		"target_point" => MapIconType::RedPointer,
+		_ => return None,
+	})
+}
+
+/// The biomes that a vanilla explorer map shows as water (`#minecraft:water_on_map_outlines`).
+fn is_water_on_map(biome: &str) -> bool {
+	use sandstone::protocol::game::info::registry::vanilla_registries::VANILLA_TAGS;
+	use sandstone::protocol::game::world::anvil::vanilla_biomes;
+	static WATER: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+	WATER
+		.get_or_init(|| {
+			let biomes = vanilla_biomes();
+			VANILLA_TAGS
+				.iter()
+				.filter(|(registry, _)| *registry == "minecraft:worldgen/biome")
+				.flat_map(|(_, tags)| tags.iter())
+				.filter(|(tag, _)| *tag == "minecraft:water_on_map_outlines")
+				.flat_map(|(_, ids)| ids.iter().filter_map(|i| biomes.get(*i as usize).copied()))
+				.collect()
+		})
+		.contains(&biome)
+}
+
+/// The water of the biome preview of an explorer map (vanilla `MapItem.renderBiomePreviewMap`):
+/// for each pixel (`z * 128 + x`), true if the biome of the biome source at Y 0 is water. Empty
+/// if the generator has no biome source. It samples 16384 biomes, so call it on a worker thread.
+pub fn biome_water(generator: &dyn ChunkGenerator, center_x: i32, center_z: i32, scale: u8) -> Vec<bool> {
+	let size = 1 << scale.min(scaffolding_core::ui::map::MAX_MAP_SCALE);
+	let (left, top) = (center_x / size - 64, center_z / size - 64);
+	if generator.sample_biome(left * size, 0, top * size).is_none() {
+		return Vec::new();
+	}
+	let mut water = vec![false; 128 * 128];
+	for z in 0..128 {
+		for x in 0..128 {
+			water[(z * 128 + x) as usize] = generator.sample_biome((left + x) * size, 0, (top + z) * size).is_some_and(is_water_on_map);
+		}
+	}
+	water
+}
+
+/// Draw the outlines of the water of `biome_water` (vanilla `MapItem.renderBiomePreviewMap`):
+/// orange water edges with stripes, and brown shores.
+pub fn draw_biome_preview(canvas: &mut MapCanvas, water: &[bool]) {
+	const ORANGE: u8 = 15;
+	const BROWN: u8 = 26;
+	if water.len() != 128 * 128 {
+		return;
+	}
+	let wet = |x: i32, z: i32| water[(z * 128 + x) as usize];
+	for x in 1..127 {
+		for z in 1..127 {
+			let mut near = 0;
+			for dx in -1..=1 {
+				for dz in -1..=1 {
+					if (dx != 0 || dz != 0) && wet(x + dx, z + dz) {
+						near += 1;
+					}
+				}
+			}
+			let mut shade = MapShade::Lowest;
+			let mut base = 0;
+			if wet(x, z) {
+				base = ORANGE;
+				if near > 7 && z % 2 == 0 {
+					shade = match (x + ((z as f32).sin() * 7.0) as i32) / 8 % 5 {
+						0 | 4 => MapShade::Low,
+						1 | 3 => MapShade::Normal,
+						2 => MapShade::High,
+						_ => MapShade::Lowest,
+					};
+				} else if near > 7 {
+					base = 0;
+				} else if near > 5 {
+					shade = MapShade::Normal;
+				} else if near > 1 {
+					shade = MapShade::Low;
+				}
+			} else if near > 0 {
+				base = BROWN;
+				shade = if near > 3 { MapShade::Normal } else { MapShade::Lowest };
+			}
+			if base != 0
+				&& let Some(color) = MapColor::new(base, shade)
+			{
+				canvas.set(x as usize, z as usize, color);
+			}
+		}
+	}
+}
+
 /// Read one vanilla map file.
 fn read_map(path: &Path) -> anyhow::Result<(WorldMap, MapData)> {
 	let root = read_nbt_file(path)?;
@@ -233,6 +405,7 @@ fn read_map(path: &Path) -> anyhow::Result<(WorldMap, MapData)> {
 		center_z: int("zCenter"),
 		tracking_position: byte("trackingPosition") != 0,
 		unlimited_tracking: byte("unlimitedTracking") != 0,
+		targets: read_targets(data),
 	};
 	let map = MapData::with_canvas(canvas).scale(byte("scale").clamp(0, 4) as u8).locked(byte("locked") != 0);
 	Ok((world, map))
@@ -249,6 +422,17 @@ fn map_nbt(world: &WorldMap, map: &MapData) -> NbtCompound {
 	data.add("trackingPosition", world.tracking_position as i8);
 	data.add("unlimitedTracking", world.unlimited_tracking as i8);
 	data.add("colors", NbtByteArray::new(map.canvas().as_bytes().iter().map(|b| *b as i8).collect()));
+	if !world.targets.is_empty() {
+		let mut targets = NbtList::new();
+		for t in &world.targets {
+			let mut c = NbtCompound::new_no_name();
+			c.add("type", t.kind as i32);
+			c.add("x", t.x);
+			c.add("z", t.z);
+			let _ = targets.add(c);
+		}
+		data.add("targets", targets);
+	}
 	data.add("banners", NbtList::new());
 	data.add("frames", NbtList::new());
 	let mut root = NbtCompound::new(Some(""));
@@ -369,7 +553,7 @@ fn tick(ctx: &mut GameContext, tick: u64) {
 	if tick.is_multiple_of(5) {
 		for (id, world) in &state.maps {
 			let Some(map) = ctx.maps.get(*id) else { continue };
-			let icons: Vec<MapIcon> = if world.tracking_position {
+			let mut icons: Vec<MapIcon> = if world.tracking_position {
 				carriers
 					.get(id)
 					.into_iter()
@@ -384,12 +568,27 @@ fn tick(ctx: &mut GameContext, tick: u64) {
 			} else {
 				Vec::new()
 			};
+			icons.extend(world.targets.iter().filter_map(|t| target_icon(world, map.map_scale(), t)));
 			if let Some(map) = ctx.maps.get_mut(*id) {
 				map.set_icons(icons);
 			}
 		}
 	}
 	ctx.resources.insert(state);
+}
+
+/// The icon of a target on a map (vanilla `addDecoration` with rotation 180), or `None` if the
+/// target is outside the map.
+fn target_icon(world: &WorldMap, scale: u8, target: &MapTarget) -> Option<MapIcon> {
+	let size = (1 << scale) as f32;
+	let fx = (target.x as f64 - world.center_x as f64) as f32 / size;
+	let fz = (target.z as f64 - world.center_z as f64) as f32 / size;
+	if !(-63.0..=63.0).contains(&fx) || !(-63.0..=63.0).contains(&fz) {
+		return None;
+	}
+	let x = ((fx * 2.0) as f64 + 0.5) as i32 as i8;
+	let z = ((fz * 2.0) as f64 + 0.5) as i32 as i8;
+	Some(MapIcon::new(target.kind, x, z).rotation(8))
 }
 
 /// True for a dimension with a ceiling (the nether), where vanilla maps show noise.
@@ -647,6 +846,7 @@ mod tests {
 			center_z: 0,
 			tracking_position: true,
 			unlimited_tracking: false,
+			targets: Vec::new(),
 		};
 		// 10 blocks east at scale 0: 20 half pixels. A yaw of 90 points west (rotation 4 is east).
 		let icon = player_icon(&world, 0, Vec3::new(10.0, 64.0, 0.0), 90.0, false, 0).unwrap();
@@ -747,6 +947,11 @@ mod tests {
 			center_z: -128,
 			tracking_position: true,
 			unlimited_tracking: false,
+			targets: vec![MapTarget {
+				kind: MapIconType::TrialChambers,
+				x: 140,
+				z: -100,
+			}],
 		};
 		let mut map = MapData::new().scale(2).locked(true);
 		map.set_pixel(3, 4, MapColor(6));
@@ -757,5 +962,62 @@ mod tests {
 		assert_eq!(read.canvas(), map.canvas());
 		assert_eq!((read.map_scale(), read.is_locked()), (2, true));
 		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	/// A generator with ocean west of x 0 and plains east of it, for the biome preview.
+	struct HalfOcean;
+
+	impl ChunkGenerator for HalfOcean {
+		fn generate(&self, _: ChunkPos, _: &mut Chunk) {}
+
+		fn surface_y(&self, _: i32, _: i32) -> i32 {
+			0
+		}
+
+		fn sample_biome(&self, x: i32, _: i32, _: i32) -> Option<&'static str> {
+			Some(if x < 0 { "minecraft:ocean" } else { "minecraft:plains" })
+		}
+	}
+
+	#[test]
+	fn explorer_maps_show_their_target_and_the_water() {
+		for id in 0..35 {
+			assert_eq!(icon_type(id).map(|k| k as i32), Some(id));
+		}
+		assert_eq!(icon_type(35), None);
+		assert_eq!(decoration_icon("minecraft:jungle_temple"), Some(MapIconType::JungleTemple));
+		assert_eq!(decoration_icon("minecraft:mansion"), Some(MapIconType::Mansion));
+		assert!(is_water_on_map("minecraft:ocean") && is_water_on_map("minecraft:river") && !is_water_on_map("minecraft:plains"));
+
+		// The biome preview: the map at scale 0 around 0, 0 has water in its west half.
+		let water = biome_water(&HalfOcean, 0, 0, 0);
+		assert_eq!(water.len(), 128 * 128);
+		assert!(water[64 * 128 + 10] && !water[64 * 128 + 100]);
+		let flat = FlatGenerator::new(&DimensionType::OVERWORLD, &[FlatLayer::new(BEDROCK, 1)], "minecraft:plains");
+		assert!(biome_water(&flat, 0, 0, 0).is_empty(), "no biome source");
+		let mut canvas = MapCanvas::new();
+		draw_biome_preview(&mut canvas, &water);
+		assert_eq!(canvas.get(63, 64).map(|c| c.base()), Some(15), "the edge of the water is orange");
+		assert_eq!(canvas.get(64, 64).map(|c| c.base()), Some(26), "the shore is brown");
+		assert!(canvas.get(100, 64).is_some_and(|c| c.is_none()), "land far from water stays empty");
+		assert!(canvas.get(10, 63).is_some_and(|c| c.is_none()), "the middle of the water has no color in odd rows");
+
+		let mut ctx = testing::context();
+		let dimension = DimensionType::OVERWORLD;
+		let instance = ctx.instances.add(Instance::new(dimension, flat));
+		MapsPlugin.on_enable(&mut ctx);
+		let id = VanillaMaps::create_explorer(&mut ctx, instance, 300, -40, 2, MapIconType::JungleTemple, &water).unwrap();
+		let world = VanillaMaps::get(&ctx).unwrap().world_map(id).unwrap().clone();
+		assert_eq!((world.center_x, world.center_z), (192, 192));
+		assert!(world.unlimited_tracking && world.tracking_position);
+		assert_eq!(ctx.maps.get(id).unwrap().map_scale(), 2);
+		assert_eq!(ctx.maps.get(id).unwrap().pixel(63, 64).map(|c| c.base()), Some(15), "the preview is drawn");
+		for _ in 0..5 {
+			testing::tick(&mut ctx);
+		}
+		let icons = ctx.maps.get(id).unwrap().icons().to_vec();
+		assert_eq!(icons.len(), 1);
+		// (300 - 192) / 4 = 27 pixels east, (-40 - 192) / 4 = -58 pixels north; two steps a pixel.
+		assert_eq!((icons[0].kind, icons[0].x, icons[0].z, icons[0].rotation), (MapIconType::JungleTemple, 54, -115, 8));
 	}
 }

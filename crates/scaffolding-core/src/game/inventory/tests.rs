@@ -699,3 +699,43 @@ fn a_menu_logic_filters_slots_and_runs_buttons_and_handlers() {
 	ctx.sync_inventories();
 	assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::SetContainerProperty(_))), 0);
 }
+
+/// A logic that takes buttons 0 to 2.
+struct ThreeButtons;
+
+impl crate::inventory::MenuLogic for ThreeButtons {
+	fn button(&mut self, _items: &mut [Option<ItemStack>], button: u32) -> bool {
+		button < 3
+	}
+
+	fn update(&mut self, items: &mut [Option<ItemStack>]) {
+		// The result: a copy of the input.
+		items[2] = items[0].clone();
+	}
+}
+
+#[test]
+fn a_button_handler_moves_items_from_the_inventory() {
+	let (mut ctx, player, _, _rx) = survival();
+	let pressed = Arc::new(std::sync::Mutex::new(Vec::new()));
+	let seen = pressed.clone();
+	let menu = Menu::new(MenuKind::Furnace, "Buttons").with_logic(ThreeButtons).on_button(move |ctx, player, button, menu| {
+		seen.lock().unwrap().push(button);
+		let item = ctx.players.get_mut(player).unwrap().inventory_mut().take(slot::MAIN.start);
+		menu.set(0, item);
+	});
+	ctx.open_menu(player, menu);
+	let window = ctx.players.get(player).unwrap().window.window_id;
+	ctx.players.get_mut(player).unwrap().inventory.set(slot::MAIN.start, stone(5));
+	ctx.handle_packet(player, Packet::ClickContainerButton(sandstone::protocol::packets::ClickContainerButtonPacket::new(VarInt(window as i32), VarInt(7))));
+	assert!(pressed.lock().unwrap().is_empty(), "the logic refused the button");
+	ctx.handle_packet(player, Packet::ClickContainerButton(sandstone::protocol::packets::ClickContainerButtonPacket::new(VarInt(window as i32), VarInt(1))));
+	assert_eq!(*pressed.lock().unwrap(), vec![1]);
+	let p = ctx.players.get(player).unwrap();
+	assert_eq!(p.menu().unwrap().get(0), Some(&stone(5)));
+	assert_eq!(p.menu().unwrap().get(2), Some(&stone(5)), "the logic sets the result after the handler");
+	assert!(p.inventory.get(slot::MAIN.start).is_none());
+	// The handler stays for the next button.
+	ctx.handle_packet(player, Packet::ClickContainerButton(sandstone::protocol::packets::ClickContainerButtonPacket::new(VarInt(window as i32), VarInt(2))));
+	assert_eq!(*pressed.lock().unwrap(), vec![1, 2]);
+}

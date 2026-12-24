@@ -307,3 +307,21 @@ fn moving_items_merge_each_two_ticks() {
 	ctx.tick_items();
 	assert_eq!((stack_of(&ctx, a), stack_of(&ctx, b)), (Some(3), None));
 }
+
+#[test]
+fn an_entity_collects_a_part_of_an_item() {
+	let (mut ctx, player, instance, mut rx) = survival();
+	let at = ctx.players.get(player).unwrap().position;
+	let item = ctx.spawn_item(instance, Vec3::new(at.x + 3.0, at.y, at.z), DroppedItem::new(stone(5)).with_pickup_delay(NO_PICKUP), Vec3::default()).unwrap();
+	let mob = ctx.spawn_entity(instance, Entity::new(crate::entity::EntityType::from_name("villager").unwrap(), Vec3::new(at.x + 3.0, at.y, at.z))).unwrap();
+	ctx.sync_entities();
+	packets(&mut rx);
+	// The caller decides: the pickup delay does not stop it.
+	assert_eq!(ctx.collect_item(mob, item, 2), Some(stone(2)));
+	assert_eq!(ctx.entities.get(item).unwrap().dropped_item().unwrap().stack(), &stone(3));
+	let collector = ctx.entities.get(mob).unwrap().network_id();
+	assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::PickupItem(p) if p.collector_entity_id.0 == collector && p.pickup_item_count.0 == 2)), 1);
+	assert_eq!(ctx.collect_item(mob, item, 10), Some(stone(3)), "at most the stack");
+	assert!(!ctx.entities.contains(item));
+	assert_eq!(ctx.collect_item(mob, mob, 1), None, "not an item entity");
+}
