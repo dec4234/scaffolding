@@ -9,7 +9,7 @@ use super::vegetation::{block, relative, set, with_waterlogged};
 use crate::worldgen::random::RandomSource;
 use sandstone::protocol::game::world::block_states::{AIR, SCULK, SCULK_SENSOR, SCULK_SHRIEKER, SCULK_VEIN, WATER};
 use sandstone::protocol::packets::packet_parts::block::BlockFace::{self, Top};
-use scaffolding_core::instance::block::{ALL_FACES, block_name, default_state, face_name, face_offset, is_air, opposite, property, with_property};
+use scaffolding_core::instance::block::{ALL_FACES, block_by_name, default_state, face_name, face_offset, is_air, opposite, with_property};
 use scaffolding_core::instance::placement::{is_face_sturdy, is_full_block};
 use std::sync::OnceLock;
 
@@ -125,8 +125,108 @@ impl Cursor {
 	}
 }
 
+/// Where the face properties of `minecraft:sculk_vein` are in its state IDs. A cursor tests and
+/// changes these faces very often, and the property functions compare strings each time.
+struct VeinLayout {
+	first: i32,
+	end: i32,
+	default: i32,
+	/// For each face in the order of `ALL_FACES`: the stride and the number of values of its
+	/// property, and the indexes of `true` and `false`.
+	faces: [Face; 6],
+}
+
+#[derive(Clone, Copy)]
+struct Face {
+	stride: i32,
+	len: i32,
+	on: i32,
+	off: i32,
+}
+
+impl VeinLayout {
+	fn get() -> &'static Self {
+		static LAYOUT: OnceLock<VeinLayout> = OnceLock::new();
+		LAYOUT.get_or_init(Self::new)
+	}
+
+	fn new() -> Self {
+		let unknown = Face {
+			stride: 1,
+			len: 1,
+			on: 1,
+			off: 1,
+		};
+		let empty = Self {
+			first: 0,
+			end: 0,
+			default: SCULK_VEIN,
+			faces: [unknown; 6],
+		};
+		let Some(info) = block_by_name("minecraft:sculk_vein") else { return empty };
+		let mut faces = [unknown; 6];
+		let mut stride = 1;
+		// The last property changes fastest.
+		for (name, values) in info.properties.iter().rev() {
+			let len = values.len() as i32;
+			if let Some(i) = ALL_FACES.iter().position(|&face| face_name(face) == *name) {
+				let index = |value: &str| values.iter().position(|v| *v == value).map(|i| i as i32);
+				let (Some(on), Some(off)) = (index("true"), index("false")) else { return empty };
+				faces[i] = Face {
+					stride,
+					len,
+					on,
+					off,
+				};
+			}
+			stride *= len;
+		}
+		Self {
+			first: info.first_id,
+			end: info.first_id + stride,
+			default: info.default_id,
+			faces,
+		}
+	}
+
+	fn contains(&self, state: i32) -> bool {
+		(self.first..self.end).contains(&state)
+	}
+
+	fn has_face(&self, state: i32, face: BlockFace) -> bool {
+		let f = self.faces[face_index(face)];
+		self.contains(state) && ((state - self.first) / f.stride) % f.len == f.on
+	}
+
+	/// The same vein state with one face changed. Another state does not change.
+	fn with_face(&self, state: i32, face: BlockFace, on: bool) -> i32 {
+		if !self.contains(state) {
+			return state;
+		}
+		let f = self.faces[face_index(face)];
+		let current = ((state - self.first) / f.stride) % f.len;
+		let target = if on {
+			f.on
+		} else {
+			f.off
+		};
+		state + (target - current) * f.stride
+	}
+}
+
+fn face_index(face: BlockFace) -> usize {
+	match face {
+		BlockFace::Bottom => 0,
+		BlockFace::Top => 1,
+		BlockFace::North => 2,
+		BlockFace::South => 3,
+		BlockFace::West => 4,
+		BlockFace::East => 5,
+	}
+}
+
 fn vein(state: i32) -> bool {
-	block_name(state) == Some("minecraft:sculk_vein")
+	VeinLayout::get().contains(state)
 }
 
 fn is_sculk_behaviour(state: i32) -> bool {
@@ -134,16 +234,20 @@ fn is_sculk_behaviour(state: i32) -> bool {
 }
 
 fn has_face(state: i32, face: BlockFace) -> bool {
-	property(state, face_name(face)) == Some("true")
+	VeinLayout::get().has_face(state, face)
 }
 
+fn with_face(state: i32, face: BlockFace, on: bool) -> i32 {
+	VeinLayout::get().with_face(state, face, on)
+}
+
+/// A water source block. `WATER` is the first water state, `level=0`.
 fn source_water(state: i32) -> bool {
-	block_name(state) == Some("minecraft:water") && Fluid::of(state) == Fluid::Water
+	state == WATER
 }
 
 fn vein_default() -> i32 {
-	static VEIN: OnceLock<i32> = OnceLock::new();
-	*VEIN.get_or_init(|| default_state("minecraft:sculk_vein").unwrap_or(SCULK_VEIN))
+	VeinLayout::get().default
 }
 
 fn can_attach(region: &Region, pos: Pos, face: BlockFace) -> bool {
@@ -154,7 +258,7 @@ fn regrow(region: &mut Region, pos: Pos, old: i32, faces: u8) {
 	let mut state = vein_default();
 	for (i, face) in ALL_FACES.into_iter().enumerate() {
 		if faces & (1 << i) != 0 && can_attach(region, pos, face) {
-			state = with_property(state, face_name(face), "true").unwrap_or(state);
+			state = with_face(state, face, true);
 		}
 	}
 	if state != vein_default() {
@@ -216,7 +320,7 @@ fn discharge(region: &mut Region, pos: Pos, mut state: i32) {
 	}
 	for face in ALL_FACES {
 		if has_face(state, face) && block(region, relative(pos, face)) == SCULK {
-			state = with_property(state, face_name(face), "false").unwrap_or(state);
+			state = with_face(state, face, false);
 		}
 	}
 	if !ALL_FACES.into_iter().any(|face| has_face(state, face)) {
@@ -336,4 +440,111 @@ fn unobstructed(region: &Region, from: Pos, (dx, dy, dz): Pos) -> bool {
 		let (x, y, z) = face_offset(face);
 		x * dx + y * dy + z * dz > 0 && !can_attach(region, from, face)
 	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::worldgen::carver::GenerationContext;
+	use crate::worldgen::feature::ProtoChunk;
+	use crate::worldgen::random::{Random, WorldgenRandom, XoroshiroRandom};
+	use sandstone::protocol::game::world::block_states::{DEEPSLATE, STONE};
+	use scaffolding_core::ChunkPos;
+	use scaffolding_core::instance::{chunk::Chunk, dimension::DimensionType};
+
+	/// A deep dark area: deepslate with one cave room, then the patches of
+	/// `sculk_patch_deep_dark` at random positions. The checksum must not change when the code
+	/// gets faster. Run with `--ignored --nocapture` to see the time.
+	fn deep_dark_patches() -> u64 {
+		let dimension = DimensionType::OVERWORLD;
+		let chunks = (-1..=1)
+			.flat_map(|z| {
+				(-1..=1).map(move |x| {
+					ProtoChunk::new(Chunk::new(
+						ChunkPos {
+							x,
+							z,
+						},
+						&dimension,
+					))
+				})
+			})
+			.collect();
+		let mut region = Region {
+			center: ChunkPos {
+				x: 0,
+				z: 0,
+			},
+			chunks,
+			seed: 0,
+			zoom_seed: 0,
+			min_y: dimension.min_y,
+			height: dimension.height,
+			context: GenerationContext {
+				min_y: dimension.min_y,
+				height: dimension.height,
+			},
+			sea_level: dimension.sea_level,
+			has_skylight: dimension.has_skylight,
+			fast_lava: crate::worldgen::feature::fast_lava(&dimension),
+			uncached_biome: &|_, _, _| 0,
+			random: None,
+			templates: None,
+		};
+		for x in -16..32 {
+			for z in -16..32 {
+				for y in -64..0 {
+					// A room from y -50 to -40, with pillars of stone.
+					let room = (-50..-40).contains(&y) && !(x % 5 == 0 && z % 7 == 0);
+					let state = if room {
+						AIR
+					} else if (x + y + z) % 11 == 0 {
+						STONE
+					} else {
+						DEEPSLATE
+					};
+					region.set_block_raw(x, y, z, state);
+				}
+			}
+		}
+		let patch = SculkPatch {
+			charge_count: 10,
+			amount_per_charge: 32,
+			spread_attempts: 64,
+			spread_rounds: 1,
+			growth_rounds: 0,
+		};
+		let mut random = WorldgenRandom::new(Random::Xoroshiro(XoroshiroRandom::new(4242)));
+		for _ in 0..256 {
+			let x = random.next_int_bounded(16);
+			let z = random.next_int_bounded(16);
+			let y = -50 + random.next_int_bounded(10);
+			patch.place(&mut region, &mut random, (x, y, z));
+		}
+		let mut hash = 0xcbf2_9ce4_8422_2325u64;
+		for x in -16..32 {
+			for z in -16..32 {
+				for y in -64..0 {
+					hash = (hash ^ region.block(x, y, z) as u64).wrapping_mul(0x100_0000_01b3);
+				}
+			}
+		}
+		hash ^ random.next_int() as u64
+	}
+
+	#[test]
+	fn deep_dark_patches_do_not_change() {
+		assert_eq!(deep_dark_patches(), 3973020234683089730);
+	}
+
+	#[test]
+	#[ignore]
+	fn deep_dark_patches_time() {
+		let start = std::time::Instant::now();
+		let rounds = 5;
+		for _ in 0..rounds {
+			deep_dark_patches();
+		}
+		println!("sculk_patch_deep_dark x256: {:?} per chunk", start.elapsed() / rounds);
+	}
 }

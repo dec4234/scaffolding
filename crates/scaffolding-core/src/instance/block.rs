@@ -3,7 +3,7 @@
 //! A block state is a global state ID (`i32`), the same value that chunk packets send. The
 //! functions here read the block and the property values of a state from the sandstone tables.
 
-use sandstone::protocol::game::world::block_state_table::{BLOCKS, BlockInfo, ITEMS};
+use sandstone::protocol::game::world::block_state_table::{BLOCK_STATE_COUNT, BLOCKS, BlockInfo, ITEMS};
 use sandstone::protocol::game::world::block_states::{AIR, CAVE_AIR, LAVA, VOID_AIR, WATER};
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
 use sandstone::protocol_types::datatypes::game_types::Position;
@@ -168,6 +168,21 @@ fn with_namespace(name: &str) -> std::borrow::Cow<'_, str> {
 
 /// The index in the sandstone `BLOCKS` table of the block that owns a state.
 pub fn block_index(state: i32) -> Option<usize> {
+	// World generation calls this for nearly every block test, so a table replaces the binary
+	// search. `u16::MAX` marks a state that has no block.
+	static TABLE: LazyLock<Vec<u16>> = LazyLock::new(|| {
+		(0..BLOCK_STATE_COUNT)
+			.map(|state| search_block_index(state).and_then(|i| u16::try_from(i).ok()).unwrap_or(u16::MAX))
+			.collect()
+	});
+	match TABLE.get(usize::try_from(state).ok()?) {
+		Some(&u16::MAX) => None,
+		Some(&index) => Some(usize::from(index)),
+		None => search_block_index(state),
+	}
+}
+
+fn search_block_index(state: i32) -> Option<usize> {
 	let index = BLOCKS.partition_point(|b| b.first_id <= state).checked_sub(1)?;
 	let block = &BLOCKS[index];
 	(state < block.first_id + state_count(block)).then_some(index)

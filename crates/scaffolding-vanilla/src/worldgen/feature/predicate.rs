@@ -5,15 +5,16 @@ use super::Region;
 use crate::worldgen::material::VerticalAnchor;
 use crate::worldgen::random::RandomSource;
 use crate::worldgen::reference::{BlockTags, has_fluid};
+use sandstone::protocol::game::world::block_state_table::{BLOCK_STATE_COUNT, BLOCKS};
 use sandstone::protocol::game::world::block_states::{LAVA, WATER};
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
 use scaffolding_core::instance::block::{block_index, block_info, property};
-use std::collections::HashSet;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
-/// A set of blocks (not states), by their index in the block table.
+/// A set of blocks (not states), by their index in the block table. It is a bitset with one bit
+/// for each block, because features test it for very many blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockSet(Arc<HashSet<usize>>);
+pub struct BlockSet(Arc<Vec<u64>>);
 
 impl BlockSet {
 	/// The blocks of a vanilla block tag (`minecraft:...`).
@@ -25,17 +26,18 @@ impl BlockSet {
 
 	/// The blocks with these names.
 	pub fn blocks<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
-		let set = names
-			.into_iter()
-			.filter_map(scaffolding_core::instance::block::block_by_name)
-			.filter_map(|b| block_index(b.default_id))
-			.collect();
-		Self(Arc::new(set))
+		let mut bits = vec![0u64; BLOCKS.len().div_ceil(64)];
+		for index in names.into_iter().filter_map(scaffolding_core::instance::block::block_by_name).filter_map(|b| block_index(b.default_id)) {
+			if let Some(word) = bits.get_mut(index / 64) {
+				*word |= 1 << (index % 64);
+			}
+		}
+		Self(Arc::new(bits))
 	}
 
 	/// `BlockState.is(set)`: the block of the state is in the set.
 	pub fn contains(&self, state: i32) -> bool {
-		block_index(state).is_some_and(|i| self.0.contains(&i))
+		block_index(state).is_some_and(|i| self.0.get(i / 64).is_some_and(|word| word & (1 << (i % 64)) != 0))
 	}
 }
 
@@ -87,6 +89,15 @@ impl Fluid {
 	/// The fluid type of a state: a fluid block of level 0 is the source, another level is the
 	/// flowing fluid, and a block with water (waterlogged, or a water plant) has water.
 	pub fn of(state: i32) -> Self {
+		// World generation asks this for very many blocks, so keep the answer for each state.
+		static TABLE: LazyLock<Vec<Fluid>> = LazyLock::new(|| (0..BLOCK_STATE_COUNT).map(Fluid::compute).collect());
+		match usize::try_from(state).ok().and_then(|i| TABLE.get(i)) {
+			Some(&fluid) => fluid,
+			None => Self::compute(state),
+		}
+	}
+
+	fn compute(state: i32) -> Self {
 		let Some(info) = block_info(state) else { return Self::Empty };
 		if info.first_id == WATER || info.first_id == LAVA {
 			let source = property(state, "level") == Some("0");

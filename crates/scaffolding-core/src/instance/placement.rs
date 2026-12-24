@@ -6,8 +6,10 @@ use crate::instance::Instance;
 use crate::instance::block::{BlockPos, block_by_name, block_index};
 use crate::player::{Hand, Vec3};
 use sandstone::protocol::game::world::block_physics::collision_shape;
+use sandstone::protocol::game::world::block_state_table::BLOCK_STATE_COUNT;
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// What a placement rule knows about a block that a player places.
 pub struct PlacementState<'a> {
@@ -194,13 +196,57 @@ pub fn is_full_block(state: i32) -> bool {
 /// True if the support shape of `state` touches the whole `face` (vanilla `isFaceSturdy`). A
 /// torch, a sign or a button can hang on a sturdy face, and a fence connects to it.
 pub fn is_face_sturdy(state: i32, face: BlockFace) -> bool {
-	face_covers(state, face, [0.0, 0.0, 1.0, 1.0])
+	match face_bits(state) {
+		Some(bits) => bits & (1 << face_bit(face)) != 0,
+		None => face_covers(state, face, STURDY),
+	}
 }
 
 /// True if the support shape of `state` touches the center of `face` (vanilla
 /// `canSupportCenter`). A standing torch or a lantern needs this.
 pub fn can_support_center(state: i32, face: BlockFace) -> bool {
-	face_covers(state, face, [7.0 / 16.0, 7.0 / 16.0, 9.0 / 16.0, 9.0 / 16.0])
+	match face_bits(state) {
+		Some(bits) => bits & (1 << (6 + face_bit(face))) != 0,
+		None => face_covers(state, face, CENTER),
+	}
+}
+
+const STURDY: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
+const CENTER: [f64; 4] = [7.0 / 16.0, 7.0 / 16.0, 9.0 / 16.0, 9.0 / 16.0];
+const FACES: [BlockFace; 6] = [BlockFace::Bottom, BlockFace::Top, BlockFace::North, BlockFace::South, BlockFace::West, BlockFace::East];
+
+fn face_bit(face: BlockFace) -> u32 {
+	match face {
+		BlockFace::Bottom => 0,
+		BlockFace::Top => 1,
+		BlockFace::North => 2,
+		BlockFace::South => 3,
+		BlockFace::West => 4,
+		BlockFace::East => 5,
+	}
+}
+
+/// The results of `is_face_sturdy` (bits 0 to 5) and `can_support_center` (bits 6 to 11) for
+/// each face of a state, in the order of `face_bit`. World generation asks these questions very
+/// often, and `face_covers` tests up to 256 points each time. Returns `None` for a state that is
+/// not in the table.
+fn face_bits(state: i32) -> Option<u16> {
+	static TABLE: LazyLock<Vec<u16>> = LazyLock::new(|| {
+		// Many states have the same shape, so compute each shape one time.
+		let mut by_shape: HashMap<(usize, usize), u16> = HashMap::new();
+		(0..BLOCK_STATE_COUNT)
+			.map(|state| {
+				let boxes = support_shape(state);
+				*by_shape.entry((boxes.as_ptr() as usize, boxes.len())).or_insert_with(|| {
+					FACES.iter().fold(0, |bits, &face| {
+						let bit = face_bit(face);
+						bits | (u16::from(face_covers(state, face, STURDY)) << bit) | (u16::from(face_covers(state, face, CENTER)) << (6 + bit))
+					})
+				})
+			})
+			.collect()
+	});
+	TABLE.get(usize::try_from(state).ok()?).copied()
 }
 
 /// True if the support shape of `state` touches all of `region` on `face`. `region` is
@@ -260,5 +306,16 @@ mod tests {
 		assert!(!is_face_sturdy(slab, BlockFace::Top), "a bottom slab");
 		assert!(!is_face_sturdy(slab, BlockFace::North));
 		assert!(!can_support_center(default_state("torch").unwrap(), BlockFace::Top));
+	}
+
+	/// The cached answers must be the same as the full point test for each state and face.
+	#[test]
+	fn face_table_matches_face_covers() {
+		for state in 0..BLOCK_STATE_COUNT {
+			for face in FACES {
+				assert_eq!(is_face_sturdy(state, face), face_covers(state, face, STURDY), "state {state} face {face:?}");
+				assert_eq!(can_support_center(state, face), face_covers(state, face, CENTER), "state {state} face {face:?}");
+			}
+		}
 	}
 }
