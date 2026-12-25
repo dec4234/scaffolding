@@ -93,7 +93,7 @@ path = "vehicles.rs"
 name = "player_bots"
 path = "player_bots.rs"
 
-# The milestone 22 benchmark: a server with many instances, and a headless bot swarm.
+# The scale benchmark: a server with many instances, and a headless bot swarm.
 [[bin]]
 name = "scale"
 path = "scale.rs"

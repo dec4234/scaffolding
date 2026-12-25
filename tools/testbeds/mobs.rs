@@ -1,4 +1,4 @@
-//! Manual test for the vanilla mobs (milestones 15.4 and 15): the goal sets of all the mobs of
+//! Manual test for the vanilla mobs: the goal sets of all the mobs of
 //! `MobKind` (monsters, animals, pets, golems, villagers, illagers and water mobs), their drops,
 //! natural spawning, variants, bees, eggs, riding, trading and raids. It uses `MobsPlugin`, `SurvivalPlugin`, `PvpPlugin` and
 //! `DeathPlugin` from `scaffolding-vanilla`.

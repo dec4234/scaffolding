@@ -1,4 +1,4 @@
-//! The vanilla villager day (milestone 15) and the wandering trader.
+//! The vanilla villager day and the wandering trader.
 //!
 //! A villager follows the vanilla schedule of the time of day (`activity`): an adult works from
 //! 2000 to 9000, meets the other villagers at the bell from 9000 to 11000, and sleeps from 12000

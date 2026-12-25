@@ -1,4 +1,4 @@
-//! The world spawn of a new world (milestone O8 of `OVERWORLD.md`).
+//! The world spawn of a new world.
 //!
 //! Vanilla 26.3 finds the world spawn in `MinecraftServer.setInitialSpawn`:
 //!
@@ -12,8 +12,8 @@
 //!    a spawn (`PlayerSpawnFinder.getSpawnPosInChunk`) gives the spawn: the block above the
 //!    highest block with a full top face, in a column with no water on top.
 //!
-//! Vanilla runs step 3 on finished chunks, with features. Scaffolding has no features yet (milestone
-//! 16.3), so a tree or another feature at the spawn column can give a different Y.
+//! Vanilla runs step 3 on finished chunks, with features. Trees and other features
+//! in the spawn column can affect the spawn height.
 
 use super::climate::{Parameter, quantize};
 use super::reference::{HeightmapRules, has_fluid};

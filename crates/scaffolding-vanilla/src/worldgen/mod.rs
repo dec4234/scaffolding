@@ -1,4 +1,4 @@
-//! Vanilla world generation (milestone 16). This part has the base that each stage needs:
+//! Vanilla world generation. This part has the base that each stage needs:
 //!
 //! - `random`: the vanilla random sources, ported so that each value and each call order matches.
 //! - `seed`: the seed text, the hashed biome seed, and the seed of each generation stage.
@@ -29,18 +29,18 @@
 //! - `spawn`: the world spawn of a new world (`NoiseSpawnFinder` and `setInitialSpawn`).
 //! - `end`: the End terrain and biomes (`EndGenerator`).
 //! - `structure`: the structure sets, the structure placements, and the structure starts and
-//!   references (milestone F6 of `FEATURES.md`).
+//!   references.
 //! - `block_entity`: the block entity type of each block, and the data of generated block
 //!   entities (loot tables and spawners).
 //! - `feature`: the feature stage (`applyBiomeDecoration`): the region of a chunk and its
 //!   neighbors, the placed features and the placement modifiers, the feature order, and the End
-//!   and overworld features (milestone 16.3).
+//!   and overworld features.
 //!
-//! The overworld, the Nether, and the End have their terrain generators (milestone 16.2), and
+//! The overworld, the Nether, and the End have their terrain generators, and
 //! `vanilla_generator` gives them. The overworld matches the vanilla stages up to the carvers at
-//! each block, and it finds the vanilla world spawn. The feature stage (milestone 16.3) has all the
+//! each block, and it finds the vanilla world spawn. The feature stage has all the
 //! End features, and the ores and the snow and ice of the overworld. `structure` has the structure
-//! placements and starts (F6). The structure pieces are not done yet (see `FEATURES.md`).
+//! placements, starts and pieces.
 //! The Nether generator has the stages up to the carvers, the structures, and the features.
 
 pub mod aquifer;

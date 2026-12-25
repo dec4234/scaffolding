@@ -1,6 +1,6 @@
 //! `EndCityPieces` of vanilla 26.3: the section generators of the end cities (the house tower,
 //! the tower, the bridges, and the fat tower), with the collision check of `recursiveChildren`.
-//! The shulkers and the elytra item frame are entities (milestone F8).
+//! The shulkers and the elytra item frame are entities.
 
 use super::processor::{IGNORE_STRUCTURE_AND_AIR, IGNORE_STRUCTURE_BLOCK, PlaceSettings};
 use super::template::StructureTemplates;

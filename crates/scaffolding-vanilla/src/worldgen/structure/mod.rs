@@ -1,4 +1,4 @@
-//! Structure placement and structure starts (milestone F6 of `FEATURES.md`).
+//! Structure placement and structure starts.
 //!
 //! - `data`: the structure sets, the structures, and the start pools of the data pack, as Rust
 //!   tables (`testdata/structures.py` writes them).
@@ -18,10 +18,7 @@
 //! `StructureState::references` is `createReferences`. A generator gives the terrain heights and
 //! the biomes through `StructureSource`.
 //!
-//! Not done yet (milestone F7): the pieces of most structures and their blocks. A start knows the
-//! box of its pieces only for the structures that `start` builds in code here: the mineshafts,
-//! the desert and jungle temples, the swamp huts, the ocean monuments, the buried treasures, the
-//! Nether fossils, and the Nether fortresses.
+//! `start` builds the pieces for each structure, using templates for structures such as end cities.
 
 pub mod beardifier;
 pub mod blockstate;

@@ -1,4 +1,4 @@
-//! Manual test for pathfinding (milestone 15.1), with the AI controls of milestone 15.2.
+//! Manual test for pathfinding, with the AI controls.
 //!
 //! Usage: `cargo run -p scaffolding-testbeds --bin pathfinding`, then in the game (creative mode):
 //! - East of the spawn (x 5 to 35, z 5 to 35) is a maze with walls of 3 blocks. West of the spawn
@@ -47,7 +47,7 @@ struct Settings {
 }
 
 /// Walk to the nearest player, or to the stay point. A custom goal: `AiBehavior` runs it, and
-/// the navigator and the move, look and jump controls (milestone 15.2) do the walk.
+/// the navigator and the move, look and jump controls do the walk.
 struct Chase;
 
 impl Chase {

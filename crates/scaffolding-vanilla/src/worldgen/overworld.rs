@@ -1,27 +1,27 @@
-//! The vanilla 26.3 overworld generator (milestone 16.2): the noise settings
+//! The vanilla 26.3 overworld generator: the noise settings
 //! `minecraft:overworld` and the biome source preset `minecraft:overworld`.
 //!
 //! Status:
 //!
-//! - The biomes are the vanilla biomes (`OverworldBiomeSource`, milestone O3 of `OVERWORLD.md`).
-//! - The terrain is the noise fill of `NoiseBasedChunkGenerator.doFill` (milestones O4 and O5):
+//! - The biomes are the vanilla biomes (`OverworldBiomeSource`).
+//! - The terrain is the noise fill of `NoiseBasedChunkGenerator.doFill`:
 //!   the volume path of `final_density` over the chunk, in one caching context, as one
 //!   `NoiseChunk` does, and the vanilla aquifers (`aquifer::NoiseBasedAquifer`) for each block.
-//! - The surface is `buildSurface` (milestone O6): the material rule `minecraft:overworld`
+//! - The surface is `buildSurface`: the material rule `minecraft:overworld`
 //!   (`surface::MaterialSystem`) in the caching context of the fill, with the biome zoom over the
 //!   noise biomes of the chunk and its neighbors.
-//! - The carvers are `generateCarvers` (milestone O7): the carvers of the chunks in a radius of 8
+//! - The carvers are `generateCarvers`: the carvers of the chunks in a radius of 8
 //!   chunks mark a carving mask (`carver`), and `applyCarvingMask` sets the marked blocks with the
 //!   aquifer of the fill and replaces the dirt under carved grass with the top material.
-//! - The world spawn is `MinecraftServer.setInitialSpawn` (milestone O8, `spawn`): the noise
+//! - The world spawn is `MinecraftServer.setInitialSpawn` (`spawn`): the noise
 //!   search near the `spawn_target` of the noise settings, then the first column for a spawn in
 //!   the chunks around it.
-//! - `vanilla_generator` gives this generator for the overworld (O8).
-//! - The features (milestone 16.3, `feature`): `generate` gives finished chunks through a
+//! - `vanilla_generator` gives this generator for the overworld.
+//! - The features (`feature`): `generate` gives finished chunks through a
 //!   `FeatureStage`. The ores and `freeze_top_layer` are ported. The other features are in the
 //!   feature lists with no placement.
-//! - The structure starts (milestone F6, `structure`): `structure_starts` and
-//!   `structure_references`. The structure pieces are not placed yet (see `FEATURES.md`).
+//! - The structure starts (`structure`): `structure_starts` and
+//!   `structure_references`.
 
 use super::aquifer::{AquiferSamplers, FluidPicker, NoiseBasedAquifer};
 use super::carver::{self, CarvingMask, GenerationContext};

@@ -1,4 +1,4 @@
-//! Manual test for entity AI (milestones 15.2 and 15.3): goals, the controls, and the standard
+//! Manual test for entity AI: goals, the controls, and the standard
 //! goals. It uses `SurvivalPlugin` and `PvpPlugin` from `scaffolding-vanilla`, so that you can hit
 //! the mobs and they can hurt you.
 //!
@@ -6,13 +6,13 @@
 //! - Three guides stand in front of spawn. "Guide" keeps its body facing spawn, "TurningGuide"
 //!   turns to follow the nearest player, and "PersonalGuide" faces each nearby viewer on their own
 //!   client. Leave their range to see their idle facing. Right-click any of them for help.
-//! - "Shop" (a `PlayerNpc`, milestone 15.5) has the skin of the Mojang account "Notch" (the
+//! - "Shop" (a `PlayerNpc`) has the skin of the Mojang account "Notch" (the
 //!   server must reach the Mojang API). It looks at the nearest player, it is not in the tab
 //!   list, and a right or left click opens a menu. Hits do not hurt it.
 //! - "Banker" has a text display name tag with two colored lines, and "Guard" has the team prefix
-//!   "[Guard]" and a suffix (milestone 15, `NpcNameTag`). Walk around them: the tags stay above
+//!   "[Guard]" and a suffix (`NpcNameTag`). Walk around them: the tags stay above
 //!   their heads.
-//! - A pool south of spawn and a stone tower with a ladder west of spawn (milestone 15):
+//! - A pool south of spawn and a stone tower with a ladder west of spawn:
 //!   `/fish` makes a cod in the pool that follows you while you swim, `/swimmer` a villager that
 //!   swims across the pool after you, `/bee` a bee that flies after you (also over the tower),
 //!   and `/climber` a villager that climbs the ladder after you. The server log shows each target
@@ -226,7 +226,7 @@ impl Plugin for AiTestbed {
 
 		build_water_and_tower(ctx.instances.get_mut(world).expect("just added"));
 
-		// Name tags with a text display and with a team (milestone 15).
+		// Name tags with a text display and with a team.
 		PlayerNpc::new("Banker", Vec3::new(9.5, TOP as f64, 5.5))
 			.rotation(180.0, 0.0)
 			.name_tag(NpcNameTag::text(
@@ -247,7 +247,7 @@ impl Plugin for AiTestbed {
 			log::info!("{name} {:?}: target {:?} -> {:?} ({:?})", e.entity, e.previous, e.target, e.reason);
 		});
 
-		// A lobby NPC that opens a menu (milestone 15.5).
+		// A lobby NPC that opens a menu.
 		let shop = PlayerNpc::new("§6Shop", Vec3::new(6.5, TOP as f64, 5.5))
 			.rotation(180.0, 0.0)
 			.opens_menu(|ctx, _, player| {

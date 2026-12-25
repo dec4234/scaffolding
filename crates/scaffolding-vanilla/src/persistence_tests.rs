@@ -119,7 +119,7 @@ fn an_arena_reset_restores_the_template_for_connected_players() {
 	assert!(sent.iter().any(|p| matches!(p, Packet::SpawnEntity(_))), "the player sees the cow");
 }
 
-/// Milestone 26: mined, crafted and smelted items survive the player data file (a reconnect
+/// Mined, crafted and smelted items survive the player data file (a reconnect
 /// loads it) and an Anvil chunk save, and a furnace goes on with its smelt after a restart.
 #[tokio::test]
 async fn mined_crafted_and_smelted_items_survive_storage() {

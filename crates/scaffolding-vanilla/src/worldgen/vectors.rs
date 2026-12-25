@@ -158,7 +158,7 @@ fn seed_text_matches_vanilla() {
 	}
 }
 
-// The noise lines (milestone 16.2, overworld stage O1).
+// The noise lines.
 
 use super::noise::{DensityVolume, NoiseSampler, NoiseStack, PerlinNoise, ShiftKind, ShiftSampler};
 use super::noises;

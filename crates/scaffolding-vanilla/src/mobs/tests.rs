@@ -520,7 +520,7 @@ fn damage_scales_with_difficulty() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Milestone 15 follow-ups
+// Hostile mobs, drops and aquatic spawning
 // ---------------------------------------------------------------------------------------------
 
 fn set_difficulty(w: &mut World, difficulty: Difficulty) {
@@ -1024,7 +1024,7 @@ fn experience_is_saved_and_sent_again_after_a_respawn() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Passive mobs, golems, villagers and water mobs (milestone 15)
+// Passive mobs, golems, villagers and water mobs
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -1487,5 +1487,4 @@ fn a_mob_saved_with_the_bee_flags_loads_with_the_right_index_18() {
 	assert_eq!(sheep.metadata().get(index::SHEEP_WOOL), Some(&MetadataValue::Byte(color)));
 }
 
-/// The tests of the mob work of milestone 15 (the ocean mobs, variants, riding, bees, villagers).
-mod milestone15;
+mod behavior;

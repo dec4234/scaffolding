@@ -1,4 +1,4 @@
-//! The fixed decoration order (`DecorationOrder::Fixed`, milestone 16): the finished chunks do
+//! The fixed decoration order (`DecorationOrder::Fixed`): the finished chunks do
 //! not depend on the order of the requests, on the number of workers, or on the cache.
 //!
 //! The decoration of a chunk reads and writes the 9 chunks of its area, so two decorations

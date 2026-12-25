@@ -1,4 +1,4 @@
-//! The vanilla 26.3 feature stage (milestone 16.3): `ChunkGenerator.applyBiomeDecoration` and the
+//! The vanilla 26.3 feature stage: `ChunkGenerator.applyBiomeDecoration` and the
 //! world generation region that it writes to.
 //!
 //! - `ProtoChunk` is a chunk after the terrain stage, with the heightmaps of a vanilla

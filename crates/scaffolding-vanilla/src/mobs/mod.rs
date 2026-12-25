@@ -1,4 +1,4 @@
-//! Vanilla mobs (milestone 15.4): the vanilla goal sets of the common mobs, their drops, and
+//! Vanilla mobs: the vanilla goal sets of the common mobs, their drops, and
 //! natural spawning.
 //!
 //! - `create(kind, position)` makes a mob entity with the vanilla goals, physics, health and
@@ -30,11 +30,11 @@
 //! | Tropical fish, pufferfish, dolphin, glow squid | see `ocean` |
 //! | Pillager, vindicator, evoker, vex, ravager | see `illagers`; patrols and raids are in `raids` |
 //!
-//! Milestone 15 adds: the variants and the panda genes (`variants`), bees and hives (`bees`),
+//! Mob behavior includes variants and the panda genes (`variants`), bees and hives (`bees`),
 //! turtle eggs, frogspawn and sniffer eggs (`eggs`), riding, taming and breeding of horses,
 //! donkeys, mules, llamas and camels (`horses`), villager trades, gossip, reputation and breeding
-//! (`trading`, `villager`), and raids (`raids`). Milestone 27 adds saddled pigs and striders that
-//! a rider steers with a carrot or a warped fungus on a stick (`riding`).
+//! (`trading`, `villager`), and raids (`raids`). Riders steer saddled pigs and striders
+//! with a carrot or a warped fungus on a stick (`riding`).
 //!
 //! Fish, squid and tadpoles out of water lose air and then take drown damage, and a fish on
 //! land flops (see `water`).

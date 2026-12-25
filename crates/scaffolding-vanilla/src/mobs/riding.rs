@@ -1,4 +1,4 @@
-//! Saddled pigs and striders (milestone 27): vanilla `ItemSteerable` and `ItemBasedSteering`.
+//! Saddled pigs and striders: vanilla `ItemSteerable` and `ItemBasedSteering`.
 //!
 //! - A right click with a saddle on an adult pig or strider puts the saddle on it.
 //! - A right click on a saddled adult with no rider (not sneaking, and not with its food) gets on

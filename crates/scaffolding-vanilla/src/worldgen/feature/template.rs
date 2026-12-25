@@ -216,7 +216,7 @@ mod tests {
 	/// The fossils and the desert well on a flat world (stone, or sand for the desert well, below
 	/// Y 64 and air above), placed at (8, 64, 8) with 3 seeds: the result, the count and the FNV
 	/// hash of the changed blocks, and the next random value. The vanilla values come from
-	/// `TemplateOracle.java` (the harness of the F5 cave oracle with a structure template manager).
+	/// `TemplateOracle.java` (the harness of the cave oracle with a structure template manager).
 	/// The test uses the built-in templates.
 	#[test]
 	fn template_features_match_vanilla() {

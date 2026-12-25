@@ -128,7 +128,7 @@ fn plate_sound(name: &str, on: bool) -> Sound {
 }
 
 /// The redstone signal (0 to 15) of a button, a lever or a pressure plate. 0 for other blocks.
-/// The redstone simulation can read it (milestone 28 of the plan).
+/// The redstone simulation can read it.
 pub fn signal(state: i32) -> u8 {
 	if let Some(power) = property(state, "power").and_then(|p| p.parse::<u8>().ok()) {
 		return power.min(15);

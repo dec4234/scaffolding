@@ -1,4 +1,4 @@
-//! The ocean mobs of milestone 15: tropical fish, pufferfish, dolphins and glow squid.
+//! The ocean mobs: tropical fish, pufferfish, dolphins and glow squid.
 //!
 //! | Mob | What it does |
 //! |---|---|

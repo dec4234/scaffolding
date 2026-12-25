@@ -1,7 +1,7 @@
 //! `WoodlandMansionPieces` and `WoodlandMansionStructure.afterPlace` of vanilla 26.3: the grid of
 //! the floors and the rooms (`MansionGrid`), and the pieces of the walls, the roofs, the
 //! corridors, and the rooms (`MansionPiecePlacer`). The evokers, the vindicators, and the allays
-//! are entities (milestone F8), but their data markers become air, as in vanilla.
+//! are entities, but their data markers become air, as in vanilla.
 
 use super::piece::{dir_name, st, with};
 use super::processor::{IGNORE_STRUCTURE_BLOCK, PlaceSettings};

@@ -1,4 +1,4 @@
-//! The vanilla goals of the passive and neutral mobs (milestone 15): pets, farm animals, wild
+//! The vanilla goals of the passive and neutral mobs: pets, farm animals, wild
 //! animals, flying mobs and amphibians. The golems are in `golem`, the villager and the
 //! wandering trader in `villager`.
 //!

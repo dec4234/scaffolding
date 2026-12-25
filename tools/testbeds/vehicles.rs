@@ -1,4 +1,4 @@
-//! Manual test for vehicles and passengers (milestone 27): boats, rafts, minecarts on rails,
+//! Manual test for vehicles and passengers: boats, rafts, minecarts on rails,
 //! saddled pigs and striders, dismounts, removal and instance changes. It uses `VehiclesPlugin`,
 //! `MobsPlugin` (no natural spawning), `SurvivalPlugin`, `PvpPlugin`, `DeathPlugin` and
 //! `BlocksPlugin` from `scaffolding-vanilla`.

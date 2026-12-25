@@ -1,4 +1,4 @@
-//! The vanilla iron golem and snow golem (milestone 15).
+//! The vanilla iron golem and snow golem.
 //!
 //! | Mob | Goals |
 //! |---|---|

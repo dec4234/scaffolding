@@ -1,4 +1,4 @@
-//! Manual test for the survival rules of `scaffolding-vanilla` (`SurvivalPlugin`, milestone 14.3).
+//! Manual test for the survival rules of `scaffolding-vanilla` (`SurvivalPlugin`).
 //!
 //! Usage: `cargo run -p scaffolding-testbeds --bin survival`. Players join in survival mode.
 //!

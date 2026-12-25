@@ -1,4 +1,4 @@
-//! The scale benchmark server (milestone 22). It has flat instances (10 by default), and it puts
+//! The scale benchmark server. It has flat instances (10 by default), and it puts
 //! each new player in the next instance, in creative mode. A broken block comes back after two
 //! seconds, so the bots can break blocks for the whole test. Every 10 seconds it logs the TPS,
 //! the tick time, the players, the entities, the loaded chunks, the packets, the memory and the

@@ -1,4 +1,4 @@
-//! Make vanilla reference worlds and compare Scaffolding world generation with them (milestone 16.1).
+//! Make vanilla reference worlds and compare Scaffolding world generation with them.
 //!
 //! This is a tool, not a server: it runs the vanilla server of the target version (26.3) and
 //! needs Java 25 or later on the PATH (or `--java <path>`). The stage references also need the

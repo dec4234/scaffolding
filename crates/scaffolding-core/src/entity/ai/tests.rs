@@ -660,7 +660,7 @@ fn target_changes_fire_an_event_that_can_cancel_them() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The "done when" test of milestone 15
+// Zombie pathfinding benchmark
 // ---------------------------------------------------------------------------------------------
 
 /// True if the box goes into a block collision box.

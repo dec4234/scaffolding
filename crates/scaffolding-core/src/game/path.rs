@@ -219,7 +219,7 @@ pub(crate) mod tests {
 	}
 
 	/// Walk to the next point of the navigator, with the physics of the entity: a simple mover
-	/// for the tests (milestone 15.2 adds the move control).
+	/// for the tests.
 	fn walk(ctx: &mut GameContext, entity: crate::entity::EntityId, nav: &mut Navigator) {
 		let target = nav.tick(ctx, entity);
 		let (p, instance) = {

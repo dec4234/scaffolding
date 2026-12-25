@@ -1,4 +1,4 @@
-//! A headless bot swarm for the scale benchmark (milestone 22). Each bot joins (offline mode),
+//! A headless bot swarm for the scale benchmark. Each bot joins (offline mode),
 //! walks in a small circle, sends a chat message from time to time, and breaks the block below it
 //! from time to time. Use it with the `scale` testbed.
 //!

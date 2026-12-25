@@ -46,7 +46,7 @@ use scaffolding_example_tools::ExampleTools;
 use std::path::Path;
 use std::sync::Arc;
 
-/// The default seed text, the same as one of the reference worlds of milestone 16.
+/// The default seed text, the same as one of the reference worlds.
 const DEFAULT_SEED: &str = "Scaffolding";
 
 /// The temporary folder of the saved chunks. The example deletes it when it starts and stops.

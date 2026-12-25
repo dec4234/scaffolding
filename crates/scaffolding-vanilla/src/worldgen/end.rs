@@ -1,4 +1,4 @@
-//! The vanilla 26.3 End terrain and biomes (milestone 16.2): the noise settings `minecraft:end`
+//! The vanilla 26.3 End terrain and biomes: the noise settings `minecraft:end`
 //! and the biome source `minecraft:the_end`.
 //!
 //! The density functions come from the 26.3 data pack. The noise router is small, so this file
@@ -17,9 +17,8 @@
 //! terrain.
 //!
 //! The features (the spikes, chorus plants, return gateways, the small islands of
-//! `minecraft:end_island_decorated`, and the platform) are in `feature::end` (milestone 16.3).
-//! The structure starts (end cities) are in `structure` (milestone F6). Their pieces are not done
-//! yet (milestone F7).
+//! `minecraft:end_island_decorated`, and the platform) are in `feature::end`.
+//! `structure::end_city` generates the pieces for end cities.
 
 use super::carver::GenerationContext;
 use super::feature::end::end_feature_steps;
@@ -256,7 +255,7 @@ fn squeeze(value: f32) -> f32 {
 
 /// The vanilla End as a `ChunkGenerator`: the main island, the outer islands, the five End
 /// biomes, and the End features (`feature::end`). It finds the end city starts
-/// (`structure_starts`), but it does not place their pieces yet (milestone F7).
+/// with `structure_starts`.
 pub struct EndGenerator {
 	noise: EndNoise,
 	dimension: DimensionType,

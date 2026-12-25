@@ -1,4 +1,4 @@
-//! Vanilla vehicles (milestone 27): boats, rafts and minecarts.
+//! Vanilla vehicles: boats, rafts and minecarts.
 //!
 //! `VehiclesPlugin` adds:
 //!

@@ -1,4 +1,4 @@
-//! The vanilla 26.3 aquifers (`Aquifer`, milestone O5 of `OVERWORLD.md`): the global fluid picker
+//! The vanilla 26.3 aquifers (`Aquifer`): the global fluid picker
 //! of the noise settings and `Aquifer.NoiseBasedAquifer`.
 //!
 //! The port follows the bytecode of 26.3. The aquifer samples its density functions with the

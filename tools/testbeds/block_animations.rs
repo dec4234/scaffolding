@@ -1,4 +1,4 @@
-//! Manual test for block animations (milestone 34). Use two clients.
+//! Manual test for block animations. Use two clients.
 //!
 //! Usage: `cargo run -p scaffolding-testbeds --bin block_animations`, then join with two clients.
 //! The players are in survival mode. A row of blocks is in front of the spawn (from west to

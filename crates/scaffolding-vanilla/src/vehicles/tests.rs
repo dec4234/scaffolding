@@ -1,4 +1,4 @@
-//! Tests of the boats, the minecarts and the saddled pigs (milestone 27).
+//! Tests of the boats, the minecarts and the saddled pigs.
 
 use super::boat::{self, Boat};
 use super::minecart::{self, Minecart, RailShape, rail, rail_height};

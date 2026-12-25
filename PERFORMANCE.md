@@ -1,4 +1,4 @@
-# Performance and scale (milestone 22)
+# Performance and scale
 
 This file records the scale benchmark, the tools that measure the server, and the decision about the tick model.
 

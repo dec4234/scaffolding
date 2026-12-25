@@ -1,4 +1,4 @@
-//! Tests of milestone 15: the ocean mobs, the variants, riding, bees, eggs and villagers.
+//! Mob behavior, variants, breeding, trading and raids.
 
 use super::super::ocean::{self, COMMON_TROPICAL_FISH, TropicalFishVariant};
 use super::super::spawning::{self, spawn_entries};
@@ -1094,7 +1094,7 @@ fn a_player_drinks_an_ominous_bottle() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Milestone 15 follow-ups: ravager riders, raid witches, trades and villager pickup
+// Ravager riders, raid witches, trades and villager pickup
 // ---------------------------------------------------------------------------------------------
 
 #[test]
