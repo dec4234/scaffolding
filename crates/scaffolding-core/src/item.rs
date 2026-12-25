@@ -15,7 +15,7 @@
 
 pub mod adventure;
 pub mod custom;
-pub mod snbt;
+pub use sandstone::protocol_types::datatypes::nbt::snbt;
 
 pub use custom::{CUSTOM_ITEM_KEY, CustomItem, CustomItemError, CustomItems};
 
