@@ -10,6 +10,7 @@ use super::template::{JigsawBlock, StructureTemplate, StructureTemplates};
 use super::{BoundingBox, Mirror, Rotation, template_box, transform};
 use crate::worldgen::feature::{HeightmapType, Region};
 use crate::worldgen::random::{LegacyRandom, RandomSource};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
@@ -212,14 +213,37 @@ fn can_attach(source: &Jigsaw, target: &Jigsaw) -> bool {
 }
 
 /// The templates that the jigsaw code reads.
-pub struct Templates<'a>(pub &'a StructureTemplates);
+///
+/// It keeps each template that it reads. A jigsaw assembly looks up its templates very often
+/// (more than a million times for a village), and the shared cache of `StructureTemplates` has
+/// one lock for all threads. With this local cache, each assembly takes that lock once for each
+/// template, and the workers that assemble structures at the same time do not wait for each other.
+pub struct Templates<'a> {
+	source: &'a StructureTemplates,
+	/// The templates that this assembly read, by the address and the length of the location.
+	/// The locations are static strings of the pools, so the key needs no hash of the text.
+	local: RefCell<HashMap<(usize, usize), Arc<StructureTemplate>>>,
+}
 
-impl Templates<'_> {
+impl<'a> Templates<'a> {
+	pub fn new(source: &'a StructureTemplates) -> Self {
+		Self {
+			source,
+			local: RefCell::new(HashMap::new()),
+		}
+	}
+
 	/// The template of a location. A template that the jar does not have is empty, as
 	/// `StructureTemplateManager.getOrCreate` makes it (an ancient city pool names one).
-	fn get(&self, location: &str) -> Result<Arc<StructureTemplate>, String> {
+	fn get(&self, location: &'static str) -> Result<Arc<StructureTemplate>, String> {
+		let key = (location.as_ptr() as usize, location.len());
+		if let Ok(local) = self.local.try_borrow()
+			&& let Some(template) = local.get(&key)
+		{
+			return Ok(template.clone());
+		}
 		static EMPTY: OnceLock<Arc<StructureTemplate>> = OnceLock::new();
-		Ok(self.0.get(location).unwrap_or_else(|| {
+		let template = self.source.get(location).unwrap_or_else(|| {
 			EMPTY
 				.get_or_init(|| {
 					Arc::new(StructureTemplate {
@@ -232,7 +256,11 @@ impl Templates<'_> {
 					})
 				})
 				.clone()
-		}))
+		});
+		if let Ok(mut local) = self.local.try_borrow_mut() {
+			local.insert(key, template.clone());
+		}
+		Ok(template)
 	}
 }
 
@@ -487,7 +515,7 @@ impl JigsawPiece {
 
 	/// `postProcess`.
 	pub fn post_process(&mut self, region: &mut Region, random: &mut crate::worldgen::random::WorldgenRandom, chunk_box: &BoundingBox, reference: (i32, i32, i32)) {
-		let templates = Templates(&self.templates);
+		let templates = Templates::new(&self.templates);
 		self.element.place(region, &templates, self.position, reference, self.rotation, chunk_box, random, self.waterlogging);
 	}
 }
@@ -516,6 +544,8 @@ pub struct JigsawContext<'a> {
 	pub waterlogging: bool,
 	/// `getFirstFreeHeight(x, z, WORLD_SURFACE_WG)` of the generator.
 	pub base_height: &'a dyn Fn(i32, i32) -> i32,
+	/// The templates that the assembly read (`Templates::new(templates)`).
+	pub cache: Templates<'a>,
 }
 
 impl JigsawContext<'_> {
@@ -526,7 +556,7 @@ impl JigsawContext<'_> {
 
 /// The center piece of a jigsaw start: the element and its piece, before the children.
 pub fn center_piece(element: Element, templates: &Arc<StructureTemplates>, position: (i32, i32, i32), rotation: Rotation, waterlogging: bool) -> Result<Option<JigsawPiece>, String> {
-	let t = Templates(templates);
+	let t = Templates::new(templates);
 	let Some(b) = element.bounding_box(&t, position, rotation)? else { return Ok(None) };
 	Ok(Some(JigsawPiece {
 		base: PieceBase::new(0, b, Some(super::Direction::North)),
@@ -549,7 +579,7 @@ pub fn random_named_jigsaw(
 	rotation: Rotation,
 	random: &mut impl RandomSource,
 ) -> Result<Option<(i32, i32, i32)>, String> {
-	let t = Templates(templates);
+	let t = Templates::new(templates);
 	Ok(element.shuffled_jigsaws(&t, position, rotation, random)?.into_iter().find(|j| j.block.name == name).map(|j| j.pos))
 }
 
@@ -600,10 +630,10 @@ pub fn add_pieces(ctx: &JigsawContext, center: JigsawPiece, root: BoundingBox, r
 
 /// The largest Y span of the elements of a pool (`getMaxSize`), with the empty elements left out.
 fn max_size(ctx: &JigsawContext, pool: &Pool) -> Result<i32, String> {
-	let t = Templates(ctx.templates);
+	let t = &ctx.cache;
 	let mut max = 0;
 	for (e, _) in pool.elements.iter().filter(|(e, w)| *e != Element::Empty && *w > 0) {
-		if let Some(b) = e.bounding_box(&t, (0, 0, 0), Rotation::None)? {
+		if let Some(b) = e.bounding_box(t, (0, 0, 0), Rotation::None)? {
 			max = max.max(b.y_span());
 		}
 	}
@@ -622,13 +652,13 @@ fn try_placing_children(
 	depth: i32,
 	random: &mut impl RandomSource,
 ) -> Result<(), String> {
-	let t = Templates(ctx.templates);
+	let t = &ctx.cache;
 	let source = pieces[source_index].clone();
 	let source_rigid = source.element.projection() == Projection::Rigid;
 	let source_box = source.base.bounding_box;
 	let source_box_y = source_box.min_y;
 	let mut source_free: Option<usize> = None;
-	'jigsaws: for source_jigsaw in source.element.shuffled_jigsaws(&t, source.position, source.rotation, random)? {
+	'jigsaws: for source_jigsaw in source.element.shuffled_jigsaws(t, source.position, source.rotation, random)? {
 		let (sx, sy, sz) = step(source_jigsaw.front);
 		let target_jigsaw_pos = (source_jigsaw.pos.0 + sx, source_jigsaw.pos.1 + sy, source_jigsaw.pos.2 + sz);
 		let source_local_y = source_jigsaw.pos.1 - source_box_y;
@@ -667,8 +697,8 @@ fn try_placing_children(
 			let mut rotations = Rotation::ALL;
 			shuffle(&mut rotations, random);
 			for rotation in rotations {
-				let target_jigsaws = target.shuffled_jigsaws(&t, (0, 0, 0), rotation, random)?;
-				let Some(hack_box) = target.bounding_box(&t, (0, 0, 0), rotation)? else { continue };
+				let target_jigsaws = target.shuffled_jigsaws(t, (0, 0, 0), rotation, random)?;
+				let Some(hack_box) = target.bounding_box(t, (0, 0, 0), rotation)? else { continue };
 				let expand_to = if ctx.expansion_hack && hack_box.y_span() <= 16 {
 					let mut max = 0;
 					for j in &target_jigsaws {
@@ -697,7 +727,7 @@ fn try_placing_children(
 					}
 					let local = target_jigsaw.pos;
 					let raw_pos = (target_jigsaw_pos.0 - local.0, target_jigsaw_pos.1 - local.1, target_jigsaw_pos.2 - local.2);
-					let Some(raw_box) = target.bounding_box(&t, raw_pos, rotation)? else { continue };
+					let Some(raw_box) = target.bounding_box(t, raw_pos, rotation)? else { continue };
 					let raw_y = raw_box.min_y;
 					let target_rigid = target.projection() == Projection::Rigid;
 					let target_local_y = local.1;

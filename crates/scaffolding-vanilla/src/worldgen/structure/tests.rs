@@ -281,3 +281,19 @@ fn start_boxes_match_the_dump() {
 	}
 	assert!(table.values().all(|(ok, total)| ok == total));
 }
+
+/// Threads that need the starts of the same chunk at the same time make them once and share
+/// the result (the village at chunk 74, 9 of the seed `Scaffolding`).
+#[test]
+fn concurrent_starts_of_a_chunk_are_made_once() {
+	let seed = crate::worldgen::seed::parse_seed("Scaffolding").unwrap();
+	let generator = OverworldGenerator::new(seed, DimensionType::OVERWORLD);
+	let pos = ChunkPos::new(74, 9);
+	let results: Vec<Arc<[StructureStart]>> = std::thread::scope(|scope| {
+		let handles: Vec<_> = (0..4).map(|_| scope.spawn(|| generator.structures().starts(&generator, pos))).collect();
+		handles.into_iter().map(|h| h.join().unwrap()).collect()
+	});
+	assert!(results[0].iter().any(|s| s.structure.name == "minecraft:village_plains"), "{:?}", results[0].iter().map(|s| s.structure.name).collect::<Vec<_>>());
+	assert!(results.iter().all(|r| Arc::ptr_eq(r, &results[0])), "each thread gets the same starts");
+	assert!(generator.structures().lock_cache().making.is_empty());
+}

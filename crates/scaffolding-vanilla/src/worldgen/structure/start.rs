@@ -303,6 +303,7 @@ fn build_pieces(ctx: &mut Context, templates: Option<&super::template::Structure
 				expansion_hack: stub.expansion_hack,
 				waterlogging: jigsaw::structure_waterlogging(ctx.def.name),
 				base_height: &base_height,
+				cache: jigsaw::Templates::new(&templates),
 			};
 			jigsaw::add_pieces(&jctx, stub.center, stub.root, &mut ctx.random)?.into_iter().map(Piece::Jigsaw).collect()
 		}

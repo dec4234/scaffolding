@@ -51,7 +51,7 @@ use super::material::VerticalAnchor;
 use super::random::{LegacyRandom, Random, RandomSource, WorldgenRandom};
 use scaffolding_core::ChunkPos;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 /// The radius of `createReferences`, in chunks.
 pub const REFERENCE_RADIUS: i32 = 8;
@@ -794,6 +794,8 @@ pub struct StructureState {
 	templates: Option<Arc<StructureTemplates>>,
 	/// The starts of the last chunks with a placement.
 	cache: Mutex<StartCache>,
+	/// Notified when a thread stops making the starts of a chunk (`StartCache::making`).
+	made: Condvar,
 	/// The starts of a chunk with no placement: none.
 	no_starts: Arc<[StructureStart]>,
 }
@@ -812,6 +814,23 @@ struct StartCache {
 	/// The last chunks with no start.
 	empty: HashMap<ChunkPos, Arc<[StructureStart]>>,
 	order: VecDeque<ChunkPos>,
+	/// The chunks whose starts a thread makes now. Another thread that needs them waits for that
+	/// thread, and does not make them again.
+	making: HashSet<ChunkPos>,
+}
+
+/// Removes a chunk from `StartCache::making` and wakes the waiting threads when it is dropped,
+/// also if the thread that makes the starts unwinds.
+struct Making<'a> {
+	state: &'a StructureState,
+	pos: ChunkPos,
+}
+
+impl Drop for Making<'_> {
+	fn drop(&mut self) {
+		self.state.lock_cache().making.remove(&self.pos);
+		self.state.made.notify_all();
+	}
 }
 
 impl StructureState {
@@ -831,6 +850,7 @@ impl StructureState {
 			rings: OnceLock::new(),
 			templates,
 			cache: Mutex::new(StartCache::default()),
+			made: Condvar::new(),
 			no_starts: Arc::from(Vec::new()),
 		}
 	}
@@ -964,10 +984,14 @@ impl StructureState {
 		if !self.has_placement(source, pos) {
 			return self.no_starts.clone();
 		}
-		if let Some(starts) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(pos) {
+		if let Some(starts) = self.lock_cache().get(pos) {
 			return starts;
 		}
 		self.make_starts(source, pos)
+	}
+
+	fn lock_cache(&self) -> MutexGuard<'_, StartCache> {
+		self.cache.lock().unwrap_or_else(|e| e.into_inner())
 	}
 
 	/// Whether a set of the dimension has a placement in a chunk. A chunk with no placement has
@@ -976,8 +1000,27 @@ impl StructureState {
 		self.sets.iter().any(|set| self.is_structure_chunk(source, set, pos.x, pos.z))
 	}
 
-	/// Makes the starts of a chunk that is not in the cache, and puts them in the cache.
+	/// Makes the starts of a chunk that is not in the cache, and puts them in the cache. If
+	/// another thread makes the starts of the chunk now, this waits for its result. The jigsaw
+	/// structures can take some hundred milliseconds, and many workers need the same start at
+	/// the same time. Making the starts reads only the biomes and the noise of the source, never
+	/// other starts, so a thread that makes starts never waits for another start.
 	fn make_starts(&self, source: &dyn StructureSource, pos: ChunkPos) -> Arc<[StructureStart]> {
+		let mut cache = self.lock_cache();
+		loop {
+			if let Some(existing) = cache.get(pos) {
+				return existing;
+			}
+			if cache.making.insert(pos) {
+				break;
+			}
+			cache = self.made.wait(cache).unwrap_or_else(|e| e.into_inner());
+		}
+		drop(cache);
+		let making = Making {
+			state: self,
+			pos,
+		};
 		let starts: Arc<[StructureStart]> = self
 			.tries_with_pieces(source, pos)
 			.into_iter()
@@ -992,11 +1035,8 @@ impl StructureState {
 				_ => None,
 			})
 			.collect();
-		let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-		if let Some(existing) = cache.get(pos) {
-			return existing;
-		}
-		cache.insert(pos, starts.clone());
+		self.lock_cache().insert(pos, starts.clone());
+		drop(making);
 		starts
 	}
 
@@ -1026,7 +1066,7 @@ impl StructureState {
 		let mut chunks: Vec<(ChunkPos, Option<Arc<[StructureStart]>>)> = placed.into_iter().map(|p| (p, None)).collect();
 		// Take the lock one time for all the chunks in the cache.
 		if !chunks.is_empty() {
-			let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+			let cache = self.lock_cache();
 			for (chunk, starts) in &mut chunks {
 				*starts = cache.get(*chunk);
 			}
