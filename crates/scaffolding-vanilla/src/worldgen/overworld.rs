@@ -43,11 +43,12 @@ use sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, LAVA, S
 use scaffolding_core::instance::SpawnPoint;
 use scaffolding_core::instance::block::block_name;
 use scaffolding_core::instance::dimension::DimensionType;
-use scaffolding_core::instance::generator::ChunkGenerator;
+use scaffolding_core::instance::generator::{ChunkGenerator, GenerationStats, StageTimer};
 use scaffolding_core::instance::generator::biome_id;
 use scaffolding_core::{Chunk, ChunkPos};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The noise settings `minecraft:overworld`: the noise starts at Y -64 and is 384 blocks high.
 pub const NOISE_MIN_Y: i32 = -64;
@@ -86,6 +87,17 @@ pub struct OverworldGenerator {
 	/// The structure sets, the ring positions of the strongholds, and the starts of the last
 	/// chunks.
 	structures: StructureState,
+	/// The time of the terrain stages, for the timings report.
+	timers: TerrainTimers,
+}
+
+/// The time of the terrain stages of the overworld.
+#[derive(Default)]
+struct TerrainTimers {
+	biomes: StageTimer,
+	noise: StageTimer,
+	surface: StageTimer,
+	carvers: StageTimer,
 }
 
 pub use super::feature::PostProcessPos;
@@ -136,6 +148,7 @@ impl OverworldGenerator {
 				overworld_feature_steps(),
 			),
 			structures,
+			timers: TerrainTimers::default(),
 		}
 	}
 
@@ -236,7 +249,7 @@ impl OverworldGenerator {
 		if let Some(biomes) = self.biome_cache.lock().unwrap_or_else(|e| e.into_inner()).chunks.get(&pos).cloned() {
 			return biomes;
 		}
-		let biomes: Arc<[&'static str]> = self.biomes.chunk_biomes(pos, self.dimension.min_y, self.dimension.height).into();
+		let biomes: Arc<[&'static str]> = self.timers.biomes.time(|| self.biomes.chunk_biomes(pos, self.dimension.min_y, self.dimension.height).into());
 		let mut cache = self.biome_cache.lock().unwrap_or_else(|e| e.into_inner());
 		if let Some(cached) = cache.chunks.get(&pos) {
 			return cached.clone();
@@ -296,6 +309,7 @@ impl OverworldGenerator {
 			return terrain;
 		}
 		let Some(volume) = self.chunk_volume(pos) else { return terrain };
+		let noise_start = Instant::now();
 		let post_processing = &mut terrain.post_processing;
 		let mut ctx = SamplerContext::cached();
 		let mut aquifer = NoiseBasedAquifer::new(&self.aquifer, FLUID_PICKER, &mut ctx, &volume);
@@ -328,6 +342,7 @@ impl OverworldGenerator {
 				}
 			}
 		}
+		self.timers.noise.record(noise_start.elapsed());
 		if last == Stage::Noise {
 			return terrain;
 		}
@@ -335,7 +350,9 @@ impl OverworldGenerator {
 		let (min_y, height) = (self.dimension.min_y, self.dimension.height);
 		let zoom = BiomeZoom::new(self.zoom_seed, pos, min_y, height, |p| self.chunk_biomes(p));
 		let mut fluids = Vec::new();
+		let surface_start = Instant::now();
 		let mut heights = self.surface.build_surface(chunk, &mut ctx, &volume, &zoom, &mut fluids);
+		self.timers.surface.record(surface_start.elapsed());
 		post_processing.extend(fluids.into_iter().map(|(x, y, z)| PostProcessPos {
 			x,
 			y,
@@ -347,6 +364,7 @@ impl OverworldGenerator {
 
 		// `generateCarvers`. Each overworld biome has the same carvers, so the biome of each
 		// start chunk is not searched.
+		let carvers_start = Instant::now();
 		let mask = carver::carving_mask(&self.seeds, &GENERATION_CONTEXT, pos, false, |_| &carver::OVERWORLD_CARVERS);
 		let (min_x, min_z) = (pos.x * 16, pos.z * 16);
 		// `applyCarvingMask`: each run of the mask from the top down. The grass flag stays set
@@ -389,6 +407,7 @@ impl OverworldGenerator {
 			}
 		});
 		terrain.carving_mask = Some(mask);
+		self.timers.carvers.record(carvers_start.elapsed());
 		terrain
 	}
 
@@ -496,6 +515,30 @@ impl TerrainSource for OverworldGenerator {
 }
 
 impl ChunkGenerator for OverworldGenerator {
+	fn generation_stats(&self) -> Option<GenerationStats> {
+		let t = &self.timers;
+		let mut stats = self.features.generation_stats();
+		stats.merge(GenerationStats {
+			stages: vec![
+				t.biomes.stage("Biomes", "The noise biomes of one chunk (only the chunks that were not in the biome cache)."),
+				t.noise.stage("Noise fill", "The density and the aquifers of one chunk."),
+				t.surface.stage("Surface", "The surface rules of one chunk."),
+				t.carvers.stage("Carvers", "The caves and canyons that reach one chunk."),
+			],
+			..Default::default()
+		});
+		stats.merge(self.structures.generation_stats());
+		Some(stats)
+	}
+
+	fn reset_generation_stats(&self) {
+		for timer in [&self.timers.biomes, &self.timers.noise, &self.timers.surface, &self.timers.carvers] {
+			timer.reset();
+		}
+		self.features.reset_generation_stats();
+		self.structures.reset_generation_stats();
+	}
+
 	fn sample_biome(&self, x: i32, y: i32, z: i32) -> Option<&'static str> {
 		Some(StructureSource::noise_biome(self, x >> 2, y >> 2, z >> 2))
 	}

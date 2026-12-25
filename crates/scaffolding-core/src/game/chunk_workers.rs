@@ -77,6 +77,7 @@ struct LoadJob {
 	instance: InstanceId,
 	pos: ChunkPos,
 	job: ChunkJob,
+	queued: Instant,
 }
 
 /// A chunk packet to make from a snapshot and to encode for each compression threshold.
@@ -86,11 +87,36 @@ pub(crate) struct EncodeJob {
 	pub(crate) revision: Revision,
 	pub(crate) parts: ChunkPacketParts,
 	pub(crate) formats: Vec<Option<u32>>,
+	pub(crate) queued: Instant,
 }
 
 struct LightWork {
 	instance: InstanceId,
 	job: LightJob,
+	queued: Instant,
+}
+
+/// The time that a job waited in its queue and the time that it ran.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct JobTime {
+	pub(crate) wait: Duration,
+	pub(crate) run: Duration,
+}
+
+/// The state of the queues now, for the timings report.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct QueueStats {
+	pub(crate) player_loads: usize,
+	pub(crate) pregen_loads: usize,
+	pub(crate) encodes: usize,
+	pub(crate) lights: usize,
+	pub(crate) running_loads: usize,
+	pub(crate) running_encodes: usize,
+	pub(crate) limits: (usize, usize),
+	pub(crate) load_time: Duration,
+	pub(crate) encode_time: Duration,
+	pub(crate) load_room: usize,
+	pub(crate) encode_room: usize,
 }
 
 /// The result of a job, for the game loop.
@@ -100,17 +126,39 @@ pub(crate) enum ChunkResult {
 		instance: InstanceId,
 		pos: ChunkPos,
 		chunk: Option<PreparedChunk>,
+		time: JobTime,
 	},
 	Encode {
 		instance: InstanceId,
 		pos: ChunkPos,
 		revision: Revision,
 		frames: Vec<Frame>,
+		time: JobTime,
 	},
 	Light {
 		instance: InstanceId,
 		lit: LitChunk,
+		time: JobTime,
 	},
+}
+
+impl ChunkResult {
+	fn set_run_time(&mut self, run: Duration) {
+		match self {
+			ChunkResult::Load {
+				time,
+				..
+			}
+			| ChunkResult::Encode {
+				time,
+				..
+			}
+			| ChunkResult::Light {
+				time,
+				..
+			} => time.run = run,
+		}
+	}
 }
 
 enum Job {
@@ -121,25 +169,36 @@ enum Job {
 
 impl Job {
 	fn run(self) -> ChunkResult {
-		match self {
+		let started = Instant::now();
+		let mut result = match self {
 			Job::Load(LoadJob {
 				instance,
 				pos,
 				job,
+				queued,
 			}) => ChunkResult::Load {
 				instance,
 				pos,
 				chunk: catch_unwind(AssertUnwindSafe(|| job.load(pos))).ok(),
+				time: JobTime {
+					wait: started - queued,
+					run: Duration::ZERO,
+				},
 			},
 			Job::Encode(job) => ChunkResult::Encode {
 				instance: job.instance,
 				pos: job.pos,
 				revision: job.revision,
 				frames: catch_unwind(AssertUnwindSafe(|| encode_all(&job.parts.into_packet(), job.pos, &job.formats))).unwrap_or_default(),
+				time: JobTime {
+					wait: started - job.queued,
+					run: Duration::ZERO,
+				},
 			},
 			Job::Light(LightWork {
 				instance,
 				job,
+				queued,
 			}) => {
 				let light = catch_unwind(AssertUnwindSafe(|| job.run())).ok();
 				ChunkResult::Light {
@@ -149,9 +208,15 @@ impl Job {
 						sections: job.sections,
 						light,
 					},
+					time: JobTime {
+						wait: started - queued,
+						run: Duration::ZERO,
+					},
 				}
 			}
-		}
+		};
+		result.set_run_time(started.elapsed());
+		result
 	}
 }
 
@@ -240,6 +305,39 @@ impl Queues {
 
 	fn has_encode_room(&self) -> bool {
 		self.encodes.len() + self.lights.len() < queue_room(self.limits.encodes, self.encode_time)
+	}
+
+	/// Sort the queued player loads by their rank, lowest first, and remove the loads with no
+	/// rank. Returns the removed loads.
+	fn sort_player(&mut self, rank: impl Fn(InstanceId, ChunkPos) -> Option<u64>) -> Vec<(InstanceId, ChunkPos)> {
+		let mut removed = Vec::new();
+		let mut ranked: Vec<(u64, LoadJob)> = Vec::with_capacity(self.player.len());
+		for job in self.player.drain(..) {
+			match rank(job.instance, job.pos) {
+				Some(r) => ranked.push((r, job)),
+				None => removed.push((job.instance, job.pos)),
+			}
+		}
+		// A stable sort keeps the order of the requests for the same rank.
+		ranked.sort_by_key(|(r, _)| *r);
+		self.player.extend(ranked.into_iter().map(|(_, job)| job));
+		removed
+	}
+
+	fn stats(&self) -> QueueStats {
+		QueueStats {
+			player_loads: self.player.len(),
+			pregen_loads: self.pregen.len(),
+			encodes: self.encodes.len(),
+			lights: self.lights.len(),
+			running_loads: self.running_loads,
+			running_encodes: self.running_encodes,
+			limits: (self.limits.loads, self.limits.encodes),
+			load_time: self.load_time,
+			encode_time: self.encode_time,
+			load_room: queue_room(self.limits.loads, self.load_time),
+			encode_room: queue_room(self.limits.encodes, self.encode_time),
+		}
 	}
 
 	fn promote(&mut self, instance: InstanceId, pos: ChunkPos) {
@@ -346,6 +444,7 @@ impl ChunkWorkers {
 			instance,
 			pos,
 			job,
+			queued: Instant::now(),
 		};
 		let mut queues = pool.shared.lock();
 		match priority {
@@ -369,8 +468,21 @@ impl ChunkWorkers {
 		pool.shared.lock().lights.push_back(LightWork {
 			instance,
 			job,
+			queued: Instant::now(),
 		});
 		pool.shared.wake.notify_one();
+	}
+
+	/// Sort the queued player loads by `rank` (lowest first), and remove the loads that `rank`
+	/// gives no rank: no player needs them any more. Returns the removed loads, so that the
+	/// instances forget them.
+	pub(crate) fn sort_player_loads(&self, rank: impl Fn(InstanceId, ChunkPos) -> Option<u64>) -> Vec<(InstanceId, ChunkPos)> {
+		self.pool.as_ref().map_or_else(Vec::new, |pool| pool.shared.lock().sort_player(rank))
+	}
+
+	/// The state of the queues now, or `None` before the pool starts.
+	pub(crate) fn queue_stats(&self) -> Option<QueueStats> {
+		self.pool.as_ref().map(|pool| pool.shared.lock().stats())
 	}
 
 	/// Move a queued pre-generation load into the player queue, if the player queue has room.
@@ -414,6 +526,7 @@ fn work(shared: &Shared, results: &SyncSender<ChunkResult>) {
 		};
 		let started = Instant::now();
 		let result = job.run();
+		// The mean of the queue room has the time of the job only, not its wait.
 		shared.lock().finish(&result, started.elapsed());
 		// The free slot can take a job that waits for a slot of this kind.
 		shared.wake.notify_all();
@@ -443,6 +556,7 @@ mod tests {
 			instance: id,
 			pos: ChunkPos::new(x, 0),
 			job: instances.get(id).unwrap().chunk_job(),
+			queued: Instant::now(),
 		}
 	}
 
@@ -467,6 +581,7 @@ mod tests {
 				instance: id,
 				pos: first.pos,
 				chunk: None,
+				time: JobTime::default(),
 			},
 			Duration::from_millis(1),
 		);
@@ -495,6 +610,21 @@ mod tests {
 		queues.promote(id, ChunkPos::new(2, 0));
 		assert_eq!(positions(&queues.player), [ChunkPos::new(3, 0), ChunkPos::new(1, 0)], "the player queue is bounded");
 		assert_eq!(positions(&queues.pregen), [ChunkPos::new(2, 0), ChunkPos::new(4, 0)]);
+	}
+
+	#[test]
+	fn sorting_the_player_loads_orders_them_and_removes_the_unwanted() {
+		let (instances, id) = instances();
+		let mut queues = Queues::new(Limits {
+			loads: 1,
+			encodes: 0,
+		});
+		for x in [5, 1, 9, 3] {
+			queues.player.push_back(load(&instances, id, x));
+		}
+		let removed = queues.sort_player(|_, pos| (pos.x != 9).then_some(pos.x as u64));
+		assert_eq!(removed, [(id, ChunkPos::new(9, 0))]);
+		assert_eq!(positions(&queues.player), [ChunkPos::new(1, 0), ChunkPos::new(3, 0), ChunkPos::new(5, 0)]);
 	}
 
 	#[test]

@@ -76,8 +76,10 @@ use scaffolding_core::instance::dimension::DimensionType;
 use scaffolding_core::{Chunk, ChunkPos};
 use sorter::FeatureSteps;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use scaffolding_core::instance::generator::{GenerationStage, GenerationStats, GenerationTable, GenerationValue, StageTimer};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 /// The six vanilla heightmap types (`Heightmap.Types`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -690,6 +692,61 @@ pub struct FeatureStage {
 	helpers: AtomicUsize,
 	/// The most helper threads at the same time (`set_helper_threads`).
 	max_helpers: usize,
+	/// The measurements of the stage, for the timings report.
+	timings: FeatureTimings,
+}
+
+/// The measurements of a `FeatureStage` (`FeatureStage::generation_stats`).
+#[derive(Default)]
+struct FeatureTimings {
+	/// `generate`: one finished chunk, with all the work that it waits for.
+	generate: StageTimer,
+	terrain: StageTimer,
+	decorate: StageTimer,
+	structure_starts: StageTimer,
+	postprocess: StageTimer,
+	/// The time that a worker waited for chunks that another worker had taken (`wait_free`).
+	wait_busy: StageTimer,
+	/// The decorations in a local cache: work that the stage did before and does again,
+	/// because the cache removed a chunk that it needed again.
+	restores: AtomicU64,
+	cascades: AtomicU64,
+	cascade_chunks: AtomicU64,
+	largest_cascade: AtomicU64,
+	helper_threads: AtomicU64,
+	evicted: AtomicU64,
+	forgotten: AtomicU64,
+	/// The time of each placed feature, by step and index (`FeatureSteps::feature`).
+	features: Vec<Vec<StageTimer>>,
+	/// The time of the pieces of each structure in the decorations.
+	structures: Mutex<HashMap<&'static str, Arc<StageTimer>>>,
+}
+
+/// The most rows of each table of the timings report.
+const TABLE_ROWS: usize = 60;
+
+impl FeatureTimings {
+	fn new(steps: &FeatureSteps) -> Self {
+		Self {
+			features: (0..steps.step_count()).map(|step| (0..steps.features_in_step(step)).map(|_| StageTimer::new()).collect()).collect(),
+			..Self::default()
+		}
+	}
+
+	fn structure(&self, name: &'static str) -> Arc<StageTimer> {
+		self.structures.lock().unwrap_or_else(|e| e.into_inner()).entry(name).or_default().clone()
+	}
+
+	fn reset(&self) {
+		for timer in [&self.generate, &self.terrain, &self.decorate, &self.structure_starts, &self.postprocess, &self.wait_busy] {
+			timer.reset();
+		}
+		self.features.iter().flatten().for_each(StageTimer::reset);
+		self.structures.lock().unwrap_or_else(|e| e.into_inner()).clear();
+		for counter in [&self.restores, &self.cascades, &self.cascade_chunks, &self.largest_cascade, &self.helper_threads, &self.evicted, &self.forgotten] {
+			counter.store(0, Ordering::Relaxed);
+		}
+	}
 }
 
 /// Helper threads that `FeatureStage::parallel_for` reserved. The drop gives them back, also if a
@@ -817,7 +874,90 @@ impl FeatureStage {
 			order: DecorationOrder::default(),
 			helpers: AtomicUsize::new(0),
 			max_helpers: std::thread::available_parallelism().map_or(0, |n| n.get()),
+			timings: FeatureTimings::new(steps),
 		}
+	}
+
+	/// The measurements of the stage since the last reset, and its cache sizes now.
+	pub fn generation_stats(&self) -> GenerationStats {
+		let t = &self.timings;
+		let count = |c: &AtomicU64| c.load(Ordering::Relaxed);
+		let (cached, decorated, busy) = {
+			let cache = self.lock();
+			(cache.chunks.len(), cache.decorated.len(), cache.busy.len())
+		};
+		let terrain_cached = self.terrain.lock().unwrap_or_else(|e| e.into_inner()).chunks.len();
+		GenerationStats {
+			stages: vec![
+				t.generate.stage("Finished chunk", "One generate call of a chunk worker: the chunk and all the work that it waits for (terrain, decorations, postprocessing)."),
+				t.terrain.stage("Terrain", "The terrain of one chunk: biomes, noise, surface and carvers, with the structure references."),
+				t.decorate.stage("Decoration", "applyBiomeDecoration of one chunk: the structure pieces and the features in its 3 x 3 area."),
+				t.structure_starts.stage("Structure starts (decoration)", "The structure starts that reference a chunk, before its decoration."),
+				t.postprocess.stage("Postprocessing", "The fluid and shape updates of a finished chunk."),
+				t.wait_busy.stage("Wait for busy chunks", "A worker waited for chunks that another worker was decorating or finishing."),
+			],
+			counters: vec![
+				GenerationValue::new("Restored decorations", "Decorations made again in a local cache, because the feature cache removed a chunk that was needed again.", count(&t.restores)),
+				GenerationValue::new("Cascades", "Groups of decorations that a request started (the chunks that must be decorated first in the fixed order).", count(&t.cascades)),
+				GenerationValue::new("Cascade chunks", "The chunks that all cascades decorated.", count(&t.cascade_chunks)),
+				GenerationValue::new("Largest cascade", "The most chunks in one cascade.", count(&t.largest_cascade)),
+				GenerationValue::new("Helper threads", "The decoration helper threads that were started.", count(&t.helper_threads)),
+				GenerationValue::new("Evicted chunks", "Chunks that the feature cache removed.", count(&t.evicted)),
+				GenerationValue::new("Forgotten decorations", "Decorated chunks that the cache forgot. They are decorated again if they are needed.", count(&t.forgotten)),
+			],
+			tables: self.tables(),
+			gauges: vec![
+				GenerationValue::new("Feature cache chunks", "The chunks in the feature cache now.", cached as u64),
+				GenerationValue::new("Feature cache capacity", "The most chunks in the feature cache.", self.capacity as u64),
+				GenerationValue::new("Decorated chunks", "The chunks that the stage records as decorated now.", decorated as u64),
+				GenerationValue::new("Busy chunks", "The chunks that workers have taken out of the cache now.", busy as u64),
+				GenerationValue::new("Terrain cache chunks", "The chunks in the shared terrain cache now.", terrain_cached as u64),
+				GenerationValue::new("Helper threads running", "The decoration helper threads that run now.", self.helpers.load(Ordering::Relaxed) as u64),
+			],
+		}
+	}
+
+	/// Clear the measurements of `generation_stats`.
+	pub fn reset_generation_stats(&self) {
+		self.timings.reset();
+	}
+
+	/// The tables of the features and the structure pieces, most total time first.
+	fn tables(&self) -> Vec<GenerationTable> {
+		let sorted = |mut rows: Vec<GenerationStage>| {
+			rows.retain(|r| r.calls > 0);
+			rows.sort_by(|a, b| b.total.cmp(&a.total));
+			rows.truncate(TABLE_ROWS);
+			rows
+		};
+		let features = self
+			.timings
+			.features
+			.iter()
+			.enumerate()
+			.flat_map(|(step, timers)| timers.iter().enumerate().filter_map(move |(index, timer)| Some((self.steps.feature(step, index)?, timer))))
+			.map(|(feature, timer)| timer.stage(feature.key, "One placed feature (all its placements) in one decoration."))
+			.collect();
+		let structures = self
+			.timings
+			.structures
+			.lock()
+			.unwrap_or_else(|e| e.into_inner())
+			.iter()
+			.map(|(name, timer)| timer.stage(name, "The pieces of one structure start in one decoration."))
+			.collect();
+		vec![
+			GenerationTable {
+				name: "Features",
+				description: "The time of each placed feature in the decorations.",
+				rows: sorted(features),
+			},
+			GenerationTable {
+				name: "Structure pieces",
+				description: "The time to place the pieces of each structure in the decorations.",
+				rows: sorted(structures),
+			},
+		]
 	}
 
 	/// Use at most `threads` helper threads at the same time, for all workers together. The fixed
@@ -851,6 +991,7 @@ impl FeatureStage {
 				if std::thread::Builder::new().name("decoration helper".into()).spawn_scoped(scope, &run).is_err() {
 					break;
 				}
+				self.timings.helper_threads.fetch_add(1, Ordering::Relaxed);
 			}
 			run();
 		});
@@ -912,19 +1053,26 @@ impl FeatureStage {
 
 	/// Wait until no chunk of `area` is busy.
 	fn wait_free<'a>(&'a self, mut cache: MutexGuard<'a, FeatureCache>, area: &[ChunkPos]) -> MutexGuard<'a, FeatureCache> {
+		if !area.iter().any(|p| cache.busy.contains(p)) {
+			return cache;
+		}
+		let start = Instant::now();
 		while area.iter().any(|p| cache.busy.contains(p)) {
 			cache = self.released.wait(cache).unwrap_or_else(|e| e.into_inner());
 		}
+		self.timings.wait_busy.record(start.elapsed());
 		cache
 	}
 
 	/// Generate the finished chunk at `pos` into `out`: the terrain of the chunk and the features
 	/// of the chunk and of its 8 neighbors.
 	pub fn generate(&self, source: &dyn TerrainSource, pos: ChunkPos, out: &mut Chunk) {
+		let start = Instant::now();
 		match self.order {
 			DecorationOrder::Fixed => self.generate_fixed(source, pos, out),
 			DecorationOrder::Requests => self.generate_requests(source, pos, out),
 		}
+		self.timings.generate.record(start.elapsed());
 	}
 
 	/// `generate` in the order of the requests.
@@ -947,7 +1095,7 @@ impl FeatureStage {
 			first.into_iter().chain(needed).map(|n| (n, self.terrain_handle(n))).collect::<Vec<_>>()
 		};
 		for (pos, chunk) in &prefetched {
-			chunk.get_or_init(|| source.terrain(*pos));
+			chunk.get_or_init(|| self.timings.terrain.time(|| source.terrain(*pos)));
 		}
 		let prefetched: HashMap<ChunkPos, SharedTerrain> = prefetched.into_iter().collect();
 
@@ -1038,7 +1186,7 @@ impl FeatureStage {
 			random: None,
 			templates: source.structure_templates(),
 		};
-		postprocess::post_process(&mut region);
+		self.timings.postprocess.time(|| postprocess::post_process(&mut region));
 		region.chunks
 	}
 
@@ -1103,6 +1251,7 @@ impl FeatureStage {
 			let protos = neighbors(n)
 				.map(|p| local.remove(&p).unwrap_or_else(|| ProtoChunk::from_terrain(self.terrain(source, p, prefetched))))
 				.collect();
+			self.timings.restores.fetch_add(1, Ordering::Relaxed);
 			let protos = self.decorate(source, n, protos);
 			local.extend(neighbors(n).zip(protos));
 		}
@@ -1145,7 +1294,7 @@ impl FeatureStage {
 	/// terrain cache. The first worker that needs it makes it.
 	fn terrain(&self, source: &dyn TerrainSource, pos: ChunkPos, prefetched: &HashMap<ChunkPos, SharedTerrain>) -> TerrainChunk {
 		let handle = prefetched.get(&pos).cloned().unwrap_or_else(|| self.terrain_handle(pos));
-		handle.get_or_init(|| source.terrain(pos)).clone()
+		handle.get_or_init(|| self.timings.terrain.time(|| source.terrain(pos))).clone()
 	}
 
 	/// Remove the least recently used chunks until the cache has `capacity` chunks. The chunks of
@@ -1177,10 +1326,12 @@ impl FeatureStage {
 		for &(_, p) in &by_use {
 			chunks.remove(&p);
 		}
+		self.timings.evicted.fetch_add(by_use.len() as u64, Ordering::Relaxed);
 		for (_, p) in by_use {
 			for d in neighbors(p) {
 				if decorated.contains(&d) && !neighbors(d).any(|n| chunks.contains_key(&n) || busy.contains(&n)) {
 					decorated.remove(&d);
+					self.timings.forgotten.fetch_add(1, Ordering::Relaxed);
 				}
 			}
 		}
@@ -1205,8 +1356,10 @@ impl FeatureStage {
 			random: None,
 			templates: source.structure_templates(),
 		};
-		let starts = source.structure_starts(pos);
+		let start = Instant::now();
+		let starts = self.timings.structure_starts.time(|| source.structure_starts(pos));
 		self.apply_biome_decoration(&mut region, &starts);
+		self.timings.decorate.record(start.elapsed());
 		region.chunks
 	}
 
@@ -1247,7 +1400,8 @@ impl FeatureStage {
 					random.set_feature_seed(decoration_seed, start.structure.step_index(), step as i32);
 					last = Some(start.structure.name);
 				}
-				start.place_in_chunk(region, &mut random, &chunk_box);
+				let timer = self.timings.structure(start.structure.name);
+				timer.time(|| start.place_in_chunk(region, &mut random, &chunk_box));
 			}
 			if step >= self.steps.step_count() {
 				continue;
@@ -1258,7 +1412,11 @@ impl FeatureStage {
 			for index in indices {
 				let Some(feature) = self.steps.feature(step, index) else { continue };
 				random.set_feature_seed(decoration_seed, index as i32, step as i32);
+				let start = Instant::now();
 				placement::place_with_biome_check(feature, self.steps, region, &mut random, (origin_x, origin_y, origin_z));
+				if let Some(timer) = self.timings.features.get(step).and_then(|t| t.get(index)) {
+					timer.record(start.elapsed());
+				}
 			}
 		}
 	}

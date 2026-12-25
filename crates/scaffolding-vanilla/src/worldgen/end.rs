@@ -421,6 +421,17 @@ impl TerrainSource for EndGenerator {
 }
 
 impl ChunkGenerator for EndGenerator {
+	fn generation_stats(&self) -> Option<scaffolding_core::instance::generator::GenerationStats> {
+		let mut stats = self.features.generation_stats();
+		stats.merge(self.structures.generation_stats());
+		Some(stats)
+	}
+
+	fn reset_generation_stats(&self) {
+		self.features.reset_generation_stats();
+		self.structures.reset_generation_stats();
+	}
+
 	fn sample_biome(&self, x: i32, y: i32, z: i32) -> Option<&'static str> {
 		Some(StructureSource::noise_biome(self, x >> 2, y >> 2, z >> 2))
 	}

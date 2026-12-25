@@ -128,6 +128,11 @@ impl FeatureSteps {
 		self.steps.len()
 	}
 
+	/// The number of placed features in a step.
+	pub fn features_in_step(&self, step: usize) -> usize {
+		self.steps.get(step).map_or(0, Vec::len)
+	}
+
 	/// The feature at an index of a step.
 	pub fn feature(&self, step: usize, index: usize) -> Option<&'static PlacedFeature> {
 		self.steps.get(step).and_then(|s| s.get(index)).copied()

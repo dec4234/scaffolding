@@ -27,6 +27,7 @@
 //! The timings are on by default (`[timings] enabled`). Each measurement reads the clock two
 //! times, so the cost is small.
 
+pub mod chunks;
 pub mod memory;
 pub mod report;
 
@@ -320,6 +321,8 @@ pub struct Timings {
 	sent_types_at_reset: PacketTypeCounts,
 	/// The time and the allocations of the listeners that ran inside the current listener.
 	pub(crate) nested: Cost,
+	/// The chunk loads, generations and waits.
+	pub(crate) chunks: chunks::ChunkTimings,
 }
 
 impl std::fmt::Debug for Timings {
@@ -383,6 +386,7 @@ impl Timings {
 			net_at_reset,
 			net,
 			nested: Cost::default(),
+			chunks: chunks::ChunkTimings::new(),
 		}
 	}
 
@@ -490,6 +494,11 @@ impl Timings {
 	}
 
 	/// The history samples, oldest first.
+	/// The chunk loads, generations and waits since the last reset.
+	pub fn chunks(&self) -> &chunks::ChunkTimings {
+		&self.chunks
+	}
+
 	pub fn history(&self) -> impl Iterator<Item = &HistorySample> {
 		self.history.iter()
 	}

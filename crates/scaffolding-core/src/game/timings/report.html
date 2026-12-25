@@ -319,11 +319,14 @@ function lineChart(points, opts = {}) {
 	return svg;
 }
 
-/// A bar chart of the tick time histogram.
-function histogramChart() {
+/// A bar chart of a histogram: the tick time histogram by default. `opts` can give other
+/// `buckets` ({from_ms, to_ms, ticks}), the `unit` text, the `noun` of the counts, and the
+/// limit (`over`) from which a bar shows as slow.
+function histogramChart(opts = {}) {
 	const W = 560, H = 190, L = 44, R = 12, T = 10, B = 34;
-	const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Tick time distribution" });
-	const buckets = D.histogram;
+	const buckets = opts.buckets || D.histogram, noun = opts.noun || "ticks", over = opts.over ?? D.tick_budget_ms;
+	const total = Math.max(buckets.reduce((n, b) => n + b.ticks, 0), 1);
+	const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": opts.title || "Tick time distribution" });
 	const scale = yScale(Math.max(...buckets.map(b => b.ticks), 4)), yMax = scale.max;
 	const Y = y => T + (1 - y / yMax) * (H - T - B);
 	for (let i = 0; i <= scale.n; i++) {
@@ -336,23 +339,23 @@ function histogramChart() {
 	const slot = (W - L - R) / buckets.length, bw = Math.max(slot - 2, 2);
 	buckets.forEach((b, i) => {
 		const x = L + i * slot + 1, y = Y(b.ticks), h = Y(0) - y;
-		const over = b.from_ms >= D.tick_budget_ms;
+		const slow = b.from_ms >= over;
 		const r = Math.min(4, bw / 2, h);
 		const path = h > 0
 			? `M${x} ${Y(0)}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + bw - r}Q${x + bw} ${y} ${x + bw} ${y + r}V${Y(0)}Z`
 			: "";
-		if (path) svg.append(s("path", { class: over ? "bar over" : "bar", d: path }));
+		if (path) svg.append(s("path", { class: slow ? "bar over" : "bar", d: path }));
 		const t = s("text", { x: x + bw / 2, y: H - 20, "text-anchor": "middle" });
 		t.textContent = b.to_ms == null ? b.from_ms + "+" : "<" + b.to_ms;
 		svg.append(t);
 		const hit = s("rect", { class: "hit", x: L + i * slot, y: T, width: slot, height: H - T - B });
 		const range = b.to_ms == null ? `${b.from_ms} ms or more` : `${b.from_ms} to ${b.to_ms} ms`;
-		hit.addEventListener("pointermove", evt => showTip(evt, `<b>${range}</b><br>${int(b.ticks)} ticks (${pct(100 * b.ticks / ticks)})`));
+		hit.addEventListener("pointermove", evt => showTip(evt, `<b>${range}</b><br>${int(b.ticks)} ${noun} (${pct(100 * b.ticks / total)})`));
 		hit.addEventListener("pointerleave", hideTip);
 		svg.append(hit);
 	});
 	const unit = s("text", { x: L + (W - L - R) / 2, y: H - 4, "text-anchor": "middle" });
-	unit.textContent = "tick work time (ms)";
+	unit.textContent = opts.unit || "tick work time (ms)";
 	svg.append(unit);
 	return svg;
 }
@@ -816,6 +819,126 @@ function server() {
 }
 
 // ---------- page ----------
+// ---------- chunk generation ----------
+const KIND_TEXT = { request: "request to ready packet", game_thread: "load on the game thread", generation: "generation on a worker" };
+const chunkName = r => `${r.x}, ${r.z}`;
+const workCols = [
+	{ key: "name", label: "Work", left: true, value: r => r.name, render: r => $("span", { title: r.note || null }, r.name) },
+	{ key: "calls", label: "Count", value: r => r.calls, render: r => int(r.calls) },
+	{ key: "rate", label: "per second", value: r => r.calls / Math.max(D.duration_secs, 1e-9), render: r => fmt(r.calls / Math.max(D.duration_secs, 1e-9), 1) },
+	{ key: "mean", label: "mean", value: r => r.mean_ms, render: r => fmt(r.mean_ms, 2) + " ms" },
+	{ key: "max", label: "longest", value: r => r.max_ms, render: r => fmt(r.max_ms, 1) + " ms" },
+	{ key: "total", label: "total", value: r => r.total_ms, render: r => fmt(r.total_ms / 1000, 2) + " s" },
+];
+
+/// The chunk loads, queues and waits of the server.
+function chunkPipeline(C) {
+	const root = $("div");
+	const Q = C.queues;
+	root.append($("div", { class: "tiles" },
+		tile("Chunks waiting now", int(C.waiting_now), C.waiting_now ? `longest ${fmt(C.longest_wait_ms / 1000, 1)} s` : "no player waits", C.longest_wait_ms > 2000 ? ["critical", "a chunk waits more than 2 s"] : null),
+		tile("Request to ready", fmt(C.request_wait.mean_ms, 0) + " ms", `mean of ${int(C.request_wait.calls)} chunks, longest ${fmt(C.request_wait.max_ms / 1000, 1)} s`, C.request_wait.max_ms > 2000 ? ["warning", "slow chunks"] : null),
+		tile("Generated", fmt(C.generated.calls / Math.max(D.duration_secs, 1e-9), 1) + "/s", `mean ${fmt(C.generated.mean_ms, 1)} ms, longest ${fmt(C.generated.max_ms, 0)} ms`),
+		tile("Loaded from storage", fmt(C.storage_loads.calls / Math.max(D.duration_secs, 1e-9), 1) + "/s", `mean ${fmt(C.storage_loads.mean_ms, 2)} ms`),
+		tile("Load queue wait", fmt(C.load_queue_wait.mean_ms, 0) + " ms", `longest ${fmt(C.load_queue_wait.max_ms / 1000, 1)} s`, C.load_queue_wait.max_ms > 2000 ? ["warning", "long queue"] : null),
+		tile("Game thread loads", int(C.game_thread_loads.calls), C.game_thread_loads.calls ? `${fmt(C.game_thread_loads.total_ms, 0)} ms of tick time, longest ${fmt(C.game_thread_loads.max_ms, 0)} ms` : "none", C.game_thread_loads.max_ms > 50 ? ["critical", "the tick waited for a chunk"] : null),
+	));
+	root.append($("div", { class: "two" },
+		chartCard("Request to ready packet", `${int(C.request_wait.calls)} chunks: the time from the first request of a player to the ready packet`,
+			histogramChart({ buckets: C.wait_histogram, noun: "chunks", unit: "wait (ms)", over: 1000, title: "Chunk wait distribution" })),
+		$("div", {}, $("div", { class: "card" }, kv([
+			["Load workers", `${int(C.workers)}${Q ? `, ${int(Q.running_loads)} running` : ""}`],
+			["Encode and light workers", `${int(C.encode_workers)}${Q ? `, ${int(Q.running_encodes)} running` : ""}`],
+			["Prepare budget", C.prepare_per_tick ? `${int(C.prepare_per_tick)} chunks per tick` : "no limit"],
+			["Queued player loads", Q ? `${int(Q.player_loads)} (room ${int(Q.load_room)})` : "the workers did not start"],
+			["Queued pre-generation loads", Q ? int(Q.pregen_loads) : null],
+			["Queued encodes and lights", Q ? `${int(Q.encodes + Q.lights)} (room ${int(Q.encode_room)})` : null],
+			["Mean job time (queue room)", Q ? `loads ${fmt(Q.mean_load_ms, 1)} ms, encodes ${fmt(Q.mean_encode_ms, 2)} ms` : null],
+			["Discarded load results", int(C.discarded_loads)],
+			["Cancelled queued loads", int(C.cancelled_loads)],
+		])))));
+	const work = [
+		{ name: "Generation (worker)", note: "The generator time of the chunks that the workers made.", ...C.generated },
+		{ name: "Load from storage (worker)", note: "The loader (or template) time of the chunks that the workers read.", ...C.storage_loads },
+		{ name: "Load queue wait", note: "The time that a load waited in the queue before a worker started it.", ...C.load_queue_wait },
+		{ name: "Load or generation on the game thread", note: "Chunks that game code needed at once (for example a block change in a chunk that was not loaded). The tick waits for these.", ...C.game_thread_loads },
+		{ name: "Light (worker)", ...C.lights },
+		{ name: "Packet encode (worker)", ...C.encodes },
+		{ name: "Encode and light queue wait", ...C.encode_queue_wait },
+		{ name: "Request to ready packet", note: "From the first request of a player to the ready packet of the chunk.", ...C.request_wait },
+	];
+	root.append($("h2", { text: "Chunk work" }), table(work, workCols, { sort: "total", limit: 20 }));
+	const kindCol = { key: "kind", label: "What", left: true, value: r => r.kind ? KIND_TEXT[r.kind] || r.kind : "waits now" };
+	const slowCols = [
+		{ key: "name", label: "Chunk (x, z)", left: true, value: chunkName },
+		{ key: "world", label: "World", left: true, value: r => r.world },
+		kindCol,
+		{ key: "ms", label: "Time", value: r => r.ms, render: r => fmt(r.ms, 0) + " ms" },
+	];
+	root.append($("div", { class: "two" },
+		$("div", {}, $("h2", { text: "Slowest chunks" }), $("p", { class: "note", text: "The slowest requests, game thread loads and generations since the timings started." }),
+			table(C.slowest, slowCols, { sort: "ms", limit: 25, empty: "No chunk was measured" })),
+		$("div", {}, $("h2", { text: "Longest waits now" }), $("p", { class: "note", text: "The chunks that players wait for when the report was made." }),
+			table(C.longest_waits, slowCols, { sort: "ms", limit: 10, empty: "No player waits for a chunk" }))));
+	return root;
+}
+
+/// The stages of one generator.
+function generatorSection(g) {
+	const root = $("div");
+	const secs = Math.max(D.duration_secs, 1e-9);
+	const finished = g.stages.find(st => st.name === "Finished chunk");
+	const stageCols = [
+		{ key: "name", label: "Stage", left: true, value: r => r.name, render: r => $("span", { title: r.description }, r.name) },
+		{ key: "calls", label: "Calls", value: r => r.calls, render: r => int(r.calls) },
+		{ key: "per_chunk", label: "per finished chunk", value: r => finished && finished.calls ? r.calls / finished.calls : 0, render: r => finished && finished.calls ? fmt(r.calls / finished.calls, 2) : "-",
+			title: "The calls of the stage for each finished chunk. More than 1 for the terrain and the decorations, because a chunk needs its neighbors." },
+		{ key: "mean", label: "mean", value: r => r.calls ? r.total_ms / r.calls : 0, render: r => fmt(r.calls ? r.total_ms / r.calls : 0, 2) + " ms" },
+		{ key: "max", label: "longest", value: r => r.max_ms, render: r => fmt(r.max_ms, 1) + " ms" },
+		{ key: "total", label: "total", value: r => r.total_ms, render: r => shareCell(r.total_ms, Math.max(0, ...g.stages.map(x => x.total_ms)), fmt(r.total_ms / 1000, 2) + " s") },
+		{ key: "cores", label: "cores", value: r => r.total_ms / 1000 / secs, render: r => fmt(r.total_ms / 1000 / secs, 2), title: "The total time divided by the measured time: the mean number of threads in the stage" },
+	];
+	const rows = g.stages.filter(st => st.calls > 0);
+	root.append($("h2", { text: g.world }));
+	if (finished) {
+		root.append($("div", { class: "tiles" },
+			tile("Finished chunks", int(finished.calls), `${fmt(finished.calls / secs, 1)} per second`),
+			tile("Mean chunk", fmt(finished.calls ? finished.total_ms / finished.calls : 0, 1) + " ms", `longest ${fmt(finished.max_ms, 0)} ms`, finished.max_ms > 2000 ? ["critical", "a chunk took more than 2 s"] : null),
+			...g.stages.filter(st => st.name.startsWith("Wait") && st.calls > 0).map(st =>
+				tile(st.name, fmt(st.total_ms / 1000, 2) + " s", `${int(st.calls)} waits, longest ${fmt(st.max_ms, 0)} ms`, st.max_ms > 1000 ? ["warning", "long wait"] : null)),
+		));
+	}
+	root.append($("p", { class: "note", text: "A stage can run inside another stage (the decoration has the structure starts, the terrain has the noise, the surface and the carvers) and on more than one thread at a time, so the totals are not parts of one sum. Hover a stage for its description." }));
+	root.append(table(rows, stageCols, { sort: "total", limit: 40, empty: "The generator made no chunk since the timings started" }));
+	const values = [...g.counters.map(v => ({ ...v, kind: "since the reset" })), ...g.gauges.map(v => ({ ...v, kind: "now" }))];
+	root.append($("h2", { text: "Counters and caches" }), table(values, [
+		{ key: "name", label: "Name", left: true, value: r => r.name, render: r => $("span", { title: r.description }, r.name) },
+		{ key: "value", label: "Value", value: r => r.value, render: r => int(r.value) },
+		{ key: "kind", label: "", left: true, value: r => r.kind },
+		{ key: "description", label: "Meaning", left: true, value: r => r.description },
+	], { sort: "kind", limit: 40 }));
+	for (const t of g.tables) {
+		const maxTotal = Math.max(0, ...t.rows.map(r => r.total_ms));
+		root.append($("h2", { text: `${t.name} (${t.rows.length})` }), $("p", { class: "note", text: t.description }), table(t.rows, [
+			{ key: "name", label: "Name", left: true, value: r => r.name },
+			{ key: "total", label: "total", value: r => r.total_ms, render: r => shareCell(r.total_ms, maxTotal, fmt(r.total_ms, 1) + " ms") },
+			{ key: "calls", label: "Calls", value: r => r.calls, render: r => int(r.calls) },
+			{ key: "mean", label: "mean", value: r => r.calls ? r.total_ms / r.calls : 0, render: r => fmt(r.calls ? r.total_ms / r.calls : 0, 3) + " ms" },
+			{ key: "max", label: "longest", value: r => r.max_ms, render: r => fmt(r.max_ms, 2) + " ms" },
+		], { sort: "total", limit: 20, search: r => r.name, empty: "Nothing was measured" }));
+	}
+	return root;
+}
+
+function chunkGeneration() {
+	const C = D.chunks;
+	const root = $("div");
+	root.append($("p", { class: "note", text: "The chunk loads and generations, the worker queues, and the time that players wait for chunks, then the stages of each generator that measures itself. A long wait with a short generation time points to the queues or to the game thread; a long generation points to a stage of the generator." }));
+	root.append(chunkPipeline(C));
+	for (const g of C.generators) root.append(generatorSection(g));
+	return root;
+}
+
 const TABS = [
 	["Overview", overview],
 	["Breakdown", breakdown],
@@ -823,13 +946,15 @@ const TABS = [
 	["Memory", memory],
 	["Plugins", plugins],
 	["Worlds", worlds],
+	...(D.chunks && D.chunks.generation ? [["Chunk generation", chunkGeneration]] : []),
 	["Server", server],
 ];
 document.getElementById("meta").textContent =
 	`${date(D.created_ms)} · ${duration(D.duration_secs)} · ${int(D.ticks)} ticks · Scaffolding ${D.scaffolding_version}`;
 const nav = document.getElementById("tabs"), main = document.getElementById("main");
+const tabId = name => name.toLowerCase().replace(/ /g, "-");
 const sections = TABS.map(([name, build], i) => {
-	const sec = $("section", { class: "tab", id: "tab-" + name.toLowerCase(), role: "tabpanel" });
+	const sec = $("section", { class: "tab", id: "tab-" + tabId(name), role: "tabpanel" });
 	sec.dataset.built = "";
 	sec.build = build;
 	main.append(sec);
@@ -843,10 +968,10 @@ function select(i) {
 		sec.classList.toggle("active", i === j);
 		if (i === j && !sec.dataset.built) { sec.append(sec.build()); sec.dataset.built = "1"; }
 	});
-	history.replaceState(null, "", "#" + TABS[i][0].toLowerCase());
+	history.replaceState(null, "", "#" + tabId(TABS[i][0]));
 	hideTip();
 }
-const start = TABS.findIndex(([n]) => "#" + n.toLowerCase() === location.hash);
+const start = TABS.findIndex(([n]) => "#" + tabId(n) === location.hash);
 select(start < 0 ? 0 : start);
 </script>
 </body>

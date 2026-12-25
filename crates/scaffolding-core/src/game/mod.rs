@@ -143,6 +143,9 @@ pub struct GameContext {
 	/// The time of each system and listener. See `timings`.
 	#[cfg(feature = "timings")]
 	pub(crate) timings: Timings,
+	/// The chunks that players wait for, for the chunk timings.
+	#[cfg(feature = "timings")]
+	pub(crate) chunk_waits: timings::chunks::ChunkWaits,
 	queue: Vec<GameCommand>,
 	/// The last protocol entity ID.
 	next_network_id: i32,
@@ -163,6 +166,8 @@ impl GameContext {
 		Self {
 			#[cfg(feature = "timings")]
 			timings: Timings::new(&config.timings, server_stats.clone()),
+			#[cfg(feature = "timings")]
+			chunk_waits: Default::default(),
 			server_stats,
 			config,
 			players: Players::default(),

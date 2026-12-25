@@ -40,6 +40,8 @@ impl GameContext {
 	/// Move the chunk view of each player that went into a new chunk, prepare the chunks that the
 	/// players wait for, and send the ready chunks at the speed of each client.
 	pub(crate) fn send_chunks(&mut self) {
+		#[cfg(feature = "timings")]
+		self.reset_generator_timings();
 		self.finish_chunk_work();
 		let view_distance = self.config.view_distance;
 		for (_, player) in self.players.iter_mut() {
@@ -58,9 +60,36 @@ impl GameContext {
 		}
 
 		let requests = self.chunk_requests(&order);
+		#[cfg(feature = "timings")]
+		self.chunk_waits.update(requests.keys(), &self.instances, &mut self.timings.chunks);
 		self.prepare_chunks(requests);
 		self.deliver_chunks(&order);
 		self.tick_pregen();
+		#[cfg(feature = "timings")]
+		self.record_game_thread_loads();
+	}
+
+	/// After a reset of the timings, reset the measurements of the generators too.
+	#[cfg(feature = "timings")]
+	fn reset_generator_timings(&mut self) {
+		if std::mem::take(&mut self.timings.chunks.reset_generators) {
+			for (_, instance) in self.instances.iter() {
+				instance.reset_generation_stats();
+			}
+		}
+	}
+
+	/// Give the loads and generations of the game thread to the timings.
+	#[cfg(feature = "timings")]
+	fn record_game_thread_loads(&mut self) {
+		let ids: Vec<InstanceId> = self.instances.iter().map(|(id, _)| id).collect();
+		for id in ids {
+			let Some(instance) = self.instances.get_mut(id) else { continue };
+			for (pos, time) in instance.take_game_thread_loads() {
+				self.timings.chunks.game_thread_loads.record(time);
+				self.timings.chunks.record_slow(id, pos, crate::game::timings::chunks::SlowKind::GameThread, time);
+			}
+		}
 	}
 
 	/// The chunks in the window of each player that are not ready.
@@ -109,6 +138,14 @@ impl GameContext {
 		};
 		let encode_workers = config.encode_workers > 0;
 		let can_spawn = config.use_workers() && self.start_chunk_workers();
+		// The rank of each chunk that the requests of this tick need: the order of the requests.
+		let mut ranks: HashMap<(InstanceId, ChunkPos), u64> = HashMap::new();
+		for (rank, ((instance_id, pos), _)) in queue.iter().enumerate() {
+			let Some(instance) = self.instances.get(*instance_id) else { continue };
+			for needed in instance.packet_chunks(*pos) {
+				ranks.entry((*instance_id, needed)).or_insert(rank as u64);
+			}
+		}
 
 		for ((instance_id, pos), request) in queue {
 			if budget == 0 {
@@ -176,7 +213,39 @@ impl GameContext {
 				revision,
 				parts,
 				formats: request.formats,
+				queued: std::time::Instant::now(),
 			});
+		}
+		if can_spawn {
+			self.sort_player_loads(&ranks);
+		}
+	}
+
+	/// Put the queued player loads in the order of the requests of this tick, so that the workers
+	/// make the nearest chunks first, also when the queue is long. A queued load that is far from
+	/// all players of its instance is removed: no player needs it any more (the player moved
+	/// away before a worker started it).
+	fn sort_player_loads(&mut self, ranks: &HashMap<(InstanceId, ChunkPos), u64>) {
+		// A chunk that is near a player but not in the requests of this tick (outside the window
+		// of the requests) keeps its place after the requested chunks.
+		let reach = self.config.view_distance + 2;
+		let centers: Vec<(InstanceId, ChunkPos)> = self.players.values().filter_map(|p| Some((p.instance, p.chunks.view()?.center()))).collect();
+		let removed = self.chunk_workers.sort_player_loads(|instance, pos| {
+			ranks.get(&(instance, pos)).copied().or_else(|| {
+				centers
+					.iter()
+					.any(|(i, c)| *i == instance && (c.x - pos.x).abs() <= reach && (c.z - pos.z).abs() <= reach)
+					.then_some(u64::MAX)
+			})
+		});
+		for (instance, pos) in removed {
+			if let Some(instance) = self.instances.get_mut(instance) {
+				instance.cancel_load(pos);
+			}
+			#[cfg(feature = "timings")]
+			{
+				self.timings.chunks.cancelled_loads += 1;
+			}
 		}
 	}
 
@@ -198,21 +267,48 @@ impl GameContext {
 					instance,
 					pos,
 					chunk,
+					time,
 				} => {
 					if chunk.is_none() {
 						error!("Chunk load or generation failed at {}, {}: the worker stopped", pos.x, pos.z);
 						self.fail_pregen_load(instance, pos);
 					}
-					if let Some(instance) = self.instances.get_mut(instance) {
-						instance.finish_load(pos, chunk);
+					#[cfg(feature = "timings")]
+					{
+						let t = &mut self.timings.chunks;
+						t.load_queue_wait.record(time.wait);
+						match chunk.as_ref().and_then(|c| c.generation_time()) {
+							Some(generation) => {
+								t.generated.record(generation);
+								t.record_slow(instance, pos, crate::game::timings::chunks::SlowKind::Generation, generation);
+							}
+							None => t.storage_loads.record(time.run),
+						}
 					}
+					#[cfg(not(feature = "timings"))]
+					let _ = time;
+					let used = self.instances.get_mut(instance).is_some_and(|i| i.finish_load(pos, chunk));
+					#[cfg(feature = "timings")]
+					if !used {
+						self.timings.chunks.discarded_loads += 1;
+					}
+					#[cfg(not(feature = "timings"))]
+					let _ = used;
 				}
 				ChunkResult::Encode {
 					instance,
 					pos,
 					revision,
 					frames,
+					time,
 				} => {
+					#[cfg(feature = "timings")]
+					{
+						self.timings.chunks.encodes.record(time.run);
+						self.timings.chunks.encode_queue_wait.record(time.wait);
+					}
+					#[cfg(not(feature = "timings"))]
+					let _ = time;
 					if let Some(instance) = self.instances.get_mut(instance) {
 						instance.finish_encode(pos, revision, frames);
 					}
@@ -220,7 +316,15 @@ impl GameContext {
 				ChunkResult::Light {
 					instance,
 					lit,
+					time,
 				} => {
+					#[cfg(feature = "timings")]
+					{
+						self.timings.chunks.lights.record(time.run);
+						self.timings.chunks.encode_queue_wait.record(time.wait);
+					}
+					#[cfg(not(feature = "timings"))]
+					let _ = time;
 					if lit.light.is_none() {
 						error!("Chunk light failed at {}, {}: the worker stopped", lit.pos.x, lit.pos.z);
 					}

@@ -6,6 +6,9 @@ use crate::instance::dimension::DimensionType;
 use crate::instance::loader::ChunkLoader;
 use sandstone::protocol::game::world::anvil::vanilla_biomes;
 use sandstone::protocol::game::world::block_states::AIR;
+use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// A structure's registry ID and its locate coordinates in blocks.
 #[derive(Debug, PartialEq, Eq)]
@@ -52,6 +55,15 @@ pub trait ChunkGenerator: Send + Sync {
 			yaw: 0.0,
 		}
 	}
+
+	/// The measurements of the stages of the generator, for the chunk generation tab of the
+	/// timings report. `None` (the default) means that the generator does not measure its stages.
+	fn generation_stats(&self) -> Option<GenerationStats> {
+		None
+	}
+
+	/// Clear the measurements of `generation_stats` (`/timings reset`). The gauges stay.
+	fn reset_generation_stats(&self) {}
 }
 
 /// A boxed generator is a generator, so code can select a generator at run time.
@@ -78,6 +90,145 @@ impl<G: ChunkGenerator + ?Sized> ChunkGenerator for Box<G> {
 
 	fn sample_biome(&self, x: i32, y: i32, z: i32) -> Option<&'static str> {
 		(**self).sample_biome(x, y, z)
+	}
+
+	fn generation_stats(&self) -> Option<GenerationStats> {
+		(**self).generation_stats()
+	}
+
+	fn reset_generation_stats(&self) {
+		(**self).reset_generation_stats();
+	}
+}
+
+/// The measurements of a generator: the time of each stage, the counters since the last reset,
+/// and the gauges (values now, such as the size of a cache).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct GenerationStats {
+	pub stages: Vec<GenerationStage>,
+	pub counters: Vec<GenerationValue>,
+	pub gauges: Vec<GenerationValue>,
+	/// Tables of the parts of a stage, for example the time of each feature.
+	pub tables: Vec<GenerationTable>,
+}
+
+/// The time of each part of a stage, such as each feature of the decoration.
+#[derive(Debug, Clone, Serialize)]
+pub struct GenerationTable {
+	pub name: &'static str,
+	pub description: &'static str,
+	pub rows: Vec<GenerationStage>,
+}
+
+impl GenerationStats {
+	/// Add the stages, counters and gauges of `other`. Entries with the same name are added
+	/// together (the gauges too), so the stats of more than one part can go into one report.
+	pub fn merge(&mut self, other: GenerationStats) {
+		for stage in other.stages {
+			match self.stages.iter_mut().find(|s| s.name == stage.name) {
+				Some(s) => {
+					s.calls += stage.calls;
+					s.total += stage.total;
+					s.max = s.max.max(stage.max);
+				}
+				None => self.stages.push(stage),
+			}
+		}
+		for (list, values) in [(&mut self.counters, other.counters), (&mut self.gauges, other.gauges)] {
+			for value in values {
+				match list.iter_mut().find(|v| v.name == value.name) {
+					Some(v) => v.value += value.value,
+					None => list.push(value),
+				}
+			}
+		}
+		for table in other.tables {
+			match self.tables.iter_mut().find(|t| t.name == table.name) {
+				Some(t) => t.rows.extend(table.rows),
+				None => self.tables.push(table),
+			}
+		}
+	}
+}
+
+/// The time of one stage of a generator. A stage can run inside another stage and on more than
+/// one thread, so the totals of the stages are not parts of one sum.
+#[derive(Debug, Clone, Serialize)]
+pub struct GenerationStage {
+	pub name: &'static str,
+	pub description: &'static str,
+	pub calls: u64,
+	pub total: Duration,
+	pub max: Duration,
+}
+
+/// One counter or gauge of a generator.
+#[derive(Debug, Clone, Serialize)]
+pub struct GenerationValue {
+	pub name: &'static str,
+	pub description: &'static str,
+	pub value: u64,
+}
+
+impl GenerationValue {
+	pub fn new(name: &'static str, description: &'static str, value: u64) -> Self {
+		Self {
+			name,
+			description,
+			value,
+		}
+	}
+}
+
+/// A thread-safe timer of one generator stage: the calls, the total time and the longest call.
+/// It uses only atomic operations, so the worker threads can share it.
+#[derive(Debug, Default)]
+pub struct StageTimer {
+	calls: AtomicU64,
+	total_ns: AtomicU64,
+	max_ns: AtomicU64,
+}
+
+impl StageTimer {
+	pub const fn new() -> Self {
+		Self {
+			calls: AtomicU64::new(0),
+			total_ns: AtomicU64::new(0),
+			max_ns: AtomicU64::new(0),
+		}
+	}
+
+	/// Record one call that took `time`.
+	pub fn record(&self, time: Duration) {
+		let ns = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+		self.calls.fetch_add(1, Ordering::Relaxed);
+		self.total_ns.fetch_add(ns, Ordering::Relaxed);
+		self.max_ns.fetch_max(ns, Ordering::Relaxed);
+	}
+
+	/// Run `work` and record its time.
+	pub fn time<T>(&self, work: impl FnOnce() -> T) -> T {
+		let start = Instant::now();
+		let result = work();
+		self.record(start.elapsed());
+		result
+	}
+
+	/// The measurements, with a name and a description for the report.
+	pub fn stage(&self, name: &'static str, description: &'static str) -> GenerationStage {
+		GenerationStage {
+			name,
+			description,
+			calls: self.calls.load(Ordering::Relaxed),
+			total: Duration::from_nanos(self.total_ns.load(Ordering::Relaxed)),
+			max: Duration::from_nanos(self.max_ns.load(Ordering::Relaxed)),
+		}
+	}
+
+	pub fn reset(&self) {
+		self.calls.store(0, Ordering::Relaxed);
+		self.total_ns.store(0, Ordering::Relaxed);
+		self.max_ns.store(0, Ordering::Relaxed);
 	}
 }
 

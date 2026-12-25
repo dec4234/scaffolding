@@ -265,6 +265,11 @@ impl Instance {
 		Some((chunk.stamp, light, self.frames.edits.get(&pos).copied().unwrap_or(0)))
 	}
 
+	/// True if the chunk has an up-to-date encoded packet for at least one compression threshold.
+	pub(crate) fn has_ready_frame(&self, pos: ChunkPos) -> bool {
+		self.frames.cached.get(&pos).is_some_and(|cached| !cached.frames.is_empty() && Some(cached.revision) == self.chunk_revision(pos))
+	}
+
 	/// The encoded packet of a chunk for a compression threshold, if it is up to date.
 	pub(crate) fn ready_frame(&self, pos: ChunkPos, compression: Option<u32>) -> Option<Frame> {
 		let cached = self.frames.cached.get(&pos)?;
@@ -455,8 +460,9 @@ impl Instance {
 		Some(self.chunk_job())
 	}
 
-	/// Ignore results that could predate a save or replace a live chunk.
-	pub(crate) fn finish_load(&mut self, pos: ChunkPos, result: Option<PreparedChunk>) {
+	/// Ignore results that could predate a save or replace a live chunk. Returns true if the
+	/// chunk was used.
+	pub(crate) fn finish_load(&mut self, pos: ChunkPos, result: Option<PreparedChunk>) -> bool {
 		let valid = self.frames.loads.remove(&pos) == Some(true);
 		if valid
 			&& let Some(prepared) = result
@@ -465,7 +471,14 @@ impl Instance {
 			&& prepared.chunk.sections().len() == self.dimension_type.section_count()
 		{
 			self.insert_chunk(prepared);
+			return true;
 		}
+		false
+	}
+
+	/// A queued load was removed before a worker started it.
+	pub(crate) fn cancel_load(&mut self, pos: ChunkPos) {
+		self.frames.loads.remove(&pos);
 	}
 }
 

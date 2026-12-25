@@ -115,6 +115,13 @@ pub(crate) struct PreparedChunk {
 	generation_time: Option<Duration>,
 }
 
+impl PreparedChunk {
+	/// The time of the generator, or `None` if the chunk came from the loader or a template.
+	pub(crate) fn generation_time(&self) -> Option<Duration> {
+		self.generation_time
+	}
+}
+
 /// The chunks to save in one job, and what the job needs to run off the game thread.
 pub(crate) struct SaveBatch {
 	pub loader: Arc<dyn ChunkLoader>,
@@ -221,7 +228,13 @@ pub struct Instance {
 	/// The saved chunks that a reset must replace when they load or at the next save. The value
 	/// is true if the chunk keeps its saved entities.
 	reset_positions: HashMap<ChunkPos, bool>,
+	/// The chunks that loaded or generated on the game thread, and their time, until the
+	/// timings take them (`take_game_thread_loads`).
+	game_thread_loads: Vec<(ChunkPos, Duration)>,
 }
+
+/// The most entries in `Instance::game_thread_loads` when no game loop takes them.
+const GAME_THREAD_LOAD_LOG: usize = 1024;
 
 impl_attachments!(Instance);
 
@@ -265,6 +278,7 @@ impl Instance {
 			entity_load_overrides: HashSet::new(),
 			pending_tick_loads: Vec::new(),
 			reset_positions: HashMap::new(),
+			game_thread_loads: Vec::new(),
 		}
 	}
 
@@ -759,6 +773,22 @@ impl Instance {
 		}
 	}
 
+	/// The chunks that loaded or generated on the game thread since the last call, and their
+	/// time.
+	pub(crate) fn take_game_thread_loads(&mut self) -> Vec<(ChunkPos, Duration)> {
+		std::mem::take(&mut self.game_thread_loads)
+	}
+
+	/// The measurements of the generator (`ChunkGenerator::generation_stats`).
+	pub fn generation_stats(&self) -> Option<crate::instance::generator::GenerationStats> {
+		self.generator.generation_stats()
+	}
+
+	/// Clear the measurements of the generator.
+	pub fn reset_generation_stats(&self) {
+		self.generator.reset_generation_stats();
+	}
+
 	/// Chunk work since the instance was created. Chunks already in memory and discarded worker
 	/// results do not affect these counters.
 	pub fn chunk_performance(&self) -> ChunkPerformance {
@@ -784,7 +814,12 @@ impl Instance {
 					generation_time: None,
 				}
 			} else {
-				self.chunk_job().load(pos)
+				let start = std::time::Instant::now();
+				let chunk = self.chunk_job().load(pos);
+				if self.game_thread_loads.len() < GAME_THREAD_LOAD_LOG {
+					self.game_thread_loads.push((pos, start.elapsed()));
+				}
+				chunk
 			};
 			self.insert_chunk(chunk);
 		}

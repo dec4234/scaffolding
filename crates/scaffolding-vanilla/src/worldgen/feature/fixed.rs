@@ -45,6 +45,7 @@ use super::{Busy, CachedChunk, Claimed, FeatureCache, FeatureStage, ProtoChunk, 
 use scaffolding_core::{Chunk, ChunkPos};
 use std::borrow::Cow;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::atomic::Ordering;
 
 /// The phase of each chunk position, by X modulo 3, then Z modulo 3.
 const PHASES: [[u8; 3]; 3] = [[0, 1, 2], [4, 5, 3], [7, 6, 8]];
@@ -115,6 +116,10 @@ impl FeatureStage {
 		if plan.is_empty() {
 			return;
 		}
+		let t = &self.timings;
+		t.cascades.fetch_add(1, Ordering::Relaxed);
+		t.cascade_chunks.fetch_add(plan.len() as u64, Ordering::Relaxed);
+		t.largest_cascade.fetch_max(plan.len() as u64, Ordering::Relaxed);
 		let fetch: Vec<ChunkPos> = {
 			let cache = self.lock();
 			let mut seen = HashSet::new();
@@ -138,7 +143,7 @@ impl FeatureStage {
 	fn make_terrain(&self, source: &dyn TerrainSource, fetch: &[ChunkPos], prefetched: &HashMap<ChunkPos, SharedTerrain>) {
 		let todo: Vec<(ChunkPos, &SharedTerrain)> = fetch.iter().filter_map(|p| prefetched.get(p).filter(|t| t.get().is_none()).map(|t| (*p, t))).collect();
 		self.parallel_for(&todo, |(p, terrain)| {
-			terrain.get_or_init(|| source.terrain(*p));
+			terrain.get_or_init(|| self.timings.terrain.time(|| source.terrain(*p)));
 		});
 	}
 
@@ -157,7 +162,7 @@ impl FeatureStage {
 				}
 				let missing: Vec<ChunkPos> = before(pos).filter(|p| !cache.decorated.contains(p)).collect();
 				let fetch = if missing.is_empty() {
-					area.iter().filter(|p| !cache.chunks.contains_key(p) && !cache.busy.contains(p)).copied().collect()
+					Self::restore_terrain(&cache, &area)
 				} else {
 					Vec::new()
 				};
@@ -213,6 +218,10 @@ impl FeatureStage {
 		loop {
 			let plan = Self::cascade(&self.lock(), within_two(pos));
 			self.run_cascade(source, plan);
+			// Make the terrain of the restores with no chunk busy, in parallel.
+			let fetch = Self::restore_terrain(&self.lock(), &area);
+			let prefetched: HashMap<ChunkPos, SharedTerrain> = fetch.iter().map(|p| (*p, self.terrain_handle(*p))).collect();
+			self.make_terrain(source, &fetch, &prefetched);
 			let mut cache = self.wait_free(self.lock(), &area);
 			// Another worker can forget a decorated chunk while this worker waits.
 			if within_two(pos).any(|p| !cache.decorated.contains(&p)) {
@@ -224,7 +233,7 @@ impl FeatureStage {
 				stage: self,
 				area: area.clone(),
 			};
-			let (protos, local) = self.take_claimed(source, &area, claimed, FULL_LEVEL, &HashMap::new());
+			let (protos, local) = self.take_claimed(source, &area, claimed, FULL_LEVEL, &prefetched);
 			// The postprocessing changes only the center chunk. The cache keeps the chunk before
 			// the postprocessing, because the postprocessing of its neighbors reads it.
 			let center = protos[4].clone();
@@ -237,6 +246,49 @@ impl FeatureStage {
 			busy.release(&mut cache);
 			self.evict_fixed(&mut cache);
 			return;
+		}
+	}
+
+	/// The chunks whose terrain `take_claimed` needs to claim `area` now: the chunks of the area
+	/// that are not in the cache, and for a chunk that must be restored, all the chunks of its
+	/// restore (`raise`). A restore can need the terrain of more than 100 chunks. The caller makes
+	/// this terrain in parallel before it claims the area, so that the restore does not make it
+	/// one chunk at a time while the area is busy. Another worker can change the cache after this,
+	/// so the list is only a prefetch: a chunk that is not in it is made when it is needed.
+	fn restore_terrain(cache: &FeatureCache, area: &[ChunkPos]) -> Vec<ChunkPos> {
+		let mut levels: HashMap<ChunkPos, u8> = HashMap::new();
+		let mut order: Vec<ChunkPos> = Vec::new();
+		for &p in area {
+			if cache.chunks.contains_key(&p) || cache.busy.contains(&p) {
+				continue;
+			}
+			let level = neighbors(p).filter(|n| cache.decorated.contains(n)).count() as u8;
+			Self::plan_raise(&mut levels, &mut order, p, level);
+		}
+		// A restore makes each chunk of its local cache from the terrain, also the chunks that the
+		// shared cache has.
+		order
+	}
+
+	/// `raise` with only the levels: add each chunk that the restore makes from its terrain to
+	/// `order`.
+	fn plan_raise(levels: &mut HashMap<ChunkPos, u8>, order: &mut Vec<ChunkPos>, pos: ChunkPos, level: u8) {
+		loop {
+			let current = *levels.entry(pos).or_insert_with(|| {
+				order.push(pos);
+				0
+			});
+			if current >= level {
+				return;
+			}
+			let Some(n) = neighbor_with_phase(pos, current) else { return };
+			let p = phase(n);
+			for m in neighbors(n) {
+				Self::plan_raise(levels, order, m, p);
+			}
+			for m in neighbors(n) {
+				levels.insert(m, p + 1);
+			}
 		}
 	}
 
@@ -347,6 +399,7 @@ impl FeatureStage {
 				None => ProtoChunk::from_terrain(self.terrain(source, n, prefetched)),
 			})
 			.collect();
+		self.timings.restores.fetch_add(1, Ordering::Relaxed);
 		let protos = self.decorate(source, pos, protos);
 		for (n, proto) in neighbors(pos).zip(protos) {
 			local.insert(n, (proto, p + 1));
@@ -374,6 +427,7 @@ impl FeatureStage {
 		for &(_, p) in &by_use {
 			chunks.remove(&p);
 		}
+		self.timings.evicted.fetch_add(by_use.len() as u64, Ordering::Relaxed);
 		for (_, p) in by_use {
 			for d in neighbors(p).filter(|d| decorated.contains(d)) {
 				heap.push((phase(d), d.x, d.z));
@@ -393,6 +447,7 @@ impl FeatureStage {
 			let later: Vec<ChunkPos> = after(d).filter(|e| decorated.contains(e)).collect();
 			if later.is_empty() {
 				decorated.remove(&d);
+				self.timings.forgotten.fetch_add(1, Ordering::Relaxed);
 				for e in before(d).filter(|e| decorated.contains(e) && !kept.contains(e)) {
 					heap.push((phase(e), e.x, e.z));
 				}
@@ -482,6 +537,50 @@ mod tests {
 				(total.0 - first.0) as f64 / (60.0 * 25.0),
 				(total.1 - first.1) as f64 / (60.0 * 25.0)
 			);
+		}
+	}
+
+	/// Empty chunks, with the positions of the terrain chunks that were made.
+	#[derive(Default)]
+	struct Recording {
+		terrain: std::sync::Mutex<HashSet<ChunkPos>>,
+	}
+
+	impl TerrainSource for Recording {
+		fn terrain(&self, pos: ChunkPos) -> TerrainChunk {
+			self.terrain.lock().unwrap().insert(pos);
+			Chunk::new(pos, &DimensionType::THE_END).into()
+		}
+
+		fn uncached_noise_biome(&self, _: i32, _: i32, _: i32) -> i32 {
+			0
+		}
+
+		fn structure_starts(&self, _pos: ChunkPos) -> Vec<StructureStart> {
+			Vec::new()
+		}
+	}
+
+	/// The plan of a restore (`plan_raise`) has each chunk that the restore (`raise`) makes from
+	/// its terrain, and no other chunk, so the terrain of a restore can be made in parallel first.
+	#[test]
+	fn the_restore_plan_has_the_terrain_of_the_restore() {
+		for pos in [ChunkPos::new(0, 0), ChunkPos::new(4, -7), ChunkPos::new(-2, 5)] {
+			for level in 0..=FULL_LEVEL {
+				let stage = stage(2048);
+				let source = Recording::default();
+				let mut local = Local::new();
+				stage.raise(&source, &mut local, pos, level, &HashMap::new());
+				let made = source.terrain.into_inner().unwrap();
+
+				let mut levels = HashMap::new();
+				let mut order = Vec::new();
+				FeatureStage::plan_raise(&mut levels, &mut order, pos, level);
+				let planned: HashSet<ChunkPos> = order.iter().copied().collect();
+				assert_eq!(planned.len(), order.len(), "a chunk is planned once");
+				assert_eq!(planned, made, "{pos:?} at level {level}");
+				assert_eq!(local.get(&pos).map(|(_, l)| *l), Some(level));
+			}
 		}
 	}
 

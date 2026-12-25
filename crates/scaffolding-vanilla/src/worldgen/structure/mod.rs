@@ -51,7 +51,9 @@ use super::material::VerticalAnchor;
 use super::random::{LegacyRandom, Random, RandomSource, WorldgenRandom};
 use scaffolding_core::ChunkPos;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use scaffolding_core::instance::generator::{GenerationStats, GenerationValue, StageTimer};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 /// The radius of `createReferences`, in chunks.
 pub const REFERENCE_RADIUS: i32 = 8;
@@ -798,6 +800,10 @@ pub struct StructureState {
 	made: Condvar,
 	/// The starts of a chunk with no placement: none.
 	no_starts: Arc<[StructureStart]>,
+	/// The time to make starts, and to wait for the starts that another thread makes.
+	make_timer: StageTimer,
+	wait_timer: StageTimer,
+	references_timer: StageTimer,
 }
 
 /// The ring positions of one set, in the vanilla order and as a set.
@@ -852,7 +858,38 @@ impl StructureState {
 			cache: Mutex::new(StartCache::default()),
 			made: Condvar::new(),
 			no_starts: Arc::from(Vec::new()),
+			make_timer: StageTimer::new(),
+			wait_timer: StageTimer::new(),
+			references_timer: StageTimer::new(),
 		}
+	}
+
+	/// The measurements of the structure starts since the last reset, and the cache sizes now.
+	pub fn generation_stats(&self) -> GenerationStats {
+		let (kept, empty) = {
+			let cache = self.lock_cache();
+			(cache.kept.len(), cache.empty.len())
+		};
+		GenerationStats {
+			stages: vec![
+				self.make_timer.stage("Make structure starts", "createStructures of one chunk with a structure placement (jigsaw structures can take hundreds of milliseconds)."),
+				self.wait_timer.stage("Wait for structure starts", "A worker waited for the starts of a chunk that another worker was making."),
+				self.references_timer.stage("Structure references", "The structure starts near a chunk that cover it, for the terrain and the decoration."),
+			],
+			counters: Vec::new(),
+			tables: Vec::new(),
+			gauges: vec![
+				GenerationValue::new("Chunks with starts", "The chunks with structure starts that the structure cache keeps.", kept as u64),
+				GenerationValue::new("Cached chunks without starts", "The chunks with a placement but no start that the structure cache keeps.", empty as u64),
+			],
+		}
+	}
+
+	/// Clear the measurements of `generation_stats`.
+	pub fn reset_generation_stats(&self) {
+		self.make_timer.reset();
+		self.wait_timer.reset();
+		self.references_timer.reset();
 	}
 
 	pub fn seed(&self) -> i64 {
@@ -1007,16 +1044,25 @@ impl StructureState {
 	/// other starts, so a thread that makes starts never waits for another start.
 	fn make_starts(&self, source: &dyn StructureSource, pos: ChunkPos) -> Arc<[StructureStart]> {
 		let mut cache = self.lock_cache();
+		let mut waited: Option<Instant> = None;
 		loop {
 			if let Some(existing) = cache.get(pos) {
+				if let Some(start) = waited {
+					self.wait_timer.record(start.elapsed());
+				}
 				return existing;
 			}
 			if cache.making.insert(pos) {
 				break;
 			}
+			waited.get_or_insert_with(Instant::now);
 			cache = self.made.wait(cache).unwrap_or_else(|e| e.into_inner());
 		}
 		drop(cache);
+		if let Some(start) = waited {
+			self.wait_timer.record(start.elapsed());
+		}
+		let made = Instant::now();
 		let making = Making {
 			state: self,
 			pos,
@@ -1037,6 +1083,7 @@ impl StructureState {
 			.collect();
 		self.lock_cache().insert(pos, starts.clone());
 		drop(making);
+		self.make_timer.record(made.elapsed());
 		starts
 	}
 
@@ -1087,7 +1134,7 @@ impl StructureState {
 	/// structures in the order of the registry, and the starts of each in the order of the
 	/// reference set (`LongOpenHashSet`).
 	pub fn starts_for_chunk(&self, source: &dyn StructureSource, pos: ChunkPos) -> Vec<StructureStart> {
-		let references = self.reference_starts(source, pos);
+		let references = self.references_timer.time(|| self.reference_starts(source, pos));
 		let mut out = Vec::new();
 		for def in STRUCTURES {
 			let Some(starts) = references.get(def.name) else { continue };

@@ -765,7 +765,7 @@ fn a_mob_rider_keeps_its_move_goals_on_a_living_vehicle() {
 
 #[test]
 fn a_seeded_thread_gives_the_same_generators() {
-	let mut sequence = || {
+	let sequence = || {
 		Random::seed_thread(42);
 		(0..3).map(|_| Random::from_counter().next_u64()).collect::<Vec<_>>()
 	};

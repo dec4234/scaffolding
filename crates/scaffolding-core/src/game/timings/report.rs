@@ -58,8 +58,117 @@ pub struct TimingsReport {
 	players: Vec<PlayerInfo>,
 	network: NetworkInfo,
 	memory: MemoryInfo,
+	chunks: ChunkInfo,
 	system: SystemInfo,
 	config: String,
+}
+
+/// The chunk loads, the worker queues, the chunk waits, and the stages of the generators.
+#[derive(Debug, Clone, Serialize)]
+struct ChunkInfo {
+	/// True if at least one generator measures its stages: the report has a chunk generation tab.
+	generation: bool,
+	storage_loads: WorkRow,
+	generated: WorkRow,
+	load_queue_wait: WorkRow,
+	game_thread_loads: WorkRow,
+	lights: WorkRow,
+	encodes: WorkRow,
+	encode_queue_wait: WorkRow,
+	request_wait: WorkRow,
+	discarded_loads: u64,
+	cancelled_loads: u64,
+	wait_histogram: Vec<Bucket>,
+	slowest: Vec<SlowRow>,
+	waiting_now: usize,
+	longest_wait_ms: f64,
+	longest_waits: Vec<SlowRow>,
+	queues: Option<QueueInfo>,
+	workers: usize,
+	encode_workers: usize,
+	prepare_per_tick: usize,
+	generators: Vec<GeneratorInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct WorkRow {
+	calls: u64,
+	total_ms: f64,
+	mean_ms: f64,
+	max_ms: f64,
+}
+
+impl From<&super::chunks::WorkStat> for WorkRow {
+	fn from(stat: &super::chunks::WorkStat) -> Self {
+		Self {
+			calls: stat.calls,
+			total_ms: ms(stat.total),
+			mean_ms: ms(stat.mean()),
+			max_ms: ms(stat.max),
+		}
+	}
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SlowRow {
+	world: String,
+	x: i32,
+	z: i32,
+	kind: Option<super::chunks::SlowKind>,
+	ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct QueueInfo {
+	player_loads: usize,
+	pregen_loads: usize,
+	encodes: usize,
+	lights: usize,
+	running_loads: usize,
+	running_encodes: usize,
+	load_slots: usize,
+	encode_slots: usize,
+	mean_load_ms: f64,
+	mean_encode_ms: f64,
+	load_room: usize,
+	encode_room: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GeneratorInfo {
+	world: String,
+	stages: Vec<StageRow>,
+	counters: Vec<crate::instance::generator::GenerationValue>,
+	gauges: Vec<crate::instance::generator::GenerationValue>,
+	tables: Vec<TableInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TableInfo {
+	name: &'static str,
+	description: &'static str,
+	rows: Vec<StageRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct StageRow {
+	name: &'static str,
+	description: &'static str,
+	calls: u64,
+	total_ms: f64,
+	max_ms: f64,
+}
+
+impl From<crate::instance::generator::GenerationStage> for StageRow {
+	fn from(stage: crate::instance::generator::GenerationStage) -> Self {
+		Self {
+			name: stage.name,
+			description: stage.description,
+			calls: stage.calls,
+			total_ms: ms(stage.total),
+			max_ms: ms(stage.max),
+		}
+	}
 }
 
 /// The memory analysis.
@@ -297,6 +406,7 @@ impl GameContext {
 			plugins,
 			history: t.history.iter().cloned().collect(),
 			memory: memory_info(t, &worlds),
+			chunks: self.report_chunks(),
 			worlds,
 			players: self.report_players(),
 			network: self.report_network(),
@@ -335,6 +445,107 @@ impl GameContext {
 				}
 			})
 			.collect()
+	}
+
+	fn report_chunks(&self) -> ChunkInfo {
+		let t = &self.timings.chunks;
+		let world = |id: crate::instance::InstanceId| self.instances.get(id).map_or_else(|| "(removed)".to_string(), |i| world_name(id, i));
+		let generators: Vec<GeneratorInfo> = self
+			.instances
+			.iter()
+			.filter_map(|(id, instance)| {
+				let stats = instance.generation_stats()?;
+				Some(GeneratorInfo {
+					world: world_name(id, instance),
+					stages: stats.stages.into_iter().map(StageRow::from).collect(),
+					counters: stats.counters,
+					gauges: stats.gauges,
+					tables: stats
+						.tables
+						.into_iter()
+						.map(|table| TableInfo {
+							name: table.name,
+							description: table.description,
+							rows: table.rows.into_iter().map(StageRow::from).collect(),
+						})
+						.collect(),
+				})
+			})
+			.collect();
+		let limits = &super::chunks::WAIT_LIMITS_MS;
+		let wait_histogram = t
+			.wait_histogram
+			.iter()
+			.enumerate()
+			.map(|(i, &chunks)| Bucket {
+				from_ms: if i == 0 {
+					0
+				} else {
+					limits[i - 1]
+				},
+				to_ms: limits.get(i).copied(),
+				ticks: chunks,
+			})
+			.collect();
+		let (waiting_now, longest) = self.chunk_waits.waiting();
+		let queues = self.chunk_workers.queue_stats().map(|q| QueueInfo {
+			player_loads: q.player_loads,
+			pregen_loads: q.pregen_loads,
+			encodes: q.encodes,
+			lights: q.lights,
+			running_loads: q.running_loads,
+			running_encodes: q.running_encodes,
+			load_slots: q.limits.0,
+			encode_slots: q.limits.1,
+			mean_load_ms: ms(q.load_time),
+			mean_encode_ms: ms(q.encode_time),
+			load_room: q.load_room,
+			encode_room: q.encode_room,
+		});
+		ChunkInfo {
+			generation: !generators.is_empty(),
+			storage_loads: (&t.storage_loads).into(),
+			generated: (&t.generated).into(),
+			load_queue_wait: (&t.load_queue_wait).into(),
+			game_thread_loads: (&t.game_thread_loads).into(),
+			lights: (&t.lights).into(),
+			encodes: (&t.encodes).into(),
+			encode_queue_wait: (&t.encode_queue_wait).into(),
+			request_wait: (&t.request_wait).into(),
+			discarded_loads: t.discarded_loads,
+			cancelled_loads: t.cancelled_loads,
+			wait_histogram,
+			slowest: t
+				.slowest
+				.iter()
+				.map(|c| SlowRow {
+					world: world(c.instance),
+					x: c.x,
+					z: c.z,
+					kind: Some(c.kind),
+					ms: ms(c.time),
+				})
+				.collect(),
+			waiting_now,
+			longest_wait_ms: ms(longest),
+			longest_waits: self
+				.chunk_waits
+				.longest(TOP_CHUNKS)
+				.into_iter()
+				.map(|(id, pos, time)| SlowRow {
+					world: world(id),
+					x: pos.x,
+					z: pos.z,
+					kind: None,
+					ms: ms(time),
+				})
+				.collect(),
+			queues,
+			workers: self.config.chunks.workers,
+			encode_workers: self.config.chunks.encode_workers,
+			prepare_per_tick: self.config.chunks.prepare_per_tick,
+			generators,
+		}
 	}
 
 	fn report_network(&self) -> NetworkInfo {
