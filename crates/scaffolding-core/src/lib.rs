@@ -60,7 +60,7 @@ pub use item::{CustomItem, CustomItems, ItemStack};
 pub use links::{LinkLabel, ServerLink};
 pub use player::cookie::CookieError;
 pub use player::store::{PlayerStore, SavedAttachment, SavedPlayer};
-pub use player::{DeathLocation, Hand, Location, MovementSample, Player, PlayerId, Players, Vec3};
+pub use player::{DeathLocation, Hand, Location, MovementSample, Player, PlayerId, PlayerInput, Players, Vec3};
 pub use permission::{PermissionProvider, PermissionSet, PermissionSubject, PermissionValue, Permissions, TomlPermissions};
 pub use plugin::Plugin;
 pub use registry::{CustomBiome, CustomChatType, CustomDimensionType, CustomPaintingVariant, Registries, RegistryError};

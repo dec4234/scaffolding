@@ -70,6 +70,33 @@ pub enum Hand {
 	Off,
 }
 
+/// The movement keys that a client holds (vanilla Player Input), and the paddles of a boat
+/// (Paddle Boat). A rider steers its vehicle with them: a minecart goes in the look direction of
+/// a rider that holds a movement key. See `Player::input` and `GameContext::rider_intent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlayerInput {
+	pub forward: bool,
+	pub backward: bool,
+	pub left: bool,
+	pub right: bool,
+	pub jump: bool,
+	pub sneak: bool,
+	pub sprint: bool,
+	/// The left paddle of a boat turns (the client of the driver sends it).
+	pub left_paddle: bool,
+	/// The right paddle of a boat turns.
+	pub right_paddle: bool,
+}
+
+impl PlayerInput {
+	/// The movement keys as a direction relative to the look direction: `(sideways, forward)`,
+	/// each -1, 0 or 1. Left is positive (the vanilla `xxa`).
+	pub fn movement(&self) -> (f64, f64) {
+		let axis = |a: bool, b: bool| f64::from(i8::from(a) - i8::from(b));
+		(axis(self.left, self.right), axis(self.forward, self.backward))
+	}
+}
+
 /// A position and a look direction.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Location {
@@ -143,6 +170,8 @@ pub struct Player {
 	pub(crate) movement_samples: VecDeque<MovementSample>,
 	/// The server moved the player after the last sample: the next sample has `teleport` set.
 	moved_by_server: bool,
+	/// The keys of the last Player Input and the paddles of the last Paddle Boat.
+	pub(crate) input: PlayerInput,
 
 	/// The chunks that the client has and the chunks that wait to be sent.
 	pub(crate) chunks: ChunkTracker,
@@ -238,6 +267,7 @@ impl Player {
 			last_death: spawn.last_death.clone(),
 			movement_samples: VecDeque::with_capacity(MOVEMENT_SAMPLES),
 			moved_by_server: true,
+			input: PlayerInput::default(),
 			chunks: ChunkTracker::new(),
 			inventory: PlayerInventory::new(),
 			menu: None,
@@ -304,6 +334,11 @@ impl Player {
 	/// tick.
 	pub fn metadata_mut(&mut self) -> &mut crate::entity::meta::Metadata {
 		&mut self.tracked.metadata
+	}
+
+	/// The movement keys that the client holds, and the paddles of its boat.
+	pub fn input(&self) -> PlayerInput {
+		self.input
 	}
 
 	pub fn is_sneaking(&self) -> bool {

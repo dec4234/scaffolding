@@ -977,6 +977,14 @@ impl GameContext {
 	pub(crate) fn handle_player_input(&mut self, player: PlayerId, instance: InstanceId, flags: PlayerInputFlags) {
 		let sneaking = flags.sneaking();
 		let Some(p) = self.players.get_mut(player) else { return };
+		let input = &mut p.input;
+		input.forward = flags.forward();
+		input.backward = flags.backward();
+		input.left = flags.left();
+		input.right = flags.right();
+		input.jump = flags.jumping();
+		input.sneak = sneaking;
+		input.sprint = flags.sprinting();
 		if p.is_sneaking() == sneaking {
 			return;
 		}

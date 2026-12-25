@@ -322,6 +322,11 @@ impl GoalSelector {
 // The mob and the AI context
 // ---------------------------------------------------------------------------------------------
 
+thread_local! {
+	/// The seed counter of this thread for `Random::from_counter` (see `Random::seed_thread`).
+	static THREAD_SEED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 /// A small random number generator (xorshift), one for each mob.
 #[derive(Debug, Clone)]
 pub struct Random(u64);
@@ -335,10 +340,24 @@ impl Random {
 		Self((z ^ (z >> 31)) | 1)
 	}
 
-	/// A generator with a new seed each time.
+	/// A generator with a new seed each time. The seeds come from a counter that all threads
+	/// share, unless `seed_thread` gave this thread its own counter.
 	pub fn from_counter() -> Self {
 		static NEXT: AtomicU64 = AtomicU64::new(0x5EED);
-		Self::new(NEXT.fetch_add(1, Ordering::Relaxed))
+		let local = THREAD_SEED.with(|next| {
+			let seed = next.get()?;
+			next.set(Some(seed.wrapping_add(1)));
+			Some(seed)
+		});
+		Self::new(local.unwrap_or_else(|| NEXT.fetch_add(1, Ordering::Relaxed)))
+	}
+
+	/// Give this thread its own seed counter, which starts at `seed`. After this call,
+	/// `from_counter` on this thread gives the same sequence of generators each time, and other
+	/// threads do not change it. Tests use it (`testing::context` calls it) so that the mobs of a
+	/// test do the same things on each run.
+	pub fn seed_thread(seed: u64) {
+		THREAD_SEED.with(|next| next.set(Some(seed)));
 	}
 
 	pub fn next_u64(&mut self) -> u64 {

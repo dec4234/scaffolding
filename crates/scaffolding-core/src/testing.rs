@@ -49,6 +49,9 @@ impl TestClient {
 
 /// A game context with the default configuration and no instances.
 pub fn context() -> GameContext {
+	// A fixed seed for each mob and each other use of `Random::from_counter` on this thread, so
+	// that a test does the same things on each run, whatever the other tests do.
+	crate::entity::ai::Random::seed_thread(0x5EED);
 	GameContext::new(ServerConfig::default())
 }
 

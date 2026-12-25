@@ -107,7 +107,7 @@ fn use_bucket(ctx: &mut GameContext, e: &mut ItemUse) {
 }
 
 /// The direction that a player looks in, from its yaw and pitch in degrees.
-fn look_direction(yaw: f32, pitch: f32) -> Vec3 {
+pub(crate) fn look_direction(yaw: f32, pitch: f32) -> Vec3 {
 	let (yaw, pitch) = ((yaw as f64).to_radians(), (pitch as f64).to_radians());
 	Vec3::new(-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos())
 }
@@ -193,6 +193,15 @@ fn clip_box(b: &[f64; 6], origin: [f64; 3], direction: [f64; 3], max: f64) -> Op
 /// blocks (vanilla `BlockGetter.clip`). With `sources`, a fluid source also stops the ray.
 /// `block` gives `None` for a block that is not loaded, and the ray stops there with no hit.
 fn ray(block: &dyn Fn(Pos) -> Option<i32>, origin: Vec3, direction: Vec3, range: f64, sources: bool) -> Option<Hit> {
+	ray_hit(block, origin, direction, range, sources).map(|(pos, face, _)| Hit {
+		pos,
+		face,
+	})
+}
+
+/// The same as `ray`, but give the block, the face and the distance along the ray to the hit
+/// point.
+pub(crate) fn ray_hit(block: &dyn Fn(Pos) -> Option<i32>, origin: Vec3, direction: Vec3, range: f64, sources: bool) -> Option<(Pos, BlockFace, f64)> {
 	let o = [origin.x, origin.y, origin.z];
 	let d = [direction.x, direction.y, direction.z];
 	let mut cell = [o[0].floor() as i32, o[1].floor() as i32, o[2].floor() as i32];
@@ -220,8 +229,8 @@ fn ray(block: &dyn Fn(Pos) -> Option<i32>, origin: Vec3, direction: Vec3, range:
 			boxes.push(b);
 		}
 		let best = boxes.iter().filter_map(|b| clip_box(b, local, d, range)).min_by(|a, b| a.0.total_cmp(&b.0));
-		if let Some((_, face)) = best {
-			return Some(Hit { pos, face });
+		if let Some((distance, face)) = best {
+			return Some((pos, face, distance));
 		}
 		let axis = (0..3).min_by(|&a, &b| next[a].total_cmp(&next[b])).unwrap_or(0);
 		if next[axis] > range {

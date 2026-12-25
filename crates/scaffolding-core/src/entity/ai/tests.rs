@@ -762,3 +762,14 @@ fn a_mob_rider_keeps_its_move_goals_on_a_living_vehicle() {
 	run(&mut ctx, 10);
 	assert_eq!(count.load(Ordering::Relaxed), before, "no move goals in a boat");
 }
+
+#[test]
+fn a_seeded_thread_gives_the_same_generators() {
+	let mut sequence = || {
+		Random::seed_thread(42);
+		(0..3).map(|_| Random::from_counter().next_u64()).collect::<Vec<_>>()
+	};
+	let first = sequence();
+	assert_eq!(first, sequence());
+	assert!(first[0] != first[1] && first[1] != first[2], "each generator has a new seed");
+}

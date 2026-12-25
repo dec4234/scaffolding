@@ -340,10 +340,12 @@ impl Goal for Ridden {
 
 	fn tick(&mut self, ai: &mut Ai) {
 		ai.stop_walking();
-		// The client of the rider moves it; the server keeps no speed of its own.
+		// The client of the rider moves it; the server keeps no speed of its own. Do not send
+		// the velocity: a Set Entity Velocity packet to the rider each tick stops the horse on
+		// its client (it moves very slowly and cannot jump).
 		if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
 			let v = e.velocity();
-			e.set_velocity(scaffolding_core::Vec3::new(0.0, v.y, 0.0));
+			e.set_velocity_silent(scaffolding_core::Vec3::new(0.0, v.y, 0.0));
 		}
 	}
 

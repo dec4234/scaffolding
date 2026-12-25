@@ -33,7 +33,8 @@
 //! Milestone 15 adds: the variants and the panda genes (`variants`), bees and hives (`bees`),
 //! turtle eggs, frogspawn and sniffer eggs (`eggs`), riding, taming and breeding of horses,
 //! donkeys, mules, llamas and camels (`horses`), villager trades, gossip, reputation and breeding
-//! (`trading`, `villager`), and raids (`raids`).
+//! (`trading`, `villager`), and raids (`raids`). Milestone 27 adds saddled pigs and striders that
+//! a rider steers with a carrot or a warped fungus on a stick (`riding`).
 //!
 //! Fish, squid and tadpoles out of water lose air and then take drown damage, and a fish on
 //! land flops (see `water`).
@@ -69,6 +70,7 @@ pub mod bees;
 pub mod horses;
 pub mod illagers;
 pub mod raids;
+pub mod riding;
 pub mod trading;
 #[cfg(test)]
 mod tests;
@@ -955,6 +957,7 @@ fn mob_ai(state: &MobState) -> AiBehavior {
 	passive::configure(kind, &mut ai);
 	variants::configure(state, &mut ai);
 	horses::configure(state, &mut ai);
+	riding::configure(kind, &mut ai);
 	illagers::configure(kind, &mut ai);
 	if matches!(kind, MobKind::IronGolem | MobKind::SnowGolem) {
 		ai.on_interact(|ctx, entity, player, hand| {
@@ -963,7 +966,7 @@ fn mob_ai(state: &MobState) -> AiBehavior {
 	} else if kind.is_animal() || kind == MobKind::Tadpole {
 		let food = kind.food();
 		ai.on_interact(move |ctx, entity, player, hand| {
-			if !horses::interact(ctx, entity, player, hand) && !passive::interact(ctx, entity, player, hand) {
+			if !riding::interact(ctx, entity, player, hand) && !horses::interact(ctx, entity, player, hand) && !passive::interact(ctx, entity, player, hand) {
 				interact(ctx, entity, player, hand, food);
 			}
 		})
@@ -1473,10 +1476,14 @@ fn drop_loot(ctx: &mut GameContext, e: &mut EntityDeath) {
 	if horse_like {
 		items.extend(horses::death_drops(entity));
 	}
+	let steerable = riding::is_steerable(state.kind);
+	if steerable {
+		items.extend(riding::death_drops(entity));
+	}
 	items.extend(raids::death_drops(&state, &mut random));
 	let equipment: Vec<ItemStack> = EquipmentSlot::ALL
 		.iter()
-		.filter(|slot| !(horse_like && matches!(slot, EquipmentSlot::Saddle | EquipmentSlot::Body)))
+		.filter(|slot| !(horse_like && matches!(slot, EquipmentSlot::Saddle | EquipmentSlot::Body)) && !(steerable && **slot == EquipmentSlot::Saddle))
 		// The banner of a captain always drops (below); the vex sword never.
 		.filter(|slot| !(state.captain && **slot == EquipmentSlot::Head) && state.kind != MobKind::Vex)
 		.filter_map(|slot| entity.equipment().get(*slot).cloned())
@@ -1585,6 +1592,7 @@ impl Plugin for MobsPlugin {
 		eggs::enable(ctx);
 		bees::enable(ctx);
 		horses::enable(ctx);
+		riding::enable(ctx);
 		illagers::enable(ctx);
 		raids::enable(ctx);
 		ctx.entity_persistence.register("scaffolding:mob", save_mob, load_mob);

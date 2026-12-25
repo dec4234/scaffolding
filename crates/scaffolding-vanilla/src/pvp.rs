@@ -103,6 +103,12 @@ impl Plugin for PvpPlugin {
 	}
 }
 
+/// The attack damage of a player that holds `item` (1 for an empty hand), with no effects and
+/// no enchantments. Vehicles take this damage from a hit.
+pub(crate) fn held_attack_damage(item: Option<&scaffolding_core::ItemStack>) -> f32 {
+	gear::weapon_attribute(item, gear::ATTACK_DAMAGE, 1.0).clamp(0.0, 2048.0) as f32
+}
+
 fn sync_attack_speed(ctx: &mut GameContext, player: PlayerId, style: CombatStyle) {
 	crate::attributes::set_base(ctx, player, gear::ATTACK_SPEED, base_attack_speed(style));
 }

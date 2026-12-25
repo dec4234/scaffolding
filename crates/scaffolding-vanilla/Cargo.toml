@@ -23,7 +23,7 @@ sha2 = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }
 
 [features]
-default = ["world-generation", "mobs", "blocks", "pvp"]
+default = ["world-generation", "mobs", "blocks", "pvp", "vehicles"]
 # The vanilla terrain, biomes, features and structures (`worldgen`), and `/locate`. Without it,
 # the vanilla dimensions are flat, and the build script does not get the structure templates.
 world-generation = ["blocks", "dep:zip", "dep:sha2", "dep:md-5"]
@@ -36,6 +36,8 @@ blocks = []
 # `PvpPlugin`: vanilla combat, armor, projectiles and combat tags (`pvp`). Without it, `/tp`
 # does not check combat tags.
 pvp = []
+# `VehiclesPlugin`: boats, rafts and minecarts on rails (`vehicles`).
+vehicles = ["blocks", "pvp"]
 
 [build-dependencies]
 zip.workspace = true

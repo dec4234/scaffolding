@@ -45,9 +45,11 @@ impl GameContext {
 		let mut moves = Vec::new();
 		let mut lands = Vec::new();
 		let mut boxes = Vec::new();
+		let tick = self.tick;
 		for (id, e) in self.entities.iter_mut() {
-			// A passenger moves with its vehicle, not by itself.
-			if e.physics.is_none() || e.tracked.vehicle.is_some() {
+			// A passenger moves with its vehicle, not by itself. The client of a rider moves the
+			// vehicle that it drives.
+			if e.physics.is_none() || e.tracked.vehicle.is_some() || crate::game::vehicle::driven(e, tick) {
 				continue;
 			}
 			let Some(instance) = self.instances.get(e.instance) else { continue };

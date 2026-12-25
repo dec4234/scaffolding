@@ -25,7 +25,7 @@ mod vehicle;
 use crate::attachment::Attachments;
 use crate::command::{CommandSender, Commands};
 use crate::config::ServerConfig;
-use crate::entity::Entities;
+use crate::entity::{Entities, EntityId};
 use crate::entity::damage::DamageTypes;
 use crate::entity::path::Pathfinder;
 use crate::event::{CookieReceived, Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
@@ -71,6 +71,11 @@ enum GameCommand {
 	},
 	Respawn {
 		player: PlayerId,
+	},
+	TransferVehicle {
+		vehicle: EntityId,
+		instance: InstanceId,
+		position: Vec3,
 	},
 }
 
@@ -328,6 +333,11 @@ impl GameContext {
 					GameCommand::Respawn {
 						player,
 					} => self.apply_respawn(player),
+					GameCommand::TransferVehicle {
+						vehicle,
+						instance,
+						position,
+					} => self.apply_transfer_vehicle(vehicle, instance, position),
 				}
 			}
 		}
@@ -442,6 +452,7 @@ impl GameContext {
 			Packet::PlayerCommand(p) => self.handle_player_command(id, instance, p.action, p.jump_boost.0),
 			Packet::MoveVehicleServer(p) => self.handle_move_vehicle(id, instance, Vec3::new(p.x, p.y, p.z), p.yaw, p.pitch, p.on_ground),
 			Packet::PlayerInput(p) => self.handle_player_input(id, instance, p.flags),
+			Packet::PaddleBoat(p) => self.handle_paddle_boat(id, p.left_paddle_turning, p.right_paddle_turning),
 			Packet::ClientInformationPlay(p) => {
 				let parts = (0..8).filter(|i| p.displayed_skin_parts.flags.get_bit(*i)).fold(0u8, |acc, i| acc | (1 << i));
 				player.metadata_mut().set(crate::entity::meta::index::SKIN_PARTS, crate::entity::meta::MetadataValue::Byte(parts));

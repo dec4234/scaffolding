@@ -19,7 +19,7 @@ license = "MIT"
 # The features of the core engine, and the bundled plugins that are on by default.
 default = ["velocity", "timings", "debug"]
 # All features, for development and for the examples.
-full = ["velocity", "rcon", "timings", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
+full = ["velocity", "rcon", "timings", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "vanilla", "world-generation", "mobs", "blocks", "pvp", "vehicles"]
 
 # Core engine features (`scaffolding-core`).
 # Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
@@ -66,6 +66,8 @@ mobs = ["vanilla", "scaffolding-vanilla/mobs"]
 blocks = ["vanilla", "scaffolding-vanilla/blocks"]
 # `PvpPlugin`: vanilla combat, armor, projectiles and combat tags.
 pvp = ["vanilla", "scaffolding-vanilla/pvp"]
+# `VehiclesPlugin`: boats, rafts and minecarts on rails.
+vehicles = ["vanilla", "scaffolding-vanilla/vehicles"]
 
 [dependencies]
 scaffolding-core.workspace = true

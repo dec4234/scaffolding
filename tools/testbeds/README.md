@@ -22,6 +22,7 @@ cargo run -p scaffolding-testbeds --bin entities
 | [scale](scale.rs) | The scale benchmark: 10 flat instances, logs of TPS, tick time, memory, and CPU, the timings report, and the timings web server on port 9225 (the report viewer and the timings API). Use `--release`. See [PERFORMANCE.md](../../PERFORMANCE.md). |
 | [pvp](pvp.rs) | Modern and legacy melee, projectiles, shields, and totems. |
 | [survival](survival.rs) | Environmental damage, food, status effects, difficulty, and hurt cooldown. |
+| [vehicles](vehicles.rs) | Two clients see boats (with paddles), minecarts on a rail loop, and saddled pigs and striders with their riders at the same places; `/travel` moves a vehicle and its passengers to another instance. |
 | [templates](templates.rs) | Map round-trips, schematic pasting, and resetting independent arena copies. |
 | [persistence](persistence.rs) | An Anvil world with full containers, dropped items and mobs survives a restart, and an arena reset for connected players. |
 

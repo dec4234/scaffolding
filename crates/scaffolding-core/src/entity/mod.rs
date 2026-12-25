@@ -421,6 +421,9 @@ pub struct Entity {
 	invulnerable: bool,
 	/// The state of an item entity (see `new_item`).
 	pub(crate) dropped: Option<Box<DroppedItem>>,
+	/// The last tick in which the client of the controlling rider moved the entity (Move
+	/// Vehicle). See `GameContext::is_driven`.
+	pub(crate) driven_tick: Option<u64>,
 	attachments: Attachments,
 	/// Data belonging to persistence callbacks that could not load it.
 	saved_plugin_data: Option<Box<NbtCompound>>,
@@ -471,6 +474,7 @@ impl Entity {
 			health,
 			invulnerable: false,
 			dropped: None,
+			driven_tick: None,
 			attachments: Attachments::new(),
 			saved_plugin_data: None,
 		}
@@ -776,9 +780,13 @@ impl Entity {
 		self.set_velocity(Vec3::new(v.x + impulse.x, v.y + impulse.y, v.z + impulse.z));
 	}
 
-	/// Change the velocity with no packet to the viewers (the physics step uses it).
-	pub(crate) fn set_velocity_silent(&mut self, velocity: Vec3) {
-		self.velocity = velocity;
+	/// Change the velocity with no packet to the viewers. The physics step uses it, and so can a
+	/// behavior that moves its entity on the server (a boat, a minecart): the viewers see the new
+	/// positions, not the velocity.
+	pub fn set_velocity_silent(&mut self, velocity: Vec3) {
+		if velocity.is_finite() {
+			self.velocity = velocity;
+		}
 	}
 
 	pub fn metadata(&self) -> &Metadata {

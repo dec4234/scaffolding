@@ -84,6 +84,12 @@
 - The 26.3 recipes of the jar (shaped, shapeless, transmute, cooking, stonecutting and the netherite upgrade). The inventory grid and crafting tables craft. Furnaces, blast furnaces and smokers smelt in saved block ticks with the vanilla fuel, cook times and experience. Stonecutter and smithing table menus (`CraftingPlugin`).
 - `persistence_tests` shows that mined, crafted and smelted items survive the player data file and the Anvil chunks, and that a furnace goes on with its smelt after a restart.
 
+### Vehicles and passengers (27)
+- The core keeps the movement keys of each client and the boat paddles (`Player::input`), and turns the keys of a rider into a direction (`GameContext::rider_intent`). A vehicle that the client of its rider drives gets no physics step on the server (`GameContext::is_driven`). `GameContext::transfer_vehicle` moves a vehicle with all its passengers to another instance, and they stay on it (`game/vehicle.rs`).
+- `VehiclesPlugin` (`vehicles`): boats and rafts (placement on water or blocks, two seats or one in a chest boat, the paddles of the driver, the vanilla float physics with no driver); minecarts on rails (placement, the vanilla rail movement on straight rails, curves and slopes, powered rails, rider push with the movement keys, the fall off the rails); vehicle damage, shake, break and drops; saving with the chunks.
+- Saddled pigs and striders that a rider steers with a carrot or warped fungus on a stick, with boosts and the saddle drop (`mobs::riding`).
+- A core test shows that two clients get the same vehicle position and passengers while the rider drives and while the server moves the vehicle. See the [vehicles testbed](tools/testbeds/vehicles.rs) for the manual two-client check.
+
 ### Block animations (34)
 - Container lids, barrels, bells, note blocks, decorated pots, and mining cracks. See the two-client [block_animations testbed](tools/testbeds/block_animations.rs).
 
@@ -98,7 +104,6 @@
 - Verify two-client chat, survival breaking, and WorldEdit schematic pasting.
 - Finish survival break timing, vanilla block rules, and remaining gameplay modules.
 - Improve chunk unloading and light updates.
-- Add vehicle controls and passenger movement.
 - Check player knockback and legacy combat with two vanilla clients. Send a new projectile to viewers before it can hit in its first tick.
 - Use the biome for rain (no rain in deserts) and the light level for frosted ice melt.
 - Give the remaining item components a vanilla NBT form. Add recipes and more menu types.

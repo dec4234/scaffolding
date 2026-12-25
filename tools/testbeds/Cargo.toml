@@ -86,6 +86,10 @@ name = "mobs"
 path = "mobs.rs"
 
 [[bin]]
+name = "vehicles"
+path = "vehicles.rs"
+
+[[bin]]
 name = "player_bots"
 path = "player_bots.rs"
 

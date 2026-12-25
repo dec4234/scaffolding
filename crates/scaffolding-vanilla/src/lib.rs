@@ -12,7 +12,8 @@
 //! placement rules: fences and walls connect, doors have two halves and open, and torches hang
 //! on walls. `CraftingPlugin` (see `crafting`) adds the vanilla recipes, crafting tables,
 //! furnaces, stonecutters and smithing tables. Mined blocks drop their vanilla loot (see `loot`
-//! and `mining`), and tools, weapons and armor wear out (see `durability`).
+//! and `mining`), and tools, weapons and armor wear out (see `durability`). `VehiclesPlugin`
+//! (see `vehicles`) adds boats and minecarts.
 
 pub mod attributes;
 pub mod block_drops;
@@ -46,6 +47,8 @@ pub mod respawn;
 mod persistence_tests;
 pub mod storage;
 pub mod survival;
+#[cfg(feature = "vehicles")]
+pub mod vehicles;
 #[cfg(feature = "world-generation")]
 pub mod worldgen;
 
@@ -64,6 +67,8 @@ pub use mobs::MobsPlugin;
 pub use pvp::{CombatStyle, PvpPlugin};
 pub use respawn::RespawnPlugin;
 pub use survival::SurvivalPlugin;
+#[cfg(feature = "vehicles")]
+pub use vehicles::VehiclesPlugin;
 
 use crate::storage::LevelStorage;
 use crate::storage::anvil::AnvilChunkLoader;

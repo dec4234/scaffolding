@@ -622,9 +622,17 @@ fn a_horse_becomes_tame_by_riding_and_takes_a_saddle() {
 	assert!(horses::interact(&mut w.ctx, horse, w.player, Hand::Main), "ride");
 	assert!(horses::is_controlled(&w.ctx, horse));
 	let before = w.ctx.entities.get(horse).unwrap().position();
+	w.client.packets();
 	w.ticks(40);
 	let after = w.ctx.entities.get(horse).unwrap().position();
 	assert!((after.x - before.x).abs() < 0.01 && (after.z - before.z).abs() < 0.01, "the AI does not move a controlled horse: {before:?} {after:?}");
+	// The client of the rider moves the horse: a velocity packet would stop it there.
+	let id = w.ctx.entities.get(horse).unwrap().network_id();
+	let sent = w.client.packets();
+	assert!(
+		!sent.iter().any(|p| matches!(p, scaffolding_core::sandstone::protocol::packets::Packet::SetEntityVelocity(v) if v.entity_id.0 == id)),
+		"no velocity to the rider of a controlled horse"
+	);
 }
 
 #[test]
@@ -862,8 +870,18 @@ fn hitting_villagers_makes_golems_angry() {
 	let rep = trading::reputation(mob_state(&w.ctx, villager).unwrap(), uuid);
 	assert!(rep <= -100, "{rep}");
 	let golem = w.spawn(MobKind::IronGolem, 6.5, 0.5);
-	w.ticks(40);
-	let target = w.ctx.entities.get_mut(golem).unwrap().ai_mut().and_then(|a| a.mob.target());
+	// The golem looks for the player with a 1 in 10 chance each tick, and only while a villager with
+	// the bad reputation is within 16 blocks of the player. The hit villager panics and can run
+	// away, so keep it near the player.
+	let mut target = None;
+	for _ in 0..200 {
+		w.ctx.entities.get_mut(villager).unwrap().teleport(Vec3::new(3.5, FLOOR, 0.5), 0.0, 0.0);
+		w.ticks(1);
+		target = w.ctx.entities.get_mut(golem).unwrap().ai_mut().and_then(|a| a.mob.target());
+		if target.is_some() {
+			break;
+		}
+	}
 	assert_eq!(target, Some(scaffolding_core::EntityRef::Player(w.player)));
 }
 
@@ -903,9 +921,13 @@ fn an_evoker_casts_fangs_and_summons_vexes() {
 		w.ticks(1);
 		most_vexes = most_vexes.max(w.mobs(MobKind::Vex).len());
 		hurt |= w.health() < 20.0;
-		// The player stays near the evoker.
-		let at = w.ctx.entities.get(evoker).unwrap().position();
-		move_player(&mut w, Vec3::new(at.x - 5.0, FLOOR, at.z));
+		// The player stays near the evoker until the vexes come, so that the evoker keeps its target.
+		// Then the player stands still: the evoker runs faster than the vexes fly, so a player that
+		// follows it moves away from the vexes and from the fangs.
+		if most_vexes == 0 {
+			let at = w.ctx.entities.get(evoker).unwrap().position();
+			move_player(&mut w, Vec3::new(at.x - 5.0, FLOOR, at.z));
+		}
 	}
 	assert_eq!(most_vexes, 3, "one spell summons 3 vexes");
 	assert!(hurt, "the fangs or the vexes hurt the player");
