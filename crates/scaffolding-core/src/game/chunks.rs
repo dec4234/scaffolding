@@ -709,9 +709,11 @@ mod tests {
 		});
 		let instance = ctx.instances.add(flat().with_shared_loader(loader.clone()));
 		let (player, mut rx) = join(&mut ctx, instance, 1, Some(256));
-		assert!(chunk_positions(&packets(&mut rx)).is_empty(), "join leaves missing chunks to the workers");
+		let joined = packets(&mut rx);
+		assert_eq!(chunk_positions(&joined), vec![ChunkPos::default()], "join makes only the chunk of the player now");
+		answer_all(&mut ctx, player, &joined);
 
-		let mut all = HashSet::new();
+		let mut all: HashSet<ChunkPos> = chunk_positions(&joined).into_iter().collect();
 		let mut glass = false;
 		for _ in 0..2000 {
 			ctx.tick += 1;
@@ -764,11 +766,12 @@ mod tests {
 	async fn pregen_saves_the_same_chunks_as_streaming_and_keeps_existing_chunks() {
 		struct Seeded {
 			seed: i32,
-			game_thread: std::thread::ThreadId,
+			/// Generation must not run on this thread (the game thread of the pregen).
+			game_thread: Option<std::thread::ThreadId>,
 		}
 		impl ChunkGenerator for Seeded {
 			fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
-				assert_ne!(std::thread::current().id(), self.game_thread);
+				assert_ne!(Some(std::thread::current().id()), self.game_thread);
 				let y = -64 + (self.seed + 3 * pos.x + pos.z).rem_euclid(16);
 				chunk.set_block(1, y, 1, STONE);
 			}
@@ -783,12 +786,12 @@ mod tests {
 		let mut saved = Chunk::new(center, &dimension);
 		saved.set_block(1, -64, 1, GLASS);
 		loader.save(&saved).unwrap();
-		let new_instance = || {
+		let new_instance = |game_thread| {
 			Instance::new(
 				dimension,
 				Seeded {
 					seed: 17,
-					game_thread: std::thread::current().id(),
+					game_thread,
 				},
 			)
 		};
@@ -802,7 +805,7 @@ mod tests {
 		};
 
 		let mut pregen = GameContext::new(config(4));
-		pregen.instances.add(new_instance().with_shared_loader(loader.clone()).with_save_policy(SavePolicy::OnUnload));
+		pregen.instances.add(new_instance(Some(std::thread::current().id())).with_shared_loader(loader.clone()).with_save_policy(SavePolicy::OnUnload));
 		pregen.execute_command(crate::CommandSender::Console, "pregen 1");
 		assert!(pregen.pregen.is_some());
 		for _ in 0..500 {
@@ -819,8 +822,9 @@ mod tests {
 		assert_eq!(loader.save_count(), 9, "the preexisting chunk was never written again");
 		assert_eq!(loader.block(center, 1, -64, 1), Some(GLASS));
 
+		// The join makes the chunk of the player on the game thread.
 		let mut streaming = GameContext::new(config(1));
-		let id = streaming.instances.add(new_instance());
+		let id = streaming.instances.add(new_instance(None));
 		let (player, mut rx) = join(&mut streaming, id, 1, None);
 		let mut delivered = HashSet::new();
 		for _ in 0..500 {

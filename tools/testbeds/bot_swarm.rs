@@ -25,7 +25,7 @@ use sandstone::network::network_error::NetworkError;
 use sandstone::protocol::packets::packet_definer::PacketState;
 use sandstone::protocol::packets::packet_parts::PlayerPositionFlags;
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
-use sandstone::protocol::packets::packet_parts::player::{ChatMode, DisplayedSkinParts, MainHand, ParticleStatus, PlayerActionStatus};
+use sandstone::protocol::packets::packet_parts::player::{ChatMode, DisplayedSkinParts, MainHand, ParticleStatus, PlayerActionStatus, TeleportFlags};
 use sandstone::protocol::packets::*;
 use sandstone::protocol::serialization::serializer_types::PrefixedOptional;
 use sandstone::protocol_types::datatypes::game_types::Position;
@@ -268,6 +268,10 @@ async fn play(index: usize, name: &str, options: &Options, swarm: &Swarm, conn: 
 								if spawn_chunk_done {
 									swarm.sample(|r| &mut r.spawn_chunk, millis(play_start));
 								}
+							} else if p.flags == TeleportFlags::default() {
+								// An absolute teleport (for example to another instance): walk
+								// around the new position, as a real client does.
+								center = Some((p.x + offset, p.y, p.z + offset_z));
 							}
 						}
 						Packet::ClientboundKeepAlive(p) => {

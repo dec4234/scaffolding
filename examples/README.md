@@ -27,6 +27,7 @@ cargo run --release --features full --example vanilla
 | [wild](wild.rs) | Try features that vanilla does not have in a superflat world, such as `/picture` for maps with custom images and images from URLs. |
 | [player_ui](player_ui.rs) | Show a sidebar, a boss bar countdown, titles, the tab list, teams, sounds, particles, holograms and a dialog form. |
 | [replays](replays.rs) | Record a player's packets in an arena with `/record`, then watch the recording again in spectator mode with `/replay <name> [speed]`. |
+| [minigame](minigame.rs) | Play "Team Brawl" with `/play`: queues, matchmaking, countdowns, Red and Blue teams with team chat, kit menus, spectators after death, and arenas that reset. Up to six matches run at once. |
 | [custom_content](custom_content.rs) | Add a custom biome with a pink sky, a custom item with its own model from a required resource pack that the server hosts, server links and a server brand. |
 
 See the [testbeds](../tools/testbeds/README.md) for manual scenarios and headless clients.

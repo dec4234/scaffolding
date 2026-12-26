@@ -30,6 +30,8 @@ pub use scaffolding_admin as admin;
 pub use scaffolding_daylight as daylight;
 #[cfg(feature = "debug")]
 pub use scaffolding_debug as debug;
+#[cfg(feature = "minigame")]
+pub use scaffolding_minigame as minigame;
 #[cfg(feature = "online")]
 pub use scaffolding_online as online;
 #[cfg(feature = "pictures")]

@@ -1837,6 +1837,7 @@ dependencies = [
  "scaffolding-daylight",
  "scaffolding-debug",
  "scaffolding-example-tools",
+ "scaffolding-minigame",
  "scaffolding-online",
  "scaffolding-pictures",
  "scaffolding-skins",
@@ -1905,6 +1906,15 @@ version = "0.1.0"
 dependencies = [
  "scaffolding-core",
  "scaffolding-debug",
+]
+
+[[package]]
+name = "scaffolding-minigame"
+version = "0.1.0"
+dependencies = [
+ "scaffolding-core",
+ "scaffolding-spectator",
+ "slotmap",
 ]
 
 [[package]]

@@ -1,0 +1,14 @@
+[package]
+name = "scaffolding-minigame"
+description = "Minigames for Scaffolding: arena templates, queues, matchmaking, countdowns, teams, kits and spectators after death"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+scaffolding-spectator.workspace = true
+slotmap.workspace = true
+
+[dev-dependencies]
+scaffolding-core = { workspace = true, features = ["testing"] }

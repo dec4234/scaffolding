@@ -240,8 +240,10 @@ pub(crate) fn respawn_player(ctx: &mut GameContext, player_id: PlayerId, instanc
 ///
 /// If the dimension type does not change, the client keeps its level and shows no loading screen.
 /// So this sends the new chunks first (they replace the old chunks at the same positions), then
-/// the position, then it unloads the old chunks that are not in the new view. The player is never
-/// in a chunk that the client does not have, so the player does not fall.
+/// the position, then it unloads the old chunks that are not in the new view. The chunk at the
+/// player is always in the first chunks (`ChunkTracker::send_spawn_area`), so the player is never
+/// in a chunk that the client does not have and does not fall. In the same instance, the client
+/// keeps the chunks that are still in the view.
 pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: InstanceId, position: Vec3, rotation: Option<(f32, f32)>) {
 	if ctx.instances.contains(instance_id) && position.is_finite() {
 		ctx.unmount_all(player_id.into());
@@ -273,7 +275,13 @@ pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: 
 	}
 	let (yaw, pitch) = rotation.unwrap_or((player.yaw, player.pitch));
 
-	if same_type {
+	if instance_id == player.instance && player.chunks.view().is_some() {
+		// The same instance: the client keeps the chunks that are still in the view, and the
+		// view change unloads the others.
+		player.position = position;
+		send_view(config, player, target, false);
+		player.teleport(position, yaw, pitch);
+	} else if same_type {
 		// The old chunks are from the other instance, so the client gets all chunks again.
 		let old_chunks = player.chunks.reset();
 		player.instance = instance_id;

@@ -1,6 +1,6 @@
 # Scaffolding backlog
 
-See [PLAN.md](PLAN.md) for completed work. Start with tests and CI (24), then minigames (21) and lobbies (29).
+See [PLAN.md](PLAN.md) for completed work. Start with tests and CI (24), then lobbies (29).
 
 Keep game state on the game loop and use typed events, IDs, and attachments. Put vanilla mechanics in
 `scaffolding-vanilla` and optional gameplay in feature-gated crates. Show each milestone in an example or testbed.
@@ -9,12 +9,6 @@ Keep game state on the game loop and use typed events, IDs, and attachments. Put
 
 - Support clients without the `minecraft:core` pack.
 - Save custom biomes by ID in map files and Anvil.
-
-## 21: Minigames (`scaffolding-minigame`)
-
-- Add arena templates, queues, matchmaking, countdowns, and match state events.
-- Add teams with colors, spawns, and chat, plus kit menus and spectator mode after death.
-- Run three matches at once in an example game and reset each arena afterward.
 
 ## 23: Special blocks
 

@@ -19,7 +19,7 @@ license = "MIT"
 # The features of the core engine, and the bundled plugins that are on by default.
 default = ["velocity", "timings", "recording", "debug"]
 # All features, for development and for the examples.
-full = ["velocity", "rcon", "timings", "recording", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "spectator", "vanilla", "world-generation", "mobs", "blocks", "pvp", "vehicles"]
+full = ["velocity", "rcon", "timings", "recording", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "spectator", "minigame", "vanilla", "world-generation", "mobs", "blocks", "pvp", "vehicles"]
 
 # Core engine features (`scaffolding-core`).
 # Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
@@ -59,6 +59,9 @@ pictures = ["dep:scaffolding-pictures", "images"]
 # `scaffolding::spectator`: minigame spectators that fly, that players do not see, and that use
 # hotbar control items (a teleporter, settings and "Return to Lobby").
 spectator = ["dep:scaffolding-spectator"]
+# `scaffolding::minigame`: arena templates, queues, matchmaking, countdowns, teams, kits, and
+# spectators after death. It turns on `spectator`.
+minigame = ["dep:scaffolding-minigame", "spectator"]
 
 # Vanilla mechanics (`scaffolding::vanilla`): the vanilla folder layout, Anvil storage, player
 # data, survival, death and respawn. The features below add more vanilla parts.
@@ -84,6 +87,7 @@ scaffolding-skins = { workspace = true, optional = true }
 scaffolding-daylight = { workspace = true, optional = true }
 scaffolding-pictures = { workspace = true, optional = true }
 scaffolding-spectator = { workspace = true, optional = true }
+scaffolding-minigame = { workspace = true, optional = true }
 scaffolding-vanilla = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -109,6 +113,7 @@ scaffolding-skins = { path = "crates/scaffolding-skins" }
 scaffolding-daylight = { path = "crates/scaffolding-daylight" }
 scaffolding-pictures = { path = "crates/scaffolding-pictures" }
 scaffolding-spectator = { path = "crates/scaffolding-spectator" }
+scaffolding-minigame = { path = "crates/scaffolding-minigame" }
 scaffolding-example-tools = { path = "tools/example-tools" }
 # Use the GitHub version of sandstone. Cargo.lock pins the commit; run `cargo update -p sandstone` to move it.
 sandstone = { git = "https://github.com/dec4234/sandstone" }

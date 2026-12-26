@@ -177,16 +177,19 @@ impl ChunkTracker {
 	}
 
 	/// Send ready chunks within `radius` of the center in one batch. When running inline,
-	/// prepare missing frames here as well.
+	/// prepare missing frames here as well. The chunk at the center is always prepared now, so
+	/// the client has the chunk of the player before it gets the position: without it, the
+	/// player falls (a teleport with no loading screen) and is in the ground when the chunk comes.
 	pub(crate) fn send_spawn_area(&mut self, conn: &ConnectionHandle, instance: &mut Instance, radius: i32, inline: bool) {
 		let Some(view) = self.view else { return };
+		let center = view.center();
 		let near = |pos: &ChunkPos| (pos.x - view.center_x).abs() <= radius && (pos.z - view.center_z).abs() <= radius;
 		let compression = conn.compression();
 		let batch = self
 			.nearest()
 			.filter(near)
 			.filter_map(|pos| {
-				let frame = if inline {
+				let frame = if inline || pos == center {
 					instance.frame_now(pos, compression)
 				} else {
 					instance.ready_frame(pos, compression)

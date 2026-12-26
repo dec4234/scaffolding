@@ -33,6 +33,17 @@
 
 ## Completed milestones
 
+### Minigames (21)
+- `scaffolding-minigame` (the `minigame` feature): a `Minigame` has arena templates (`ArenaTemplate`, with team spawns, a waiting spawn, a void level, and at most `max_instances` copy-on-write instances), kits and rules (countdown, full countdown, time limit, lives, respawn delay, end delay).
+- Queues and matchmaking: a queued player goes to the match that waits and has the most players, or to a new match in a free arena. When all arenas are in use, the player waits and sees its place in the queue.
+- Countdowns that stop when players leave and get shorter when the match is full, with a boss bar, titles and sounds. `force_start` and `end_match` for operators and games.
+- Typed events: `QueueJoin` (cancellable), `MatchCreate`, `MatchStateChange`, `PlayerJoinMatch`, `PlayerLeaveMatch`, `PlayerEliminate`, `MatchEnd` and `ArenaReset`. Generational `MatchId`s.
+- Balanced teams with colors, prefixes and no friendly fire (`ctx.teams`), team spawns, and free-for-all arenas. Team chat (`!` sends to the whole match), spectator chat, and a lobby chat that is apart from the matches.
+- A kit menu and a "Leave" item for the players that wait. The players that wait cannot change the world or take damage.
+- A death in a match is cancelled: the player loses a life and spectates (`scaffolding-spectator`), then respawns or stays eliminated. The teleporter shows the players that are alive. `spectate` lets lobby players watch a match.
+- After a match, the players go back to the lobby (`set_lobby`) and the arena resets for the next match.
+- The `minigame` example ("Team Brawl", two arenas, three kits) runs up to six matches at once. With `--auto-queue` and 12 `bot_swarm` bots, three 2v2 matches ran at the same time, ended at the time limit, and reset their arenas. `bot_swarm` bots now follow absolute teleports.
+
 ### Mob follow-ups (15)
 - Wall climbing for mobs wider than one block (spiders climb from the column before the wall).
 - Horizontal collisions ignore very small moves (the vanilla `Mth.equal`), so a mob in water does not jump out for no reason.
