@@ -29,7 +29,7 @@ zip = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 
 [features]
-default = ["velocity", "timings"]
+default = ["velocity", "timings", "recording"]
 # Velocity modern forwarding (`ForwardingMode::Velocity`). It adds the hmac and sha2 crates.
 # Without it, the server refuses each login in the Velocity forwarding mode.
 velocity = ["dep:hmac", "dep:sha2"]
@@ -46,5 +46,10 @@ images = ["dep:image", "dep:reqwest"]
 # The pack web server: `ResourcePacks::host_folder` zips a resource pack folder, and the server
 # hosts it on `[resource_packs] port` of the config. It adds the zip and sha1 crates.
 pack-server = ["dep:zip", "dep:sha1"]
+# Packet recordings (`network::recording`): record the PLAY packets of players to files, read
+# them again, and show them to other players (`ReplayView`). `[recording]` of the config selects
+# the automatic recordings: all players, a list of players, or chunk areas. It adds no crates.
+# Without it, the connection tasks do no recording work.
+recording = []
 # `testing`: a game context, test players and one tick, for the tests of plugins.
 testing = []

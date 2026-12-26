@@ -106,3 +106,13 @@ path = "bot_swarm.rs"
 [[bin]]
 name = "worldgen_reference"
 path = "worldgen_reference.rs"
+
+# Packet recordings: a server that records each session, and a headless client that runs a
+# recording again and compares the result.
+[[bin]]
+name = "recording"
+path = "recording.rs"
+
+[[bin]]
+name = "replay_client"
+path = "replay_client.rs"

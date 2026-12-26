@@ -15,6 +15,8 @@ pub mod metrics;
 pub(crate) mod path;
 mod physics;
 mod pregen;
+#[cfg(feature = "recording")]
+pub(crate) mod recording;
 mod save;
 pub use save::SaveReport;
 #[cfg(feature = "timings")]
@@ -135,6 +137,10 @@ pub struct GameContext {
 	pub tab_list: TabList,
 	/// The maps: the pictures of filled map items. See `ui::map`.
 	pub maps: Maps,
+	/// The automatic packet recordings, from `[recording]` of the config. See
+	/// `network::recording`.
+	#[cfg(feature = "recording")]
+	pub recording: crate::network::recording::AutoRecording,
 	pub tick: u64,
 	/// The tick times and the packet counts. See `metrics`.
 	metrics: TickMetrics,
@@ -164,6 +170,8 @@ impl GameContext {
 		let resource_packs = crate::resource_pack::ResourcePacks::new(&config);
 		let server_links = crate::links::ServerLinks::new(&config.server_links);
 		Self {
+			#[cfg(feature = "recording")]
+			recording: crate::network::recording::AutoRecording::from_config(&config.recording),
 			#[cfg(feature = "timings")]
 			timings: Timings::new(&config.timings, server_stats.clone()),
 			#[cfg(feature = "timings")]
@@ -925,6 +933,9 @@ impl GameContext {
 		ctx.timed("block changes", Self::sync_blocks);
 		ctx.timed("block actions", Self::send_block_actions);
 		ctx.timed("dig cracks", Self::tick_digs);
+		// Before the chunk sends: a new recording gets the chunks of the view again.
+		#[cfg(feature = "recording")]
+		ctx.timed("recordings", Self::sync_recordings);
 		ctx.timed("chunk sending", Self::send_chunks);
 		ctx.timed("generated entities", |ctx| {
 			ctx.restore_chunk_entities();

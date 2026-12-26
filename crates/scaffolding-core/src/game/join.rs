@@ -36,6 +36,9 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 		);
 	}
 
+	// The automatic recording starts before the first packet, so that the file has the join.
+	#[cfg(feature = "recording")]
+	let recording = ctx.start_join_recording(&player);
 	send_login(ctx, &player, instance)?;
 	player.send_abilities();
 	send_spawn_point(&player, instance)?;
@@ -48,6 +51,8 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 		player.id = id;
 		player
 	});
+	#[cfg(feature = "recording")]
+	ctx.joined_recording(id, recording);
 	ctx.send_player_info_join(id);
 	ctx.send_ui_join(id);
 	// The requirements of the commands can read the player, so send them after the insert.

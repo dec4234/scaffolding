@@ -82,6 +82,14 @@ struct Accepted {
 	transferred: bool,
 }
 
+/// The recorder of the connection (see `recording`). Without the `recording` feature it is empty.
+#[cfg(feature = "recording")]
+type RecorderRef = Arc<crate::network::recording::Recorder>;
+#[cfg(not(feature = "recording"))]
+type RecorderRef = NoRecorder;
+#[cfg(not(feature = "recording"))]
+struct NoRecorder;
+
 pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shared: Arc<SharedState>, game_tx: mpsc::UnboundedSender<Inbound>) -> Result<(), NetworkError> {
 	conn.set_max_packet_size(shared.config.limits.max_packet_size);
 
@@ -140,6 +148,11 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 		// The same conversion as the login handler of sandstone.
 		.with_compression(shared.config.compression_threshold.map(|t| t as u32));
 	let stats = handle.shared_stats();
+	// The game loop starts the automatic recordings (`[recording]`) in the join.
+	#[cfg(feature = "recording")]
+	let recorder = handle.shared_recorder();
+	#[cfg(not(feature = "recording"))]
+	let recorder = NoRecorder;
 	shared.stats.count_connection();
 	if game_tx
 		.send(Inbound::Joined {
@@ -161,7 +174,11 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 	}
 
 	// The guard keeps the player's session until this function returns.
-	let result = play_loop(conn, id, &shared, &stats, &game_tx, out_rx).await;
+	let result = play_loop(conn, id, &shared, &stats, &recorder, &game_tx, out_rx).await;
+	#[cfg(feature = "recording")]
+	if let Some(stopped) = recorder.stop() {
+		info!("Stopped the packet recording {}", stopped.path().display());
+	}
 	let _ = game_tx.send(Inbound::Left {
 		id,
 	});
@@ -246,6 +263,7 @@ async fn play_loop(
 	id: ConnectionId,
 	shared: &SharedState,
 	stats: &ConnectionStats,
+	#[cfg_attr(not(feature = "recording"), allow(unused_variables))] recorder: &RecorderRef,
 	game_tx: &mpsc::UnboundedSender<Inbound>,
 	mut out_rx: mpsc::UnboundedReceiver<Outbound>,
 ) -> Result<(), NetworkError> {
@@ -261,6 +279,8 @@ async fn play_loop(
 					Verdict::Accept => {
 						shared.stats.count_received();
 						stats.count_in();
+						#[cfg(feature = "recording")]
+						recorder.serverbound(&packet);
 						if game_tx
 							.send(Inbound::Packet {
 								id,
@@ -317,6 +337,8 @@ async fn play_loop(
 						let started = Instant::now();
 						let frame = Frame::encode(&packet, writer.compression_threshold)?;
 						encode += started.elapsed();
+						#[cfg(feature = "recording")]
+						recorder.clientbound(&frame);
 						batch.extend_from_slice(frame.bytes());
 						types.add(frame.packet_id(), frame.len() as u64);
 						packets += 1;
@@ -328,6 +350,8 @@ async fn play_loop(
 							closing = true;
 							break;
 						}
+						#[cfg(feature = "recording")]
+						recorder.clientbound(&frame);
 						batch.extend_from_slice(frame.bytes());
 						types.add(frame.packet_id(), frame.len() as u64);
 						packets += 1;

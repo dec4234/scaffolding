@@ -42,6 +42,8 @@ pub use command::{CommandContext, CommandError, CommandResult, CommandSender, Re
 pub use config::{
 	ChunkSendConfig, ForwardingMode, NetworkConfig, NetworkLimits, ProxyConfig, QueryConfig, RconConfig, ResourcePackConfig, ServerConfig, ServerLinkConfig, ServerPackConfig, TimingsConfig,
 };
+#[cfg(feature = "recording")]
+pub use config::{ChunkAreaConfig, RecordingConfig, RecordingMode};
 pub use entity::npc::{NpcClick, NpcClickKind, NpcLook, NpcNameTag, PlayerNpc};
 pub use entity::{Entity, EntityBehavior, EntityId, EntityRef, EntityType, PerViewerFacing};
 pub use event::{Cancellable, Event, EventBus, Priority};

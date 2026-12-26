@@ -45,7 +45,12 @@ impl GameContext {
 		self.finish_chunk_work();
 		let view_distance = self.config.view_distance;
 		for (_, player) in self.players.iter_mut() {
-			let Some(old) = player.chunks.view() else { continue };
+			let Some(old) = player.chunks.view() else {
+				if player.chunks.take_resumed() {
+					player.chunks.set_view(&player.connection, ChunkView::around(player.position, view_distance));
+				}
+				continue;
+			};
 			let view = ChunkView::around(player.position, view_distance);
 			if view != old {
 				player.chunks.set_view(&player.connection, view);
@@ -525,6 +530,38 @@ mod tests {
 		}
 		assert_eq!(all.len(), 441);
 		assert_eq!(ctx.players.get(player).unwrap().chunks.pending_count(), 0);
+	}
+
+	#[test]
+	fn paused_chunk_streaming_sends_nothing_and_resumes_with_the_whole_view() {
+		let (mut ctx, instance) = context(2, ChunkSendConfig::default());
+		let (player, mut rx) = join(&mut ctx, instance, 1, None);
+		let sent = packets(&mut rx);
+		answer_all(&mut ctx, player, &sent);
+
+		ctx.players.get_mut(player).unwrap().set_chunk_streaming(false);
+		assert!(!ctx.players.get(player).unwrap().chunk_streaming());
+		for _ in 0..20 {
+			ctx.tick += 1;
+			// The player moves into other chunks, and the server sends nothing.
+			ctx.players.get_mut(player).unwrap().position = Vec3::new(40.5, -60.0, 0.5);
+			ctx.send_chunks();
+		}
+		let sent = packets(&mut rx);
+		assert_eq!(count(&sent, |p| is_chunk(p) || matches!(p, Packet::UnloadChunk(_) | Packet::SetCenterChunk(_))), 0, "{sent:?}");
+
+		ctx.players.get_mut(player).unwrap().set_chunk_streaming(true);
+		let mut all = HashSet::new();
+		for _ in 0..20 {
+			ctx.tick += 1;
+			ctx.send_chunks();
+			let sent = packets(&mut rx);
+			answer_all(&mut ctx, player, &sent);
+			all.extend(chunk_positions(&sent));
+		}
+		assert!(ctx.players.get(player).unwrap().chunk_streaming());
+		assert_eq!(all.len(), 25, "all chunks of the view around the new position come again");
+		assert!(all.contains(&ChunkPos::new(2, 0)));
 	}
 
 	#[test]

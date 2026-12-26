@@ -89,6 +89,12 @@ struct Target {
 }
 
 impl GameContext {
+	/// An entity ID that no entity or player uses, for an entity that a plugin shows with its own
+	/// packets (for example the actor of `network::recording::ReplayView`).
+	pub fn new_entity_id(&mut self) -> i32 {
+		self.allocate_network_id()
+	}
+
 	pub(crate) fn allocate_network_id(&mut self) -> i32 {
 		// The client treats entity ID 0 as "not assigned", so the IDs start at 1. Like vanilla, an
 		// ID is never used again.

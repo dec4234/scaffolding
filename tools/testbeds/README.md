@@ -24,12 +24,14 @@ cargo run -p scaffolding-testbeds --bin entities
 | [survival](survival.rs) | Environmental damage, food, status effects, difficulty, and hurt cooldown. |
 | [vehicles](vehicles.rs) | Two clients see boats (with paddles), minecarts on a rail loop, and saddled pigs and striders with their riders at the same places; `/travel` moves a vehicle and its passengers to another instance. |
 | [templates](templates.rs) | Map round-trips, schematic pasting, and resetting independent arena copies. |
+| [recording](recording.rs) | Records the packets of each session to `recordings/` (`[recording] mode = "world"`), for repeatable scenarios with `replay_client`. |
 | [persistence](persistence.rs) | An Anvil world with full containers, dropped items and mobs survives a restart, and an arena reset for connected players. |
 
 | Headless client | What to check |
 | --- | --- |
 | [bad_client](bad_client.rs) | Login and packet rejection with the network testbed. |
 | [bot_swarm](bot_swarm.rs) | Many bots that walk, chat, and break blocks, with login, chunk, chat, and block latency. Use it with `scale`. |
+| [replay_client](replay_client.rs) | Runs a recorded session again against a server and compares the chat, block changes, teleports, spawns and the disconnect with the recording. `dump <file>` prints a recording. |
 | [status_ping](status_ping.rs) | Server-list status response. |
 | [walker_bot](walker_bot.rs) | Player movement and visibility with an offline test server such as `entities`. |
 

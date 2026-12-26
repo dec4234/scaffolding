@@ -69,6 +69,79 @@ pub struct ServerConfig {
 	pub server_links: Vec<ServerLinkConfig>,
 	/// The resource packs of the server and the pack web server (`[resource_packs]`).
 	pub resource_packs: ResourcePackConfig,
+	/// The automatic packet recordings (`[recording]`). See `network::recording`.
+	#[cfg(feature = "recording")]
+	pub recording: RecordingConfig,
+}
+
+/// Which players the server records without a plugin. Plugins can also record one player with
+/// `Player::start_recording`, and change the automatic recordings at run time with
+/// `GameContext::recording`.
+#[cfg(feature = "recording")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordingMode {
+	/// No automatic recordings.
+	#[default]
+	Off,
+	/// The whole world: each player, from the join to the quit, in one file for each session.
+	World,
+	/// Only the players in `players`, from the join to the quit.
+	Players,
+	/// Only the players in the chunk areas of `chunks`, from the time that they go into an area
+	/// to the time that they leave all areas. Each visit is one file. The file has only the
+	/// chunks and the block changes of the areas.
+	Chunks,
+}
+
+/// The automatic packet recordings.
+///
+/// ```toml
+/// [recording]
+/// mode = "chunks"   # "off", "world", "players" or "chunks"
+/// folder = "recordings"
+/// players = ["Steve", "069a79f4-44e9-4726-a5be-fca90e38aaf5"]
+/// chunks = [{ instance = "arena", from = [-2, -2], to = [2, 2] }]
+/// ```
+#[cfg(feature = "recording")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordingConfig {
+	/// Which players the server records. Use it to debug a client problem, to make a test
+	/// scenario for the `replay_client` testbed, or to record an arena for in-game replays.
+	pub mode: RecordingMode,
+	/// The folder of the recordings.
+	pub folder: String,
+	/// For `mode = "players"`: the names or UUIDs of the players to record.
+	pub players: Vec<String>,
+	/// For `mode = "chunks"`: the chunk areas to record.
+	pub chunks: Vec<ChunkAreaConfig>,
+}
+
+#[cfg(feature = "recording")]
+impl Default for RecordingConfig {
+	fn default() -> Self {
+		Self {
+			mode: RecordingMode::Off,
+			folder: "recordings".to_string(),
+			players: Vec::new(),
+			chunks: Vec::new(),
+		}
+	}
+}
+
+/// A rectangle of chunks for `[recording] chunks`.
+#[cfg(feature = "recording")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkAreaConfig {
+	/// The name of the instance (`Instance::with_name`). With no name, the area is in each
+	/// instance.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub instance: Option<String>,
+	/// One corner, as chunk coordinates `[x, z]`.
+	pub from: [i32; 2],
+	/// The other corner, as chunk coordinates `[x, z]`. The area includes both corners.
+	pub to: [i32; 2],
 }
 
 /// One link in the pause menu.
@@ -451,6 +524,8 @@ impl Default for ServerConfig {
 			server_brand: "scaffolding".to_string(),
 			server_links: Vec::new(),
 			resource_packs: ResourcePackConfig::default(),
+			#[cfg(feature = "recording")]
+			recording: RecordingConfig::default(),
 		}
 	}
 }

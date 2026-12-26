@@ -82,6 +82,10 @@ pub(crate) struct ChunkTracker {
 	quota: f32,
 	unacknowledged: u32,
 	max_unacknowledged: u32,
+	/// The chunk sends are off (`Player::set_chunk_streaming`).
+	paused: bool,
+	/// The chunk sends are on again, and the next send step sets the view.
+	resumed: bool,
 }
 
 impl ChunkTracker {
@@ -94,6 +98,8 @@ impl ChunkTracker {
 			quota: 0.0,
 			unacknowledged: 0,
 			max_unacknowledged: 1,
+			paused: false,
+			resumed: false,
 		}
 	}
 
@@ -119,9 +125,34 @@ impl ChunkTracker {
 		std::mem::take(&mut self.sent)
 	}
 
+	/// Stop the chunk sends: forget all chunks and the view. With no view, the send step and
+	/// the other updates skip the client.
+	pub(crate) fn pause(&mut self) {
+		self.reset();
+		self.paused = true;
+		self.resumed = false;
+	}
+
+	/// Start the chunk sends again. The next send step sets the view.
+	pub(crate) fn resume(&mut self) {
+		if std::mem::take(&mut self.paused) {
+			self.resumed = true;
+		}
+	}
+
+	pub(crate) fn is_paused(&self) -> bool {
+		self.paused
+	}
+
+	/// True once after `resume`, if no other change set the view.
+	pub(crate) fn take_resumed(&mut self) -> bool {
+		std::mem::take(&mut self.resumed) && self.view.is_none()
+	}
+
 	/// Change the view. Send Set Center Chunk if the center changed, unload the chunks that are
-	/// not in the new view, and queue the new chunks.
+	/// not in the new view, and queue the new chunks. This turns the chunk sends on.
 	pub(crate) fn set_view(&mut self, conn: &ConnectionHandle, view: ChunkView) {
+		self.paused = false;
 		if self.view.is_none_or(|old| old.center() != view.center()) {
 			conn.send(Packet::SetCenterChunk(SetCenterChunkPacket::new(VarInt(view.center_x), VarInt(view.center_z))));
 		}

@@ -579,6 +579,48 @@ impl Player {
 		self.chunks.view()
 	}
 
+	/// Turn the chunk sends of the server for this player off or on. While they are off, the
+	/// server sends the player no chunks, no Set Center Chunk and no Unload Chunk, no block
+	/// changes and no entities, so a plugin can send its own world (for example a replay, see
+	/// `network::recording::ReplayView`). The client keeps the chunks that it has.
+	///
+	/// Turning them off forgets the chunks of the client. Turning them on again sends all chunks
+	/// of the view again (in the next tick). A transfer and a respawn also turn them on.
+	pub fn set_chunk_streaming(&mut self, enabled: bool) {
+		if enabled {
+			self.chunks.resume();
+		} else {
+			self.chunks.pause();
+		}
+	}
+
+	/// False while the chunk sends of the server are off (see `set_chunk_streaming`).
+	pub fn chunk_streaming(&self) -> bool {
+		!self.chunks.is_paused()
+	}
+
+	/// Record the PLAY packets of this player to a file (see `network::recording`). Stop with
+	/// `stop_recording`. A recording also stops when the player quits.
+	///
+	/// # Errors
+	/// If the player records already, or the writer thread cannot start.
+	#[cfg(feature = "recording")]
+	pub fn start_recording(&self, path: impl Into<std::path::PathBuf>) -> Result<(), crate::network::recording::RecordingError> {
+		self.connection.start_recording(path, crate::network::recording::RecordingInfo::new(self.name.clone(), self.uuid))
+	}
+
+	/// Stop the recording of this player. `None` if the player does not record.
+	#[cfg(feature = "recording")]
+	pub fn stop_recording(&self) -> Option<crate::network::recording::StoppedRecording> {
+		self.connection.stop_recording()
+	}
+
+	/// True while the packets of this player are recorded.
+	#[cfg(feature = "recording")]
+	pub fn is_recording(&self) -> bool {
+		self.connection.is_recording()
+	}
+
 	/// The distance that the player fell since it was last on the ground, in blocks. The server
 	/// gets it from the movement packets (the client moves the player). It is 0 while the player
 	/// flies, and a teleport sets it to 0.

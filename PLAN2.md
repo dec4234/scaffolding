@@ -71,9 +71,6 @@ Keep game state on the game loop and use typed events, IDs, and attachments. Put
 - With redstone (28), add trapped chest signals, bell and note block triggers, lectern pulses, torch burnout, and dripstone effects.
 - Verify with two clients that each sees the other's block interactions.
 
-## 36. Packet recording and replay
-- Record and replay packets. Either shown ingame, or in a headless harness (24) for automated testing.
-
 ## Ideas
 
 - Book opening and sign input

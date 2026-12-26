@@ -93,6 +93,12 @@
 ### Block animations (34)
 - Container lids, barrels, bells, note blocks, decorated pots, and mining cracks. See the two-client [block_animations testbed](tools/testbeds/block_animations.rs).
 
+### Packet recording and replay (36)
+- `network::recording`: the connection task records the PLAY packets of both directions with their times, and a writer thread writes them to a gzip file (`Player::start_recording`). `Recording::read` reads a file again, also a file that a crash cut. The `recording` crate feature (on by default) turns the module on.
+- Automatic recordings (`[recording] mode`, `GameContext::recording`): `world` records each player from the join to the quit, `players` records only the listed players, and `chunks` records the players while they are in chunk areas (one file for each visit, only the chunks and block changes of the areas, and the view is sent again at the start).
+- `ReplayView` lets only the world of a recording through to another player and shows the recorded player as a player entity. `Player::set_chunk_streaming` turns off the chunk sends of the server, so a plugin can send its own world. See the [replays example](examples/replays.rs).
+- The [recording testbed](tools/testbeds/recording.rs) records each session, and the headless [replay_client](tools/testbeds/replay_client.rs) runs a recording again and compares the result (`dump` prints a recording).
+
 ### Other
 - Entity saving and unloading.
 - Daylight cycle and `/time` (`scaffolding-daylight`).

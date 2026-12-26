@@ -6,6 +6,8 @@ pub mod connection;
 pub mod guard;
 pub mod login;
 pub mod proxy;
+#[cfg(feature = "recording")]
+pub mod recording;
 pub mod stats;
 
 use crate::network::login::GameProfile;
@@ -213,6 +215,8 @@ pub struct ConnectionHandle {
 	transferred: bool,
 	compression: Option<u32>,
 	stats: Arc<stats::ConnectionStats>,
+	#[cfg(feature = "recording")]
+	recorder: Arc<recording::Recorder>,
 }
 
 impl ConnectionHandle {
@@ -224,7 +228,50 @@ impl ConnectionHandle {
 			transferred: false,
 			compression: None,
 			stats: Arc::default(),
+			#[cfg(feature = "recording")]
+			recorder: Arc::default(),
 		}
+	}
+
+	/// The recorder, for the connection task.
+	#[cfg(feature = "recording")]
+	pub(crate) fn shared_recorder(&self) -> Arc<recording::Recorder> {
+		self.recorder.clone()
+	}
+
+	/// Record the PLAY packets of the connection (both directions) to a file at `path` (see
+	/// `recording`). The connection task records the packets and a writer thread writes them, so
+	/// the game loop does no work for it. A test connection (with no connection task) writes a
+	/// recording with no packets.
+	///
+	/// # Errors
+	/// If the connection records already, or the writer thread cannot start.
+	#[cfg(feature = "recording")]
+	pub fn start_recording(&self, path: impl Into<std::path::PathBuf>, info: recording::RecordingInfo) -> Result<(), recording::RecordingError> {
+		self.recorder.start(path.into(), info, None)
+	}
+
+	/// Like `start_recording`, but the file gets only the chunks and the block changes in
+	/// `areas` (the instances of the areas are not checked). The other packets are all recorded.
+	///
+	/// # Errors
+	/// If the connection records already, or the writer thread cannot start.
+	#[cfg(feature = "recording")]
+	pub fn start_recording_in(&self, path: impl Into<std::path::PathBuf>, info: recording::RecordingInfo, areas: Vec<recording::ChunkArea>) -> Result<(), recording::RecordingError> {
+		self.recorder.start(path.into(), info, Some(areas))
+	}
+
+	/// Stop the recording. `None` if the connection does not record. The file is complete when
+	/// `StoppedRecording::finished` returns. A recording also stops when the connection closes.
+	#[cfg(feature = "recording")]
+	pub fn stop_recording(&self) -> Option<recording::StoppedRecording> {
+		self.recorder.stop()
+	}
+
+	/// True while the connection records its packets.
+	#[cfg(feature = "recording")]
+	pub fn is_recording(&self) -> bool {
+		self.recorder.is_active()
 	}
 
 	/// The packet and byte counters of the connection. The connection task writes them.
