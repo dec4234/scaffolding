@@ -1,0 +1,15 @@
+[package]
+name = "scaffolding-lobby"
+description = "Lobbies for Scaffolding: server menus, NPC transfers, protected hotbar items, live player counts on holograms, and protection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+tokio.workspace = true
+log.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+scaffolding-core = { workspace = true, features = ["testing"] }

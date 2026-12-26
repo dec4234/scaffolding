@@ -1837,6 +1837,7 @@ dependencies = [
  "scaffolding-daylight",
  "scaffolding-debug",
  "scaffolding-example-tools",
+ "scaffolding-lobby",
  "scaffolding-minigame",
  "scaffolding-online",
  "scaffolding-pictures",
@@ -1906,6 +1907,16 @@ version = "0.1.0"
 dependencies = [
  "scaffolding-core",
  "scaffolding-debug",
+]
+
+[[package]]
+name = "scaffolding-lobby"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "scaffolding-core",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

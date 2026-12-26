@@ -1,6 +1,6 @@
 # Scaffolding backlog
 
-See [PLAN.md](PLAN.md) for completed work. Start with tests and CI (24), then lobbies (29).
+See [PLAN.md](PLAN.md) for completed work. Start with tests and CI (24), then the server network (30).
 
 Keep game state on the game loop and use typed events, IDs, and attachments. Put vanilla mechanics in
 `scaffolding-vanilla` and optional gameplay in feature-gated crates. Show each milestone in an example or testbed.
@@ -27,12 +27,6 @@ Keep game state on the game loop and use typed events, IDs, and attachments. Put
 - Add bubble columns, lava fires, fluid game rules, powder snow and mob buckets, cauldrons, and dispensers that use buckets.
 - Add redstone wires, torches, repeaters, and pistons with a per-tick work limit.
 - Verify circuits and water flow across chunk borders and spawning changes between day and night.
-
-## 29: Lobbies (`scaffolding-lobby`)
-
-- Add server menus, NPC transfers, protected hotbar items, and live player counts on holograms.
-- Prevent block changes and hunger, return falling players to spawn, and offer optional parkour.
-- Show two backend servers with live counts and let players join either through a menu or NPC.
 
 ## 30: Server network
 

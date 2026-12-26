@@ -44,6 +44,14 @@
 - After a match, the players go back to the lobby (`set_lobby`) and the arena resets for the next match.
 - The `minigame` example ("Team Brawl", two arenas, three kits) runs up to six matches at once. With `--auto-queue` and 12 `bot_swarm` bots, three 2v2 matches ran at the same time, ended at the time limit, and reset their arenas. `bot_swarm` bots now follow absolute teleports.
 
+### Lobbies (29)
+- `scaffolding-lobby` (the `lobby` feature): `add_lobby` makes an instance a lobby (`Lobby`: spawn, void level, block protection, no damage, no hunger, a locked inventory, the game mode and hotbar items). The plugin has no gameplay of its own: games in a lobby use its events and their own attachments. The players that come in (a join or a transfer) get the hotbar items, and the items go away when they leave (`LobbyEnter`, `LobbyExit`).
+- Backend servers (`BackendServer`) with live status: the plugin pings each server with the server list ping on the tokio runtime (each 5 seconds by default) and fires `ServerStatusUpdate`. `set_server_state` lets a plugin set the states from another source.
+- A server menu with the icon, description and player count of each server (`open_server_menu`), NPCs that send the player to a server with the live count above the head (`spawn_server_npc`), and holograms with live text (`spawn_server_hologram`, `spawn_hologram`). `connect` fires the cancellable `ServerConnect`, then sends the Transfer packet; offline servers are refused with a message.
+- Protected hotbar items (`HotbarItem`: the server menu, a server, the spawn, or `LobbyItemUse`) that players cannot drop, move or swap. A fall below the void level fires the cancellable `LobbyFall`, then returns the player to the spawn.
+- Live texts follow their entities by UUID, because the core unloads entities with their chunks and spawns them again with new IDs.
+- The `lobby` example runs a lobby and two backends ("Arena" and "Creative") in one process. Its parkour course (`examples/lobby/parkour.rs`: a start, checkpoints in order, a finish, a timer and records) uses only the public API of the plugin: it cancels `LobbyFall` to return a runner to its last checkpoint. With a 26.3 client: the NPC name tags and the menu showed the live counts (3 bots on Creative showed "3 playing"), the menu and an NPC click transferred to Arena, `/hub` transferred back, the server put a moved compass back, and the parkour started on the plate and a fall returned to the start.
+
 ### Mob follow-ups (15)
 - Wall climbing for mobs wider than one block (spiders climb from the column before the wall).
 - Horizontal collisions ignore very small moves (the vanilla `Mth.equal`), so a mob in water does not jump out for no reason.
