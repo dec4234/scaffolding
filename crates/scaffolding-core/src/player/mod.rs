@@ -609,7 +609,7 @@ impl Player {
 	/// If the player records already, or the writer thread cannot start.
 	#[cfg(feature = "recording")]
 	pub fn start_recording(&self, path: impl Into<std::path::PathBuf>) -> Result<(), crate::network::recording::RecordingError> {
-		self.connection.start_recording(path, crate::network::recording::RecordingInfo::new(self.name.clone(), self.uuid))
+		self.connection.start_recording(path, crate::network::recording::RecordingInfo::new(self.name.clone(), self.uuid).with_entity_id(self.entity_id()))
 	}
 
 	/// Stop the recording of this player. `None` if the player does not record.

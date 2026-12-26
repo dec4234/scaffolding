@@ -28,13 +28,15 @@
 //!
 //! The file is one gzip stream. It starts with a header: the magic bytes `SCREC`, the format
 //! version (one byte), the protocol version (`i32`), the player name (a `u16` length and UTF-8
-//! bytes), the player UUID (16 bytes) and the start time (milliseconds since the Unix epoch,
-//! `u64`). All numbers are little-endian. Each record follows: the time since the start in
+//! bytes), the player UUID (16 bytes), the start time (milliseconds since the Unix epoch, `u64`)
+//! and the entity ID of the player (one byte, 1 if the ID follows, then the ID as an `i32`). All
+//! numbers are little-endian. Version 1 files have no entity ID. Each record follows: the time since the start in
 //! microseconds (`u64`), the direction (one byte: 0 clientbound, 1 serverbound), the length of the
 //! packet (`u32`), and the packet (the packet ID and the data, with no length prefix and no
 //! compression).
 
-use crate::entity::EntityType;
+use crate::entity::meta::{EntityFlag, Metadata, Pose};
+use crate::entity::{EntityType, SWING_DURATION};
 use crate::instance::InstanceId;
 use crate::instance::chunk::ChunkPos;
 use crate::network::Frame;
@@ -44,15 +46,21 @@ use flate2::read::{GzDecoder, ZlibDecoder};
 use flate2::write::GzEncoder;
 use log::{error, warn};
 use sandstone::network::network_error::NetworkError;
+use sandstone::protocol::game::player::inventory::slotdata::SlotData;
+use sandstone::protocol::game::player::inventory::slots::HashedSlot;
 use sandstone::protocol::game::player::player_action::{AddPlayerData, EnumSet, PlayerAction, PlayerInfoEntry, PlayerInfoUpdateData};
 use sandstone::protocol::packets::packet_definer::{PacketDirection, PacketState};
-use sandstone::protocol::packets::packet_parts::entity::PositionPath;
-use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
+use sandstone::protocol::packets::packet_parts::entity::{PositionPath, SwingAnimationType};
+use sandstone::protocol::packets::packet_parts::PlayerCommandAction;
+use sandstone::protocol::packets::packet_parts::player::{TeleportFlags, UseItemHand};
+use sandstone::protocol::packets::packet_parts::{EquipmentEntry, EquipmentList};
 use sandstone::protocol::packets::{
-	EntityAnimationPacket, EntityPositionSyncPacket, Packet, PlayerInfoRemovePacket, PlayerInfoUpdatePacket, RemoveEntitiesPacket, SetHeadRotationPacket, SpawnEntityPacket, UnloadChunkPacket,
+	EntityPositionSyncPacket, Packet, PlayerInfoRemovePacket, PlayerInfoUpdatePacket, RemoveEntitiesPacket, SetCameraPacket, SetEntityMetadataPacket, SetEquipmentPacket, SetHeadRotationPacket, SetPlayerInventorySlotPacket,
+	SpawnEntityPacket, SwingAnimationPacket, UnloadChunkPacket,
 };
 use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
 use sandstone::protocol::serialization::{McDeserialize, McDeserializer, McSerialize, McSerializer, StateBasedDeserializer};
+use sandstone::protocol_types::datatypes::game_types::EquipmentSlot;
 use sandstone::protocol_types::datatypes::internal_types::{Angle, LpVec3, TripleDouble};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use sandstone::protocol_types::protocol_verison::ProtocolVerison;
@@ -68,7 +76,9 @@ use uuid::Uuid;
 
 const MAGIC: &[u8; 5] = b"SCREC";
 /// The version of the file format.
-pub const FORMAT_VERSION: u8 = 1;
+pub const FORMAT_VERSION: u8 = 2;
+/// The first format version with the entity ID of the player.
+const ENTITY_ID_VERSION: u8 = 2;
 /// The file extension of recordings.
 pub const EXTENSION: &str = "screc";
 /// The largest packet that a recording can have (the vanilla limit of an uncompressed packet).
@@ -119,6 +129,9 @@ pub struct RecordingInfo {
 	pub player_uuid: Uuid,
 	/// The start of the recording, in milliseconds since the Unix epoch.
 	pub started_unix_ms: u64,
+	/// The entity ID of the recorded player. The packets about the player's own entity (for
+	/// example its metadata) have this ID. `None` in a version 1 file.
+	pub player_entity_id: Option<i32>,
 }
 
 impl RecordingInfo {
@@ -129,7 +142,14 @@ impl RecordingInfo {
 			player_name: player_name.into(),
 			player_uuid,
 			started_unix_ms: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+			player_entity_id: None,
 		}
+	}
+
+	/// Set the entity ID of the recorded player.
+	pub fn with_entity_id(mut self, entity_id: i32) -> Self {
+		self.player_entity_id = Some(entity_id);
+		self
 	}
 
 	/// True if the recording has the protocol of this server, so its packets can be decoded.
@@ -257,7 +277,7 @@ impl Display for RecordingError {
 		match self {
 			RecordingError::AlreadyRecording => f.write_str("the connection records already"),
 			RecordingError::NotARecording => f.write_str("the file is not a packet recording"),
-			RecordingError::UnsupportedVersion(v) => write!(f, "the recording has format version {v}, and this server reads version {FORMAT_VERSION}"),
+			RecordingError::UnsupportedVersion(v) => write!(f, "the recording has format version {v}, and this server reads versions 1 to {FORMAT_VERSION}"),
 			RecordingError::BadRecord(reason) => write!(f, "the recording has a bad record: {reason}"),
 			RecordingError::Io(e) => write!(f, "{e}"),
 		}
@@ -287,7 +307,7 @@ fn read_header(reader: &mut impl Read) -> Result<RecordingInfo, RecordingError> 
 		return Err(RecordingError::NotARecording);
 	}
 	let [version] = read_exact(reader)?;
-	if version != FORMAT_VERSION {
+	if !(1..=FORMAT_VERSION).contains(&version) {
 		return Err(RecordingError::UnsupportedVersion(version));
 	}
 	let protocol = i32::from_le_bytes(read_exact(reader)?);
@@ -297,11 +317,21 @@ fn read_header(reader: &mut impl Read) -> Result<RecordingInfo, RecordingError> 
 	let player_name = String::from_utf8(name).map_err(|_| RecordingError::BadRecord("the player name is not UTF-8".to_string()))?;
 	let player_uuid = Uuid::from_bytes(read_exact(reader)?);
 	let started_unix_ms = u64::from_le_bytes(read_exact(reader)?);
+	let player_entity_id = if version >= ENTITY_ID_VERSION {
+		match read_exact::<1>(reader)? {
+			[0] => None,
+			[1] => Some(i32::from_le_bytes(read_exact(reader)?)),
+			[other] => return Err(RecordingError::BadRecord(format!("bad entity ID marker {other}"))),
+		}
+	} else {
+		None
+	};
 	Ok(RecordingInfo {
 		protocol,
 		player_name,
 		player_uuid,
 		started_unix_ms,
+		player_entity_id,
 	})
 }
 
@@ -356,6 +386,13 @@ impl<W: Write> RecordingWriter<W> {
 		encoder.write_all(name)?;
 		encoder.write_all(info.player_uuid.as_bytes())?;
 		encoder.write_all(&info.started_unix_ms.to_le_bytes())?;
+		match info.player_entity_id {
+			Some(id) => {
+				encoder.write_all(&[1])?;
+				encoder.write_all(&id.to_le_bytes())?;
+			}
+			None => encoder.write_all(&[0])?,
+		}
 		Ok(Self {
 			encoder,
 			records: 0,
@@ -831,15 +868,167 @@ impl AutoRecording {
 /// - The player list entries of the viewer and of the `keep_players` do not change. A player
 ///   entity with no entry in the recording gets an entry with no name, so the client shows it.
 /// - The actor moves with the movement packets of the recorded player.
+/// - The actor sneaks, sprints and flies with an elytra when the recorded player did. The view
+///   follows the input and command packets of the recorded player.
+/// - The actor eats, drinks, blocks and draws a bow when the recorded player did. The view follows
+///   the hand state in the metadata of the recorded player's own entity, so it must know the
+///   entity ID (`recorded_entity`).
+/// - The actor holds and wears the items of the recorded player. The view follows the inventory
+///   packets of the recording and the held slot of the recorded player.
+/// - In the first-person view (`set_first_person`), the camera of the viewer is the actor, so the
+///   viewer sees what the recorded player saw. The client draws the hands of the viewer's own
+///   player, so the arm swings of the recorded player swing the arm of the viewer, and the hands
+///   of the viewer show the held items of the recorded player (`first_person_hand`).
 #[derive(Debug)]
 pub struct ReplayView {
 	viewer_entity: i32,
+	/// The entity ID of the recorded player in the recording.
+	recorded_entity: Option<i32>,
 	viewer_uuid: Uuid,
 	keep_players: HashSet<Uuid>,
 	entities: HashSet<i32>,
 	players: HashSet<Uuid>,
 	chunks: HashSet<(i32, i32)>,
 	actor: Actor,
+	first_person: bool,
+	inventory: RecordedInventory,
+	/// The equipment that the viewer sees on the actor.
+	actor_equipment: [Option<SlotData>; EQUIPMENT.len()],
+	/// The hotbar slot of the viewer that shows the held item in first person.
+	hand_slot: Option<u8>,
+	/// The items (main hand, off hand) that the view put in the hands of the viewer.
+	viewer_hands: Option<(SlotData, SlotData)>,
+}
+
+/// The metadata indexes of the recorded player's own entity that the actor copies: the hand state
+/// (item use). The view sets the flags and the pose from the serverbound packets.
+const ACTOR_METADATA: [u8; 1] = [crate::entity::meta::index::LIVING_FLAGS];
+
+/// The equipment slots of the actor, with the slot of the player inventory window for each. The
+/// main hand is the held hotbar slot.
+const EQUIPMENT: [EquipmentSlot; 6] = [EquipmentSlot::MainHand, EquipmentSlot::OffHand, EquipmentSlot::Boots, EquipmentSlot::Leggigns, EquipmentSlot::Chestplate, EquipmentSlot::Helmet];
+/// The size of the player inventory window: crafting (0-4), armor (5-8), main (9-35),
+/// hotbar (36-44) and off hand (45).
+const WINDOW_SLOTS: usize = 46;
+const HOTBAR_START: usize = 36;
+const OFF_HAND_SLOT: usize = 45;
+/// The off hand in the indexes of `SetPlayerInventorySlot`.
+const INVENTORY_OFF_HAND: i32 = 40;
+
+/// The player inventory of the recorded player, from the packets of the recording.
+#[derive(Debug)]
+struct RecordedInventory {
+	/// The slots of the player inventory window (window 0).
+	slots: Vec<SlotData>,
+	/// The held hotbar slot, 0 to 8.
+	held: usize,
+}
+
+impl RecordedInventory {
+	fn new() -> Self {
+		Self {
+			slots: vec![empty_slot(); WINDOW_SLOTS],
+			held: 0,
+		}
+	}
+
+	fn set(&mut self, slot: i32, item: SlotData) {
+		if let Some(s) = usize::try_from(slot).ok().and_then(|i| self.slots.get_mut(i)) {
+			*s = normalized(item);
+		}
+	}
+
+	/// A slot of `SetPlayerInventorySlot`: hotbar (0-8), main (9-35), armor from the feet to the
+	/// head (36-39) and off hand (40).
+	fn set_inventory_slot(&mut self, slot: i32, item: SlotData) {
+		let window = match slot {
+			0..=8 => slot + HOTBAR_START as i32,
+			9..=35 => slot,
+			36..=39 => 8 - (slot - 36),
+			INVENTORY_OFF_HAND => OFF_HAND_SLOT as i32,
+			_ => return,
+		};
+		self.set(window, item);
+	}
+
+	/// A slot that the client changed in a click. The packet has only a hash of the components:
+	/// the item takes the components of an item with the same ID that the inventory had.
+	fn set_hashed(&mut self, slot: i16, hashed: &HashedSlot, old: &[SlotData]) {
+		let item = match (hashed.has_item, hashed.item_id) {
+			(true, Some(id)) => {
+				let count = hashed.item_count.unwrap_or(VarInt(1));
+				let current = usize::try_from(slot).ok().and_then(|i| old.get(i)).filter(|s| s.item_id == Some(id));
+				let mut item = current.or_else(|| old.iter().find(|s| s.item_id == Some(id))).cloned().unwrap_or_else(|| SlotData {
+					item_count: count,
+					item_id: Some(id),
+					components_to_add: vec![],
+					components_to_remove: vec![],
+				});
+				item.item_count = count;
+				item
+			}
+			_ => empty_slot(),
+		};
+		self.set(i32::from(slot), item);
+	}
+
+	fn hold(&mut self, slot: i32) {
+		if let Ok(slot @ 0..=8) = usize::try_from(slot) {
+			self.held = slot;
+		}
+	}
+
+	fn item(&self, slot: EquipmentSlot) -> SlotData {
+		let index = match slot {
+			EquipmentSlot::MainHand => HOTBAR_START + self.held,
+			EquipmentSlot::OffHand => OFF_HAND_SLOT,
+			EquipmentSlot::Boots => 8,
+			EquipmentSlot::Leggigns => 7,
+			EquipmentSlot::Chestplate => 6,
+			EquipmentSlot::Helmet => 5,
+			EquipmentSlot::Body | EquipmentSlot::Saddle => return empty_slot(),
+		};
+		self.slots.get(index).cloned().unwrap_or_else(empty_slot)
+	}
+
+	/// Change the inventory with a packet of the recording. Returns true if the packet is an
+	/// inventory packet.
+	fn update(&mut self, packet: &Packet) -> bool {
+		match packet {
+			Packet::SetContainerContent(p) if p.window_id.0 == 0 => {
+				for (i, item) in p.slot_data.slice().iter().enumerate().take(WINDOW_SLOTS) {
+					self.slots[i] = normalized(item.clone());
+				}
+			}
+			Packet::SetContainerSlot(p) if p.window_id.0 == 0 => self.set(i32::from(p.slot), p.slot_data.clone()),
+			Packet::SetPlayerInventorySlot(p) => self.set_inventory_slot(p.slot.0, p.item.clone()),
+			Packet::SetHeldItem(p) => self.hold(p.slot.0),
+			Packet::SetHeldItemServer(p) => self.hold(i32::from(p.slot)),
+			Packet::SetCreativeModeSlot(p) => self.set(i32::from(p.slot), p.clicked_item.0.clone()),
+			Packet::ClickContainer(p) if p.window_id.0 == 0 => {
+				let old = self.slots.clone();
+				for changed in p.changed_slots.slice() {
+					self.set_hashed(changed.slot, &changed.slot_data, &old);
+				}
+			}
+			_ => return false,
+		}
+		true
+	}
+}
+
+fn empty_slot() -> SlotData {
+	SlotData {
+		item_count: VarInt(0),
+		item_id: None,
+		components_to_add: vec![],
+		components_to_remove: vec![],
+	}
+}
+
+/// The item, or the empty slot if it has no item.
+fn normalized(item: SlotData) -> SlotData {
+	if item.item_id.is_none() || item.item_count.0 <= 0 { empty_slot() } else { item }
 }
 
 #[derive(Debug)]
@@ -852,6 +1041,25 @@ struct Actor {
 	pitch: f32,
 	on_ground: bool,
 	spawned: bool,
+	sneaking: bool,
+	gliding: bool,
+	/// The flags and the pose that the viewer sees on the actor.
+	metadata: Metadata,
+}
+
+impl Actor {
+	/// Set the flags and the pose from the state of the recorded player.
+	fn update_metadata(&mut self) {
+		self.metadata.set_flag(EntityFlag::SNEAKING, self.sneaking);
+		self.metadata.set_flag(EntityFlag::FLYING_WITH_ELYTRA, self.gliding);
+		self.metadata.set_pose(if self.gliding {
+			Pose::FallFlying
+		} else if self.sneaking {
+			Pose::Sneaking
+		} else {
+			Pose::Standing
+		});
+	}
 }
 
 fn angle(degrees: f32) -> Angle {
@@ -868,6 +1076,7 @@ impl ReplayView {
 		name.truncate(name.char_indices().nth(16).map_or(name.len(), |(i, _)| i));
 		Self {
 			viewer_entity,
+			recorded_entity: None,
 			viewer_uuid,
 			keep_players: HashSet::new(),
 			entities: HashSet::new(),
@@ -882,8 +1091,32 @@ impl ReplayView {
 				pitch: 0.0,
 				on_ground: false,
 				spawned: false,
+				sneaking: false,
+				gliding: false,
+				metadata: Metadata::new(),
 			},
+			first_person: false,
+			inventory: RecordedInventory::new(),
+			actor_equipment: Default::default(),
+			hand_slot: None,
+			viewer_hands: None,
 		}
+	}
+
+	/// In first person, show the held items of the recorded player in the hands of the viewer:
+	/// in this hotbar slot (0 to 8) of the viewer and in its off hand. The viewer must hold this
+	/// slot, and the slot and the off hand must be empty: the view empties them again when the
+	/// first-person view stops.
+	pub fn first_person_hand(mut self, slot: u8) -> Self {
+		self.hand_slot = (slot <= 8).then_some(slot);
+		self
+	}
+
+	/// The entity ID of the recorded player in the recording (`RecordingInfo::player_entity_id`).
+	/// With it, the actor shows the item use of the recorded player.
+	pub fn recorded_entity(mut self, entity_id: Option<i32>) -> Self {
+		self.recorded_entity = entity_id;
+		self
 	}
 
 	/// Keep the player list entries of these players (for example the online players): the replay
@@ -901,6 +1134,42 @@ impl ReplayView {
 	/// The position of the actor (the recorded player), or `None` before the recording showed it.
 	pub fn actor_position(&self) -> Option<Vec3> {
 		self.actor.position
+	}
+
+	/// The rotation (yaw, pitch) of the actor.
+	pub fn actor_rotation(&self) -> (f32, f32) {
+		(self.actor.yaw, self.actor.pitch)
+	}
+
+	/// True if the viewer sees the actor: the recording showed the recorded player.
+	pub fn actor_spawned(&self) -> bool {
+		self.actor.spawned
+	}
+
+	/// True if the view is in first person (`set_first_person`).
+	pub fn is_first_person(&self) -> bool {
+		self.first_person
+	}
+
+	/// Watch from the eyes of the actor (`true`), or from the viewer's own player (`false`).
+	/// Returns the camera packet for the viewer. If the actor is not there yet, the camera goes to
+	/// the actor when it spawns.
+	///
+	/// The client shows the world from the camera entity, and the movement keys do not move the
+	/// viewer while the camera is on another entity. Mouse movement turns only the viewer's own
+	/// player, so the view follows the rotation of the recorded player.
+	pub fn set_first_person(&mut self, first_person: bool) -> Vec<Packet> {
+		if self.first_person == first_person {
+			return Vec::new();
+		}
+		self.first_person = first_person;
+		let mut out = match (first_person, self.actor.spawned) {
+			(true, true) => vec![camera(self.actor.entity_id)],
+			(true, false) => Vec::new(),
+			(false, _) => vec![camera(self.viewer_entity)],
+		};
+		self.sync_viewer_hands(&mut out);
+		out
 	}
 
 	/// The number of chunks that the viewer has from the replay.
@@ -924,7 +1193,20 @@ impl ReplayView {
 	/// The packet for the viewer, or `None` if the packet must not go to the viewer.
 	pub fn clientbound(&mut self, packet: Packet) -> Vec<Packet> {
 		let mut out = Vec::new();
+		if self.inventory.update(&packet) {
+			self.sync_items(&mut out);
+			return out;
+		}
 		match packet {
+			// The metadata of the recorded player's own entity.
+			Packet::SetEntityMetadata(p) if Some(p.entity_id.0) == self.recorded_entity => {
+				for entry in p.metadata.entries {
+					if ACTOR_METADATA.contains(&entry.index) {
+						self.actor.metadata.set(entry.index, entry.value);
+					}
+				}
+				self.sync_metadata(&mut out);
+			}
 			// The world.
 			Packet::BundleDelimiter(_)
 			| Packet::BlockEntityData(_)
@@ -1039,7 +1321,8 @@ impl ReplayView {
 		}
 	}
 
-	/// The packets that show what the recorded player did: the movement and the arm swings.
+	/// The packets that show what the recorded player did: the movement, the arm swings, and the
+	/// sneaking, sprinting and elytra flight.
 	pub fn serverbound(&mut self, packet: &Packet) -> Vec<Packet> {
 		let mut out = Vec::new();
 		match packet {
@@ -1050,10 +1333,35 @@ impl ReplayView {
 					self.move_actor(position, Some((p.yaw, p.pitch)), p.flags.on_ground(), &mut out);
 				}
 			}
-			Packet::Punch(_) if self.actor.spawned => {
-				out.push(Packet::EntityAnimation(EntityAnimationPacket::new(VarInt(self.actor.entity_id), 0)));
+			Packet::PlayerInput(p) => {
+				self.actor.sneaking = p.flags.sneaking();
+				self.actor.update_metadata();
+				self.sync_metadata(&mut out);
 			}
-			_ => {}
+			Packet::PlayerCommand(p) => {
+				match p.action {
+					PlayerCommandAction::StartSprinting => self.actor.metadata.set_flag(EntityFlag::SPRINTING, true),
+					PlayerCommandAction::StopSprinting => self.actor.metadata.set_flag(EntityFlag::SPRINTING, false),
+					PlayerCommandAction::StartFlyingWithElytra => {
+						self.actor.gliding = true;
+						self.actor.update_metadata();
+					}
+					_ => {}
+				}
+				self.sync_metadata(&mut out);
+			}
+			Packet::Punch(_) if self.actor.spawned => {
+				out.push(swing(self.actor.entity_id));
+				if self.first_person {
+					// The client swings the first-person arm for its own entity.
+					out.push(swing(self.viewer_entity));
+				}
+			}
+			other => {
+				if self.inventory.update(other) {
+					self.sync_items(&mut out);
+				}
+			}
 		}
 		out
 	}
@@ -1068,6 +1376,11 @@ impl ReplayView {
 		}
 		self.actor.position = Some(position);
 		self.actor.on_ground = on_ground;
+		// The client stops the elytra flight on the ground.
+		if on_ground && self.actor.gliding {
+			self.actor.gliding = false;
+			self.actor.update_metadata();
+		}
 		let id = VarInt(self.actor.entity_id);
 		if !self.actor.spawned {
 			self.actor.spawned = true;
@@ -1089,6 +1402,17 @@ impl ReplayView {
 				angle(self.actor.yaw),
 				VarInt(0),
 			)));
+			// The new entity has no equipment and no metadata.
+			if let Some(metadata) = self.actor.metadata.full() {
+				out.push(Packet::SetEntityMetadata(SetEntityMetadataPacket::new(id, metadata)));
+			}
+			self.actor.metadata.take_changes();
+			self.actor_equipment = Default::default();
+			self.sync_items(out);
+			if self.first_person {
+				out.push(camera(self.actor.entity_id));
+				self.sync_viewer_hands(out);
+			}
 			return;
 		}
 		out.push(Packet::EntityPositionSync(EntityPositionSyncPacket::new(
@@ -1103,12 +1427,80 @@ impl ReplayView {
 			on_ground,
 		)));
 		out.push(Packet::SetHeadRotation(SetHeadRotationPacket::new(id, angle(self.actor.yaw))));
+		self.sync_metadata(out);
+	}
+
+	/// Send the flags and the pose of the actor that changed. Before the actor spawns, the view
+	/// keeps them for the spawn.
+	fn sync_metadata(&mut self, out: &mut Vec<Packet>) {
+		if !self.actor.spawned {
+			return;
+		}
+		if let Some(metadata) = self.actor.metadata.take_changes() {
+			out.push(Packet::SetEntityMetadata(SetEntityMetadataPacket::new(VarInt(self.actor.entity_id), metadata)));
+		}
+	}
+
+	/// Show the items of the recorded player: the equipment of the actor, and in first person the
+	/// items in the hands of the viewer.
+	fn sync_items(&mut self, out: &mut Vec<Packet>) {
+		if self.actor.spawned {
+			let mut entries = Vec::new();
+			for (sent, slot) in self.actor_equipment.iter_mut().zip(EQUIPMENT) {
+				let item = self.inventory.item(slot);
+				// A new actor has no equipment: send only the items that it must have.
+				if sent.as_ref() != Some(&item) && (sent.is_some() || item.item_id.is_some()) {
+					*sent = Some(item.clone());
+					entries.push(EquipmentEntry {
+						slot,
+						item,
+					});
+				}
+			}
+			if !entries.is_empty() {
+				out.push(Packet::SetEquipment(SetEquipmentPacket::new(
+					VarInt(self.actor.entity_id),
+					EquipmentList {
+						entries,
+					},
+				)));
+			}
+		}
+		self.sync_viewer_hands(out);
+	}
+
+	/// In first person with the camera on the actor, put the held items of the recorded player in
+	/// the hands of the viewer. Otherwise empty the hands that the view filled.
+	fn sync_viewer_hands(&mut self, out: &mut Vec<Packet>) {
+		let Some(slot) = self.hand_slot else { return };
+		let wanted = (self.first_person && self.actor.spawned).then(|| (self.inventory.item(EquipmentSlot::MainHand), self.inventory.item(EquipmentSlot::OffHand)));
+		if wanted == self.viewer_hands {
+			return;
+		}
+		let (main, off) = wanted.clone().unwrap_or_else(|| (empty_slot(), empty_slot()));
+		let old = std::mem::replace(&mut self.viewer_hands, wanted);
+		if old.as_ref().is_none_or(|(m, _)| *m != main) {
+			out.push(Packet::SetPlayerInventorySlot(SetPlayerInventorySlotPacket::new(VarInt(i32::from(slot)), main)));
+		}
+		if old.as_ref().is_none_or(|(_, o)| *o != off) {
+			out.push(Packet::SetPlayerInventorySlot(SetPlayerInventorySlotPacket::new(VarInt(INVENTORY_OFF_HAND), off)));
+		}
 	}
 
 	/// The packets that remove the chunks, entities, player list entries and the actor of the
-	/// replay from the viewer. The view forgets them.
+	/// replay from the viewer. The view forgets them, the camera goes back to the viewer, and the
+	/// hands of the viewer are empty again.
 	pub fn cleanup(&mut self) -> Vec<Packet> {
 		let mut out = Vec::new();
+		if std::mem::take(&mut self.first_person) && self.actor.spawned {
+			out.push(camera(self.viewer_entity));
+		}
+		self.sync_viewer_hands(&mut out);
+		self.inventory = RecordedInventory::new();
+		self.actor_equipment = Default::default();
+		self.actor.sneaking = false;
+		self.actor.gliding = false;
+		self.actor.metadata = Metadata::new();
 		let mut entities: Vec<VarInt> = self.entities.drain().map(VarInt).collect();
 		let mut players: Vec<Uuid> = self.players.drain().collect();
 		if std::mem::take(&mut self.actor.spawned) {
@@ -1126,6 +1518,16 @@ impl ReplayView {
 		}
 		out
 	}
+}
+
+/// The arm swing of the main hand of an entity.
+fn swing(entity: i32) -> Packet {
+	Packet::SwingAnimation(SwingAnimationPacket::new(VarInt(entity), UseItemHand::MainHand, SwingAnimationType::Whack, VarInt(SWING_DURATION)))
+}
+
+/// The camera packet that makes the client watch from an entity.
+fn camera(entity: i32) -> Packet {
+	Packet::SetCamera(SetCameraPacket::new(VarInt(entity)))
 }
 
 /// The player list entry of the actor.
@@ -1192,7 +1594,7 @@ mod tests {
 	fn info() -> RecordingInfo {
 		RecordingInfo {
 			started_unix_ms: 1_000,
-			..RecordingInfo::new("Steve", Uuid::from_u128(7))
+			..RecordingInfo::new("Steve", Uuid::from_u128(7)).with_entity_id(42)
 		}
 	}
 
@@ -1236,6 +1638,84 @@ mod tests {
 		assert_eq!(partial.records.len(), 1);
 
 		assert!(matches!(Recording::from_reader(&b"not a recording"[..]), Err(RecordingError::NotARecording)));
+	}
+
+	#[test]
+	fn a_header_without_the_entity_id_reads() {
+		// A version 2 header with no entity ID.
+		let no_id = RecordingInfo {
+			player_entity_id: None,
+			..info()
+		};
+		let mut bytes = Vec::new();
+		RecordingWriter::new(&mut bytes, &no_id).unwrap().finish().unwrap();
+		assert_eq!(Recording::from_reader(bytes.as_slice()).unwrap().info, no_id);
+
+		// A version 1 file ends the header after the start time.
+		let mut raw = Vec::new();
+		raw.extend_from_slice(MAGIC);
+		raw.push(1);
+		raw.extend_from_slice(&no_id.protocol.to_le_bytes());
+		raw.extend_from_slice(&5u16.to_le_bytes());
+		raw.extend_from_slice(b"Steve");
+		raw.extend_from_slice(no_id.player_uuid.as_bytes());
+		raw.extend_from_slice(&no_id.started_unix_ms.to_le_bytes());
+		let mut old = Vec::new();
+		let mut encoder = GzEncoder::new(&mut old, Compression::fast());
+		encoder.write_all(&raw).unwrap();
+		encoder.finish().unwrap();
+		assert_eq!(Recording::from_reader(old.as_slice()).unwrap().info, no_id);
+
+		raw[MAGIC.len()] = FORMAT_VERSION + 1;
+		let mut new = Vec::new();
+		let mut encoder = GzEncoder::new(&mut new, Compression::fast());
+		encoder.write_all(&raw).unwrap();
+		encoder.finish().unwrap();
+		assert!(matches!(Recording::from_reader(new.as_slice()), Err(RecordingError::UnsupportedVersion(_))));
+	}
+
+	#[test]
+	fn the_actor_uses_items_with_the_recorded_player() {
+		use crate::entity::meta::{MetadataValue, index};
+		use sandstone::protocol::game::entity::{EntityMetadata, EntityMetadataEntry};
+		use sandstone::protocol::packets::SetPlayerPositionPacket;
+		use sandstone::protocol::packets::packet_parts::PlayerPositionFlags;
+		let own = |entity: i32, hand: u8| {
+			Packet::SetEntityMetadata(SetEntityMetadataPacket::new(
+				VarInt(entity),
+				EntityMetadata {
+					entries: vec![
+						EntityMetadataEntry {
+							index: index::LIVING_FLAGS,
+							value: MetadataValue::Byte(hand),
+						},
+						EntityMetadataEntry {
+							index: index::HEALTH,
+							value: MetadataValue::Float(3.0),
+						},
+					],
+				},
+			))
+		};
+		let actor_metadata = |packets: &[Packet]| -> Vec<(i32, u8, MetadataValue)> {
+			packets
+				.iter()
+				.filter_map(|p| if let Packet::SetEntityMetadata(m) = p { Some(m.metadata.entries.iter().map(|e| (m.entity_id.0, e.index, e.value.clone())).collect::<Vec<_>>()) } else { None })
+				.flatten()
+				.collect()
+		};
+		// Without the entity ID, the metadata of the recorded player does not pass.
+		let mut view = ReplayView::new(5, Uuid::from_u128(1), 100, "Recorded");
+		assert!(view.clientbound(own(42, 0x01)).is_empty());
+
+		let mut view = ReplayView::new(5, Uuid::from_u128(1), 100, "Recorded").recorded_entity(Some(42));
+		// Before the actor spawns, the view keeps the hand state for the spawn.
+		assert!(view.clientbound(own(42, 0x01)).is_empty());
+		let spawn = view.serverbound(&Packet::SetPlayerPosition(SetPlayerPositionPacket::new(1.0, 2.0, 3.0, PlayerPositionFlags::new(true, false))));
+		assert_eq!(actor_metadata(&spawn), vec![(100, index::LIVING_FLAGS, MetadataValue::Byte(0x01))]);
+		// Only the hand state goes to the actor.
+		assert_eq!(actor_metadata(&view.clientbound(own(42, 0x00))), vec![(100, index::LIVING_FLAGS, MetadataValue::Byte(0x00))]);
+		assert!(view.clientbound(own(42, 0x00)).is_empty());
 	}
 
 	#[test]
@@ -1429,5 +1909,97 @@ mod tests {
 			other => panic!("{other:?}"),
 		}
 		assert!(view.cleanup().is_empty());
+	}
+
+	#[test]
+	fn the_first_person_view_puts_the_camera_on_the_actor() {
+		let viewer = 5;
+		let mut view = ReplayView::new(viewer, Uuid::from_u128(1), 100, "Recorded");
+		let camera_of = |packets: &[Packet]| packets.iter().find_map(|p| if let Packet::SetCamera(c) = p { Some(c.camera_entity_id.0) } else { None });
+		// Before the actor spawns, the camera waits for it.
+		assert!(view.set_first_person(true).is_empty());
+		assert!(view.set_first_person(true).is_empty());
+		let flags = sandstone::protocol::packets::packet_parts::PlayerPositionFlags::new(true, false);
+		let moved = view.serverbound(&Packet::SetPlayerPosition(sandstone::protocol::packets::SetPlayerPositionPacket::new(1.0, 2.0, 3.0, flags)));
+		assert_eq!(camera_of(&moved), Some(100));
+		// The arm of the viewer swings with the actor.
+		let punch = view.serverbound(&Packet::Punch(sandstone::protocol::packets::PunchPacket::new()));
+		assert_eq!(punch.len(), 2);
+		assert_eq!(camera_of(&view.set_first_person(false)), Some(viewer));
+		assert_eq!(view.serverbound(&Packet::Punch(sandstone::protocol::packets::PunchPacket::new())).len(), 1);
+		assert_eq!(camera_of(&view.set_first_person(true)), Some(100));
+		// The cleanup gives the camera back before it removes the actor.
+		let cleanup = view.cleanup();
+		assert!(matches!(cleanup.first(), Some(Packet::SetCamera(c)) if c.camera_entity_id.0 == viewer));
+		assert!(!view.is_first_person());
+	}
+
+	#[test]
+	fn the_actor_sneaks_sprints_and_glides_with_the_recorded_player() {
+		use crate::entity::meta::{MetadataValue, index};
+		use sandstone::protocol::packets::packet_parts::{PlayerInputFlags, PlayerPositionFlags};
+		use sandstone::protocol::packets::{PlayerCommandPacket, PlayerInputPacket, SetPlayerPositionPacket};
+		let metadata = |packets: &[Packet]| -> Vec<(u8, MetadataValue)> {
+			packets
+				.iter()
+				.filter_map(|p| if let Packet::SetEntityMetadata(m) = p { Some(m.metadata.entries.iter().map(|e| (e.index, e.value.clone())).collect::<Vec<_>>()) } else { None })
+				.flatten()
+				.collect()
+		};
+		let sneak = |on: bool| {
+			let mut flags = PlayerInputFlags::default();
+			flags.set_sneaking(on);
+			Packet::PlayerInput(PlayerInputPacket::new(flags))
+		};
+		let command = |action| Packet::PlayerCommand(PlayerCommandPacket::new(VarInt(0), action, VarInt(0)));
+		let mut view = ReplayView::new(5, Uuid::from_u128(1), 100, "Recorded");
+		// Before the actor spawns, the view keeps the state for the spawn.
+		assert!(view.serverbound(&sneak(true)).is_empty());
+		let spawn = view.serverbound(&Packet::SetPlayerPosition(SetPlayerPositionPacket::new(1.0, 2.0, 3.0, PlayerPositionFlags::new(true, false))));
+		assert_eq!(metadata(&spawn), vec![(index::FLAGS, MetadataValue::Byte(0x02)), (index::POSE, MetadataValue::Pose(Pose::Sneaking))]);
+		// The same input again changes nothing.
+		assert!(view.serverbound(&sneak(true)).is_empty());
+		assert_eq!(metadata(&view.serverbound(&sneak(false))), vec![(index::FLAGS, MetadataValue::Byte(0)), (index::POSE, MetadataValue::Pose(Pose::Standing))]);
+		assert_eq!(metadata(&view.serverbound(&command(PlayerCommandAction::StartSprinting))), vec![(index::FLAGS, MetadataValue::Byte(0x08))]);
+		assert_eq!(metadata(&view.serverbound(&command(PlayerCommandAction::StopSprinting))), vec![(index::FLAGS, MetadataValue::Byte(0))]);
+		// The elytra flight stops on the ground.
+		assert_eq!(metadata(&view.serverbound(&command(PlayerCommandAction::StartFlyingWithElytra))), vec![(index::FLAGS, MetadataValue::Byte(0x80)), (index::POSE, MetadataValue::Pose(Pose::FallFlying))]);
+		let air = view.serverbound(&Packet::SetPlayerPosition(SetPlayerPositionPacket::new(1.0, 5.0, 3.0, PlayerPositionFlags::new(false, false))));
+		assert!(metadata(&air).is_empty());
+		let landed = view.serverbound(&Packet::SetPlayerPosition(SetPlayerPositionPacket::new(1.0, 2.0, 3.0, PlayerPositionFlags::new(true, false))));
+		assert_eq!(metadata(&landed), vec![(index::FLAGS, MetadataValue::Byte(0)), (index::POSE, MetadataValue::Pose(Pose::Standing))]);
+	}
+
+	#[test]
+	fn the_actor_holds_the_items_of_the_recorded_player() {
+		use sandstone::protocol::packets::{SetContainerSlotPacket, SetHeldItemServerPacket, SetPlayerPositionPacket};
+		let item = |id: i32| SlotData {
+			item_count: VarInt(1),
+			item_id: Some(VarInt(id)),
+			components_to_add: vec![],
+			components_to_remove: vec![],
+		};
+		let equipment = |packets: &[Packet]| -> Vec<(EquipmentSlot, Option<VarInt>)> {
+			packets.iter().filter_map(|p| if let Packet::SetEquipment(e) = p { Some(e.equipment.entries.iter().map(|e| (e.slot, e.item.item_id)).collect::<Vec<_>>()) } else { None }).flatten().collect()
+		};
+		let hands = |packets: &[Packet]| -> Vec<(i32, Option<VarInt>)> { packets.iter().filter_map(|p| if let Packet::SetPlayerInventorySlot(s) = p { Some((s.slot.0, s.item.item_id)) } else { None }).collect() };
+		let mut view = ReplayView::new(5, Uuid::from_u128(1), 100, "Recorded").first_person_hand(1);
+		// Before the actor spawns, the view only remembers the items.
+		assert!(view.clientbound(Packet::SetContainerSlot(SetContainerSlotPacket::new(VarInt(0), VarInt(1), 37, item(10)))).is_empty());
+		assert!(view.clientbound(Packet::SetContainerSlot(SetContainerSlotPacket::new(VarInt(0), VarInt(2), 5, item(20)))).is_empty());
+		let flags = sandstone::protocol::packets::packet_parts::PlayerPositionFlags::new(true, false);
+		let spawn = view.serverbound(&Packet::SetPlayerPosition(SetPlayerPositionPacket::new(1.0, 2.0, 3.0, flags)));
+		assert_eq!(equipment(&spawn), vec![(EquipmentSlot::Helmet, Some(VarInt(20)))]);
+		// The recorded player holds the hotbar slot 1.
+		let held = view.serverbound(&Packet::SetHeldItemServer(SetHeldItemServerPacket::new(1)));
+		assert_eq!(equipment(&held), vec![(EquipmentSlot::MainHand, Some(VarInt(10)))]);
+		assert!(view.serverbound(&Packet::SetHeldItemServer(SetHeldItemServerPacket::new(1))).is_empty());
+		// The first-person view puts the items in the hands of the viewer, and empties them again.
+		assert_eq!(hands(&view.set_first_person(true)), vec![(1, Some(VarInt(10))), (40, None)]);
+		let held = view.serverbound(&Packet::SetHeldItemServer(SetHeldItemServerPacket::new(0)));
+		assert_eq!(equipment(&held), vec![(EquipmentSlot::MainHand, None)]);
+		assert_eq!(hands(&held), vec![(1, None)]);
+		view.serverbound(&Packet::SetHeldItemServer(SetHeldItemServerPacket::new(1)));
+		assert_eq!(hands(&view.cleanup()), vec![(1, None)]);
 	}
 }

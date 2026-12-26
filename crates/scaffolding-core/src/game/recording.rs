@@ -21,7 +21,7 @@ pub(crate) struct ActiveRecording {
 /// Start a recording of the player in `folder`. With areas, the file gets only their chunks.
 fn start(folder: &Path, player: &Player, areas: Vec<ChunkArea>) -> Result<PathBuf, RecordingError> {
 	let path = session_file(folder, &player.name, player.connection.id);
-	let info = RecordingInfo::new(player.name.clone(), player.uuid);
+	let info = RecordingInfo::new(player.name.clone(), player.uuid).with_entity_id(player.entity_id());
 	if areas.is_empty() {
 		player.connection.start_recording(path.clone(), info)?;
 	} else {
