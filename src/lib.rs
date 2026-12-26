@@ -12,6 +12,7 @@
 //! | `skins` | `skins` | Skins from Mojang for players and NPCs. |
 //! | `daylight` | `daylight` | A daylight cycle with a day length and a night length that you set. |
 //! | `pictures` | `pictures` | `/picture`: maps with custom images, walls of maps, live maps and images from URLs. |
+//! | `spectator` | `spectator` | Minigame spectators with hotbar control items: a teleporter, settings and "Return to Lobby". |
 //! | `vanilla` | `vanilla` | Vanilla folder layout, Anvil storage, player data, survival, and the vanilla commands with bans, operators and the whitelist. |
 //!
 //! The vanilla parts have more features: `world-generation`, `mobs`, `blocks` and `pvp`. The
@@ -35,5 +36,7 @@ pub use scaffolding_online as online;
 pub use scaffolding_pictures as pictures;
 #[cfg(feature = "skins")]
 pub use scaffolding_skins as skins;
+#[cfg(feature = "spectator")]
+pub use scaffolding_spectator as spectator;
 #[cfg(feature = "vanilla")]
 pub use scaffolding_vanilla as vanilla;

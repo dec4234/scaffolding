@@ -135,8 +135,10 @@ pub struct Player {
 	/// The distance that the player fell since it was last on the ground, from the movement
 	/// packets. See `fall_distance`.
 	pub(crate) fall_distance: f64,
-	/// The client says that the player flies (creative mode or `allow_flying`).
+	/// The client says that the player flies (creative mode, spectator mode or `allow_flight`).
 	pub(crate) flying: bool,
+	/// The player can fly in survival and adventure mode. See `set_allow_flight`.
+	allow_flight: bool,
 	flight_speed_multiplier: f32,
 	/// The hand that uses an item (eats, drinks, draws a bow, blocks with a shield) and the tick
 	/// when the use started. See `GameContext::start_using_item`.
@@ -252,6 +254,7 @@ impl Player {
 			on_ground: false,
 			fall_distance: 0.0,
 			flying: spawn.game_mode == GameMode::Spectator,
+			allow_flight: false,
 			flight_speed_multiplier: 1.0,
 			using_item: None,
 			game_mode: spawn.game_mode,
@@ -675,6 +678,46 @@ impl Player {
 		self.flying
 	}
 
+	/// True if the player can fly now: in creative mode, in spectator mode, or with
+	/// `set_allow_flight`.
+	pub fn can_fly(&self) -> bool {
+		self.allow_flight || matches!(self.game_mode, GameMode::Creative | GameMode::Spectator)
+	}
+
+	/// True if `set_allow_flight` lets the player fly in survival and adventure mode.
+	pub fn allows_flight(&self) -> bool {
+		self.allow_flight
+	}
+
+	/// Let the player fly in survival and adventure mode (a double jump starts the flight, as in
+	/// creative mode), for example for spectators and lobbies. The player is not invulnerable.
+	/// When the flight stops being allowed, the player stops flying. The client gets the
+	/// abilities.
+	pub fn set_allow_flight(&mut self, allow: bool) {
+		if allow == self.allow_flight {
+			return;
+		}
+		self.allow_flight = allow;
+		if !self.can_fly() {
+			self.flying = false;
+		}
+		self.send_abilities();
+	}
+
+	/// Start or stop the flight. A player that cannot fly (`can_fly`) does not start to fly. A
+	/// spectator mode player always flies. The client gets the abilities.
+	pub fn set_flying(&mut self, flying: bool) {
+		let flying = self.game_mode == GameMode::Spectator || (flying && self.can_fly());
+		if flying == self.flying {
+			return;
+		}
+		self.flying = flying;
+		if flying {
+			self.fall_distance = 0.0;
+		}
+		self.send_abilities();
+	}
+
 	/// The hand that uses an item now (eats, drinks, draws a bow, blocks with a shield). See
 	/// `GameContext::start_using_item`.
 	pub fn active_hand(&self) -> Option<Hand> {
@@ -846,7 +889,7 @@ impl Player {
 		}
 		self.previous_game_mode = Some(self.game_mode);
 		self.game_mode = mode;
-		self.flying = mode == GameMode::Spectator || (mode == GameMode::Creative && self.flying);
+		self.flying = mode == GameMode::Spectator || (self.can_fly() && self.flying);
 		if self.flying {
 			self.fall_distance = 0.0;
 		}
@@ -856,7 +899,8 @@ impl Player {
 	}
 
 	/// Set the flight speed relative to normal creative flight. A multiplier of 1 restores the
-	/// default. The setting only affects flight in creative and spectator modes.
+	/// default. The setting only affects flight (creative mode, spectator mode and
+	/// `set_allow_flight`).
 	///
 	/// Returns an error if the multiplier is negative or not finite.
 	pub fn set_flight_speed_multiplier(&mut self, multiplier: f32) -> Result<(), &'static str> {
@@ -873,10 +917,10 @@ impl Player {
 		self.flight_speed_multiplier
 	}
 
-	/// Set the flight from saved data: the player flies only in creative and spectator mode. The
+	/// Set the flight from saved data: the player flies only if it can fly (`can_fly`). The
 	/// client gets the abilities.
 	pub(crate) fn restore_flight(&mut self, flying: bool, speed: f32) {
-		self.flying = self.game_mode == GameMode::Spectator || (self.game_mode == GameMode::Creative && flying);
+		self.flying = self.game_mode == GameMode::Spectator || (self.can_fly() && flying);
 		if speed.is_finite() && speed >= 0.0 {
 			self.flight_speed_multiplier = speed;
 		}
@@ -886,8 +930,8 @@ impl Player {
 	pub(crate) fn send_abilities(&self) {
 		let creative = self.game_mode == GameMode::Creative;
 		let spectator = self.game_mode == GameMode::Spectator;
-		let can_fly = creative || spectator;
-		let flags = PlayerAbilityFlags::new(can_fly, spectator || (creative && self.flying), can_fly, creative);
+		let can_fly = self.can_fly();
+		let flags = PlayerAbilityFlags::new(creative || spectator, spectator || (can_fly && self.flying), can_fly, creative);
 		self.connection.send(PlayerAbilitiesPacket::new(flags, 0.05 * self.flight_speed_multiplier, 0.1));
 	}
 

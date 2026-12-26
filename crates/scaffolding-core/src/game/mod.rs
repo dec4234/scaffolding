@@ -409,7 +409,8 @@ impl GameContext {
 			Packet::SetPlayerRotation(p) => self.handle_move(id, None, Some((p.yaw, p.pitch)), p.flags.on_ground()),
 			Packet::SetPlayerMovementFlags(p) => self.handle_move(id, None, None, p.flags.on_ground()),
 			Packet::PlayerAbilitiesServer(p) => {
-				player.flying = p.flags.flying();
+				// A client that cannot fly does not fly in the server state.
+				player.flying = p.flags.flying() && player.can_fly();
 				if player.flying {
 					player.fall_distance = 0.0;
 				}

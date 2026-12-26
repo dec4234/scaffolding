@@ -1,0 +1,12 @@
+[package]
+name = "scaffolding-spectator"
+description = "Minigame spectators for Scaffolding: invisible flying players with hotbar control items, a teleporter and settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+
+[dev-dependencies]
+scaffolding-core = { workspace = true, features = ["testing"] }

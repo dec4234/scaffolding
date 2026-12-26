@@ -1840,6 +1840,7 @@ dependencies = [
  "scaffolding-online",
  "scaffolding-pictures",
  "scaffolding-skins",
+ "scaffolding-spectator",
  "scaffolding-vanilla",
  "simple_logger",
  "tokio",
@@ -1935,6 +1936,13 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "scaffolding-spectator"
+version = "0.1.0"
+dependencies = [
+ "scaffolding-core",
 ]
 
 [[package]]

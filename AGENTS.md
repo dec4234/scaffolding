@@ -4,7 +4,7 @@ Scaffolding is a Rust library for building custom Minecraft Java Edition servers
 
 ## Workspace
 
-- The root package `scaffolding` is the facade crate. It re-exports `scaffolding-core` and each bundled plugin crate as a module behind a crate feature (`debug`, `admin`, `online`, `skins`, `daylight`, `pictures`, `vanilla`). The `full` feature turns on all features.
+- The root package `scaffolding` is the facade crate. It re-exports `scaffolding-core` and each bundled plugin crate as a module behind a crate feature (`debug`, `admin`, `online`, `skins`, `daylight`, `pictures`, `spectator`, `vanilla`). The `full` feature turns on all features.
 - `crates/scaffolding-core` is the server engine. Keep it free of optional gameplay. Put engine options (`velocity`, `timings`, `rcon`, `recording`, `images`, `pack-server`, `testing`) behind its features.
 - `crates/` also holds the bundled plugin crates. Each one uses only the public API of `scaffolding-core`:
   - `scaffolding-vanilla`: vanilla mechanics, Anvil storage, and the vanilla commands (with bans, operators and the whitelist), with the features `world-generation`, `mobs`, `blocks`, `pvp` and `vehicles`.
@@ -12,6 +12,7 @@ Scaffolding is a Rust library for building custom Minecraft Java Edition servers
   - `scaffolding-daylight`: the daylight cycle, with a day length and a night length that you set.
   - `scaffolding-pictures`: `/picture`, maps with custom images, walls of maps, live maps and images from URLs.
   - `scaffolding-debug`: the debug scoreboard.
+  - `scaffolding-spectator`: minigame spectators that fly in adventure mode, that players do not see, and that use hotbar control items (teleporter, settings, return to lobby).
 - `examples/` are the examples of the root package and demonstrate the public API. Examples that need optional features list them in `required-features`.
 - `tools/example-tools` has `ExampleTools`. `tools/testbeds/` contains manual test servers and clients.
 - Add a new optional part as a crate feature, or as a new crate in `crates/` with a matching feature in the root `Cargo.toml`.

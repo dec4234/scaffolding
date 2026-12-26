@@ -1,17 +1,26 @@
 //! In-game replays: record what a player sees and does in an arena, then watch it again.
 //!
-//! The server records the PLAY packets of the player (`Player::start_recording`). A replay puts
-//! the viewer in spectator mode in an empty instance, turns off the chunk sends of the server for
-//! the viewer (`Player::set_chunk_streaming`), and sends the recorded packets at their recorded
-//! times through a `ReplayView`. The view lets only the world through (chunks, blocks,
-//! entities, sounds and particles), and shows the recorded player as a player entity.
+//! The server records the PLAY packets of the player (`Player::start_recording`). A replay makes
+//! the viewer a spectator of `SpectatorPlugin` in an empty instance, turns off the chunk sends of
+//! the server for the viewer (`Player::set_chunk_streaming`), and sends the recorded packets at
+//! their recorded times through a `ReplayView`. The view lets only the world through (chunks,
+//! blocks, entities, sounds and particles), and shows the recorded player as a player entity.
+//!
+//! The spectator is not in the vanilla spectator mode: it flies in adventure mode and has
+//! control items in the hotbar. The teleporter shows the recorded player (a target of
+//! `spectator::set_target_provider`), and auto follow keeps the viewer near it.
 //!
 //! Run: `cargo run --example replays`, then in the game:
 //! - `/record`: go to the arena and start a recording. Build, break blocks, and walk near the NPC.
 //! - `/record stop`: stop the recording and go back to the lobby.
 //! - `/replay <name> [speed]`: watch a recording (for example `/replay Steve-1 2`). Fly around
-//!   in spectator mode while it plays.
+//!   while it plays, and use the hotbar:
+//!   - Teleporter (compass): teleport to the recorded player.
+//!   - Spectator Settings (comparator): the flight speed, auto follow, and other spectators.
+//!   - Return to Lobby (red bed): stop the replay.
 //! - `/replay stop`: stop the replay early.
+//! - `/spectate`: be a spectator in the lobby or the arena, and spectate the other players.
+//!   Use the red bed to stop.
 
 use scaffolding::command::{ArgumentType, CommandResult, argument, literal};
 use scaffolding::event::{PlayerLeave, PlayerPreJoin};
@@ -19,10 +28,11 @@ use scaffolding::instance::dimension::DimensionType;
 use scaffolding::instance::generator::{FlatGenerator, FlatLayer, VoidGenerator};
 use scaffolding::network::recording::{Direction, EXTENSION, Recording, ReplayView};
 use scaffolding::player::gamemode::GameMode;
+use scaffolding::spectator::{self, SpectatorLeave, SpectatorPlugin, SpectatorTarget, TargetKey};
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK, STONE};
 use scaffolding::sandstone::protocol::packets::Packet;
 use scaffolding::sandstone::protocol::packets::packet_parts::player::TeleportFlags;
-use scaffolding::{GameContext, Instance, InstanceId, NpcLook, PlayerId, PlayerNpc, Plugin, Server, ServerConfig, Vec3};
+use scaffolding::{Cancellable, GameContext, Instance, InstanceId, NpcLook, PlayerId, PlayerNpc, Plugin, Server, ServerConfig, Vec3};
 use scaffolding_example_tools::ExampleTools;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -55,7 +65,6 @@ struct Playback {
 	time: Duration,
 	speed: f64,
 	view: ReplayView,
-	game_mode: GameMode,
 }
 
 #[derive(Default)]
@@ -72,6 +81,9 @@ fn worlds(ctx: &GameContext) -> &Worlds {
 fn start_recording(ctx: &mut GameContext, player: PlayerId) -> CommandResult {
 	if ctx.resources.get::<Playbacks>().is_some_and(|p| p.0.contains_key(&player)) {
 		return Err("Stop the replay first".into());
+	}
+	if spectator::is_spectating(ctx, player) {
+		return Err("Stop spectating first".into());
 	}
 	let arena = worlds(ctx).arena;
 	let spawn = ctx.instances.get(arena).ok_or("The arena was removed")?.spawn.position();
@@ -176,9 +188,12 @@ fn begin(ctx: &mut GameContext, viewer: PlayerId, tape: Tape, speed: f64) {
 		return;
 	};
 	let view = ReplayView::new(p.entity_id(), p.uuid, actor, "Recorded").keep_players(online);
-	let game_mode = p.game_mode;
-	p.set_game_mode(GameMode::Spectator);
 	p.send_message(format!("Playing {} packets at {speed}x. Use /replay stop to stop.", tape.packets.len()));
+	// Fly with the control items of a spectator.
+	if let Err(e) = spectator::start(ctx, viewer) {
+		message(ctx, viewer, format!("Cannot spectate: {e}"));
+		return;
+	}
 	// Watch from behind and above the start of the recorded player.
 	ctx.transfer(viewer, theater, Vec3::new(start.x, start.y + 3.0, start.z - 5.0));
 	ctx.resources.get_or_insert_with(Playbacks::default).0.insert(
@@ -189,7 +204,6 @@ fn begin(ctx: &mut GameContext, viewer: PlayerId, tape: Tape, speed: f64) {
 			time: Duration::ZERO,
 			speed,
 			view,
-			game_mode,
 		},
 	);
 	// The transfer runs after this handler and sends the empty chunks of the theater. After it,
@@ -244,12 +258,13 @@ fn tick(ctx: &mut GameContext) {
 fn finish(ctx: &mut GameContext, viewer: PlayerId, mut playback: Playback) {
 	let lobby = worlds(ctx).lobby;
 	let Some(spawn) = ctx.instances.get(lobby).map(|i| i.spawn.position()) else { return };
-	let Some(p) = ctx.players.get_mut(viewer) else { return };
+	let Some(p) = ctx.players.get(viewer) else { return };
 	for packet in playback.view.cleanup() {
 		p.connection.send(packet);
 	}
-	p.set_game_mode(playback.game_mode);
 	p.send_message("The replay ended");
+	// The viewer gets its items and game mode again.
+	let _ = spectator::stop(ctx, viewer);
 	// The transfer turns the chunk sends on again.
 	ctx.transfer(viewer, lobby, spawn);
 }
@@ -257,6 +272,28 @@ fn finish(ctx: &mut GameContext, viewer: PlayerId, mut playback: Playback) {
 fn stop_replay(ctx: &mut GameContext, viewer: PlayerId) -> CommandResult {
 	let playback = ctx.resources.get_mut::<Playbacks>().and_then(|p| p.0.remove(&viewer)).ok_or("No replay plays")?;
 	finish(ctx, viewer, playback);
+	Ok(())
+}
+
+/// The recorded player of the replay of a viewer, for the teleporter.
+fn replay_targets(ctx: &GameContext, viewer: PlayerId) -> Vec<SpectatorTarget> {
+	match ctx.resources.get::<Playbacks>().and_then(|p| p.0.get(&viewer)) {
+		Some(playback) => playback.view.actor_position().map(|position| SpectatorTarget::new(TargetKey::Custom("actor".into()), "Recorded", position).with_details(["The recorded player"])).into_iter().collect(),
+		// Not in a replay: the players in the instance.
+		None => spectator::player_targets(ctx, viewer),
+	}
+}
+
+/// Start or stop spectating outside a replay.
+fn spectate(ctx: &mut GameContext, player: PlayerId) -> CommandResult {
+	if ctx.resources.get::<Playbacks>().is_some_and(|p| p.0.contains_key(&player)) {
+		return Err("Stop the replay first".into());
+	}
+	if spectator::is_spectating(ctx, player) {
+		spectator::stop(ctx, player)?;
+	} else {
+		spectator::start(ctx, player)?;
+	}
 	Ok(())
 }
 
@@ -306,6 +343,16 @@ impl Plugin for Replays {
 			),
 		);
 
+		ctx.commands.register(literal("spectate").executes(|ctx, cmd| spectate(ctx, cmd.player()?)));
+		spectator::set_target_provider(ctx, replay_targets);
+		// "Return to Lobby" in a replay stops the replay. Outside a replay, the plugin stops the
+		// spectating.
+		ctx.events.on(|ctx, e: &mut SpectatorLeave| {
+			if stop_replay(ctx, e.player).is_ok() {
+				e.cancel();
+			}
+		});
+
 		ctx.scheduler.run_every(1, |ctx, _| tick(ctx));
 		ctx.events.on(move |_, e: &mut PlayerPreJoin| {
 			e.set_instance(lobby);
@@ -323,5 +370,5 @@ impl Plugin for Replays {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Replays).plugin(ExampleTools::new().operator_by_default()).build().run().await
+	Server::builder(config).plugin(SpectatorPlugin::new().follow_by_default(true)).plugin(Replays).plugin(ExampleTools::new().operator_by_default()).build().run().await
 }
