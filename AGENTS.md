@@ -4,7 +4,7 @@ Scaffolding is a Rust library for building custom Minecraft Java Edition servers
 
 ## Workspace
 
-- The root package `scaffolding` is the facade crate. It re-exports `scaffolding-core` and each bundled plugin crate as a module behind a crate feature (`debug`, `admin`, `online`, `skins`, `daylight`, `pictures`, `spectator`, `minigame`, `lobby`, `vanilla`). The `full` feature turns on all features.
+- The root package `scaffolding` is the facade crate. It re-exports `scaffolding-core` and each bundled plugin crate as a module behind a crate feature (`debug`, `admin`, `online`, `skins`, `daylight`, `pictures`, `spectator`, `minigame`, `lobby`, `storage`, `vanilla`). The `full` feature turns on all features.
 - `crates/scaffolding-core` is the server engine. Keep it free of optional gameplay. Put engine options (`velocity`, `timings`, `rcon`, `recording`, `images`, `pack-server`, `testing`) behind its features.
 - `crates/` also holds the bundled plugin crates. Each one uses only the public API of `scaffolding-core`:
   - `scaffolding-vanilla`: vanilla mechanics, Anvil storage, and the vanilla commands (with bans, operators and the whitelist), with the features `world-generation`, `mobs`, `blocks`, `pvp` and `vehicles`.
@@ -13,7 +13,8 @@ Scaffolding is a Rust library for building custom Minecraft Java Edition servers
   - `scaffolding-pictures`: `/picture`, maps with custom images, walls of maps, live maps and images from URLs.
   - `scaffolding-debug`: the debug scoreboard.
   - `scaffolding-spectator`: minigame spectators that fly in adventure mode, that players do not see, and that use hotbar control items (teleporter, settings, return to lobby).
-  - `scaffolding-minigame`: arena templates, queues, matchmaking, countdowns, match state events, teams, kits, and spectators after death. It uses `scaffolding-spectator`.
+  - `scaffolding-minigame`: arena templates, queues, matchmaking, countdowns, match state events, teams, kits, spectators after death, and player stats. It uses `scaffolding-spectator` and `scaffolding-storage`.
+  - `scaffolding-storage`: plugin storage. A key-value store (SQLite by default, with the `sqlite` feature) on a worker thread that returns results to the game loop, and player attachments (`StoredAttachment`) that load on join and save on quit.
   - `scaffolding-lobby`: lobbies with server menus, NPC transfers, protected hotbar items, live player counts of backend servers on holograms and NPCs, block and damage protection, and void returns. It has no gameplay of its own; the `lobby` example adds a parkour course with its events.
 - `examples/` are the examples of the root package and demonstrate the public API. Examples that need optional features list them in `required-features`.
 - `tools/example-tools` has `ExampleTools`. `tools/testbeds/` contains manual test servers and clients.

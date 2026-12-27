@@ -87,6 +87,23 @@ pub fn add_player(ctx: &mut GameContext, name: &str, instance: InstanceId, posit
 	)
 }
 
+/// Remove a player like a disconnect does: the open menu closes, the `PlayerLeave` event fires,
+/// the listeners with a filter for the player are removed, and the player store saves the
+/// player. Returns false if the player is not online.
+pub fn leave(ctx: &mut GameContext, player: PlayerId) -> bool {
+	ctx.inventory_before_leave(player);
+	let Some(mut removed) = ctx.players.remove(player) else { return false };
+	ctx.player_left_entities(&mut removed);
+	ctx.end_dig_of_left(&removed);
+	let mut event = crate::event::PlayerLeave {
+		player: removed,
+	};
+	ctx.fire(&mut event);
+	ctx.events.remove_player(player);
+	ctx.save_left_player(&event.player);
+	true
+}
+
 /// Run one game tick (no keep-alive): `ctx.tick` goes up by 1, then the scheduler, the tick
 /// events, the entities, the command queue and the sync pass.
 pub fn tick(ctx: &mut GameContext) {

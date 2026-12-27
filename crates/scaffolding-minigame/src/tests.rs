@@ -8,6 +8,7 @@ use scaffolding_core::instance::template::InstanceTemplate;
 use scaffolding_core::inventory::slot;
 use scaffolding_core::sandstone::protocol::game::world::block_states::{GLASS, STONE};
 use scaffolding_core::{EntityRef, Instance, ItemStack, Vec3, testing};
+use scaffolding_storage::StoredAttachment;
 use std::sync::Arc;
 
 const PLATFORM_Y: i32 = 63;
@@ -338,4 +339,112 @@ fn force_start_and_free_for_all() {
 	end_match(&mut ctx, id, None).unwrap();
 	assert_eq!(end_match(&mut ctx, id, None), Err(MinigameError::WrongState(MatchState::Ending)));
 	assert!(get_match(&ctx, id).unwrap().winner().is_none());
+}
+
+#[test]
+fn stats_count_matches_kills_and_deaths() {
+	let Setup {
+		mut ctx,
+		players,
+		..
+	} = setup(game(1, 1).lives(2), 2);
+	assert_eq!(stats(&ctx, players[0]), None);
+	join_queue(&mut ctx, players[0], "brawl").unwrap();
+	join_queue(&mut ctx, players[1], "brawl").unwrap();
+	seconds(&mut ctx, 1);
+	ctx.kill(EntityRef::Player(players[1]), DamageSource::out_of_world());
+	eliminate(&mut ctx, players[1], Some(players[0])).unwrap();
+	let winner = stats(&ctx, players[0]).unwrap();
+	assert_eq!(
+		winner.game("brawl"),
+		GameStats {
+			played: 1,
+			wins: 1,
+			kills: 1,
+			..GameStats::default()
+		}
+	);
+	let loser = stats(&ctx, players[1]).unwrap();
+	assert_eq!(
+		loser.game("brawl"),
+		GameStats {
+			played: 1,
+			losses: 1,
+			deaths: 2,
+			..GameStats::default()
+		}
+	);
+	assert_eq!(loser.total(), loser.game("brawl"));
+	assert_eq!(loser.game("other"), GameStats::default());
+
+	// A match that ends before it runs does not count.
+	seconds(&mut ctx, 2);
+	join_queue(&mut ctx, players[0], "brawl").unwrap();
+	let id = match_of(&ctx, players[0]).unwrap();
+	end_match(&mut ctx, id, None).unwrap();
+	assert_eq!(stats(&ctx, players[0]).unwrap().game("brawl").played, 1);
+}
+
+/// Run ticks until `done` is true (at most two seconds).
+async fn until(ctx: &mut GameContext, done: impl Fn(&GameContext) -> bool) {
+	for _ in 0..2000 {
+		if done(ctx) {
+			return;
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+		testing::tick(ctx);
+	}
+	panic!("the condition did not become true");
+}
+
+#[tokio::test]
+async fn stats_stay_after_a_restart_with_the_storage_plugin() {
+	use scaffolding_core::event::PlayerJoin;
+	use scaffolding_storage::{MemoryStore, StoragePlugin};
+
+	let uuids = [uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)];
+	let memory = MemoryStore::new();
+	/// A server with the storage, the spectators and the minigame, and the players with the
+	/// fixed UUIDs, with their stored data loaded.
+	async fn start(memory: &MemoryStore, uuids: [uuid::Uuid; 2]) -> (GameContext, StoragePlugin, Vec<PlayerId>) {
+		let mut ctx = testing::context();
+		let mut storage = StoragePlugin::new().store(memory.clone());
+		storage.on_enable(&mut ctx);
+		scaffolding_spectator::SpectatorPlugin::new().on_enable(&mut ctx);
+		MinigamePlugin::new().game(game(1, 1)).on_enable(&mut ctx);
+		let lobby = ctx.instances.add(Instance::new(DimensionType::OVERWORLD, VoidGenerator));
+		set_lobby(&mut ctx, lobby, Spawn::at(0.5, 100.0, 0.5));
+		let mut players = Vec::new();
+		for (i, uuid) in uuids.into_iter().enumerate() {
+			let (player, _) = testing::add_player(&mut ctx, &format!("Player{i}"), lobby, Vec3::new(0.5, 100.0, 0.5), GameMode::Adventure);
+			ctx.players.get_mut(player).unwrap().uuid = uuid;
+			ctx.fire(&mut PlayerJoin {
+				player,
+				instance: lobby,
+			});
+			players.push(player);
+		}
+		until(&mut ctx, |ctx| players.iter().all(|p| scaffolding_storage::is_loaded(ctx, *p))).await;
+		(ctx, storage, players)
+	}
+
+	let (mut ctx, mut storage, players) = start(&memory, uuids).await;
+	join_queue(&mut ctx, players[0], "brawl").unwrap();
+	join_queue(&mut ctx, players[1], "brawl").unwrap();
+	seconds(&mut ctx, 1);
+	eliminate(&mut ctx, players[1], Some(players[0])).unwrap();
+	// Player1 leaves the server, and Player0 is online at the shutdown.
+	assert!(testing::leave(&mut ctx, players[1]));
+	storage.on_disable(&mut ctx);
+	assert_eq!(memory.len(MinigameStats::KEY), 2);
+	let mut stored = memory.clone();
+	let all = scaffolding_storage::KeyValueStore::entries(&mut stored, MinigameStats::KEY).unwrap();
+	let names: Vec<String> = all.iter().map(|(_, bytes)| serde_json::from_slice::<MinigameStats>(bytes).unwrap().name).collect();
+	assert_eq!(names, ["Player0", "Player1"]);
+
+	let (ctx, _storage, players) = start(&memory, uuids).await;
+	let winner = stats(&ctx, players[0]).unwrap().game("brawl");
+	assert_eq!((winner.played, winner.wins, winner.kills), (1, 1, 1));
+	let loser = stats(&ctx, players[1]).unwrap().game("brawl");
+	assert_eq!((loser.played, loser.losses, loser.deaths), (1, 1, 1));
 }

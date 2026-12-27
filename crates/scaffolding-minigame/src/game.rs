@@ -1,6 +1,7 @@
 //! The match engine: queues, matchmaking, countdowns, the start, deaths, the end and the reset.
 
 use crate::events::{ArenaReset, MatchCreate, MatchEnd, MatchStateChange, PlayerEliminate, PlayerJoinMatch, PlayerLeaveMatch, QueueJoin};
+use crate::stats;
 use crate::{Arena, ArenaTemplate, LeaveReason, Match, MatchId, MatchState, MatchTeam, MinigameError, Role, Spawn, State, state, state_mut};
 use scaffolding_core::entity::damage::DamageSource;
 use scaffolding_core::inventory::slot;
@@ -671,7 +672,9 @@ fn start(ctx: &mut GameContext, id: MatchId) {
 	m.respawns.clear();
 	m.started_at = tick;
 	m.contested = contested;
+	let game_id = m.game_id.clone();
 	for player in &players {
+		stats::update(ctx, *player, &game_id, |s| s.played += 1);
 		deploy(ctx, id, *player);
 	}
 	let sound = Sound::new("minecraft:entity.ender_dragon.growl").volume(0.5);
@@ -709,6 +712,7 @@ pub(crate) fn player_died(ctx: &mut GameContext, player: PlayerId, killer: Optio
 	if lives > 0 {
 		m.respawns.insert(player, tick + (u64::from(delay) * tps).max(1));
 	}
+	record_death(ctx, id, player, killer);
 	to_spectator(ctx, player);
 	if lives > 0 {
 		if let Some(p) = ctx.players.get(player) {
@@ -762,9 +766,22 @@ pub(crate) fn eliminate(ctx: &mut GameContext, player: PlayerId, killer: Option<
 	if !m.alive.contains(&player) {
 		return Ok(());
 	}
+	record_death(ctx, id, player, killer);
 	to_spectator(ctx, player);
 	eliminated(ctx, id, player, killer);
 	Ok(())
+}
+
+/// Add a death to the stats of a player, and a kill to the stats of its killer if the killer
+/// plays in the same match.
+fn record_death(ctx: &mut GameContext, id: MatchId, player: PlayerId, killer: Option<PlayerId>) {
+	let Some(m) = state(ctx).and_then(|s| s.matches.get(id)) else { return };
+	let game_id = m.game_id.clone();
+	let killer = killer.filter(|k| *k != player && m.players.contains(k));
+	stats::update(ctx, player, &game_id, |s| s.deaths += 1);
+	if let Some(killer) = killer {
+		stats::update(ctx, killer, &game_id, |s| s.kills += 1);
+	}
 }
 
 /// A player has no lives left.
@@ -823,6 +840,10 @@ pub(crate) fn end(ctx: &mut GameContext, id: MatchId, winner: Option<usize>) -> 
 		return Err(MinigameError::WrongState(m.state));
 	}
 	let winner = winner.filter(|i| *i < m.teams.len());
+	// Only a match that ran counts in the stats.
+	let started = m.state == MatchState::Running;
+	let participants = m.players.clone();
+	let game_id = m.game_id.clone();
 	m.winner = winner;
 	m.timer = (u64::from(delay) * tps).max(1);
 	m.respawns.clear();
@@ -835,6 +856,17 @@ pub(crate) fn end(ctx: &mut GameContext, id: MatchId, winner: Option<usize>) -> 
 		Some((_, name, color, winners, false)) => (TextComponent::new(format!("{name} won the match!")).color(*color), winners.clone()),
 		None => (TextComponent::new("The match is a draw.").color(TextColor::Yellow), Vec::new()),
 	};
+	if started {
+		for player in &participants {
+			let won = winners.contains(player);
+			let draw = team.is_none();
+			stats::update(ctx, *player, &game_id, |s| match (draw, won) {
+				(true, _) => s.draws += 1,
+				(false, true) => s.wins += 1,
+				(false, false) => s.losses += 1,
+			});
+		}
+	}
 	for player in &members {
 		let Some(p) = ctx.players.get(*player) else { continue };
 		let title = if winners.contains(player) {

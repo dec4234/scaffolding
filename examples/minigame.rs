@@ -19,6 +19,12 @@
 //! - `/match start <number>`: start the countdown of a match with fewer players (for tests).
 //! - `/match end <number>`: end a match with no winner.
 //! - `/spectate <number>`: watch a match. Use the red bed to go back to the lobby.
+//! - `/stats [player]`: show the stats of an online player: matches, wins, losses, draws, kills
+//!   and deaths.
+//! - `/top`: show the five players with the most wins, from the storage.
+//!
+//! `StoragePlugin` keeps the stats in `minigame_storage.db`, so they stay after a restart. The
+//! minigame plugin saves them with no storage code of its own.
 //!
 //! To see three matches at once, join with six or more players, or start the server with
 //! `-- --auto-queue` (each player joins the queue when it joins the server) and connect bots:
@@ -31,10 +37,11 @@ use scaffolding::instance::dimension::DimensionType;
 use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding::instance::template::InstanceTemplate;
 use scaffolding::minigame::events::{ArenaReset, MatchEnd, MatchStateChange, PlayerLeaveMatch};
-use scaffolding::minigame::{self, ArenaTemplate, Kit, MatchState, Minigame, MinigamePlugin, Spawn, TeamSpec};
+use scaffolding::minigame::{self, ArenaTemplate, GameStats, Kit, MatchState, Minigame, MinigamePlugin, MinigameStats, Spawn, TeamSpec};
 use scaffolding::player::gamemode::GameMode;
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, BLUE_CONCRETE, GLOWSTONE, GRASS_BLOCK, OAK_PLANKS, POLISHED_ANDESITE, QUARTZ_BLOCK, RED_CONCRETE, SMOOTH_STONE, STONE_BRICKS};
 use scaffolding::spectator::SpectatorPlugin;
+use scaffolding::storage::{self, PlayerDataLoaded, StoragePlugin};
 use scaffolding::vanilla::{PvpPlugin, SurvivalPlugin};
 use scaffolding::{BlockPos, ClickEvent, GameContext, Instance, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent};
 use scaffolding_example_tools::ExampleTools;
@@ -165,6 +172,10 @@ fn by_number(ctx: &GameContext, cmd: &scaffolding::CommandContext) -> Result<min
 	minigame::match_by_number(ctx, number as u32).ok_or_else(|| format!("There is no match #{number}").into())
 }
 
+fn stats_line(name: &str, s: GameStats) -> String {
+	format!("{name}: {} played, {} wins, {} losses, {} draws, {} kills, {} deaths", s.played, s.wins, s.losses, s.draws, s.kills, s.deaths)
+}
+
 fn play_button() -> TextComponent {
 	TextComponent::new("[Click to play Team Brawl]").color(TextColor::Green).bold(true).click(ClickEvent::run_command("/play")).hover("Join the queue")
 }
@@ -194,6 +205,15 @@ impl Plugin for Lobby {
 				let _ = minigame::join_queue(ctx, e.player, GAME);
 			} else if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(TextComponent::new("Welcome! ").color(TextColor::Gold).append(play_button()));
+			}
+		});
+		// The stored stats are on the player after this event.
+		ctx.events.on(|ctx, e: &mut PlayerDataLoaded| {
+			let wins = minigame::stats(ctx, e.player).map_or(0, |s| s.game(GAME).wins);
+			if let Some(p) = ctx.players.get(e.player)
+				&& wins > 0
+			{
+				p.send_message(TextComponent::new(format!("Welcome back! You have {wins} wins.")).color(TextColor::Gold));
 			}
 		});
 		ctx.events.on(|ctx, e: &mut PlayerLeaveMatch| {
@@ -247,6 +267,40 @@ impl Plugin for Lobby {
 					Ok(())
 				}))),
 		);
+		ctx.commands.register(literal("stats").executes(|ctx, cmd| {
+			let player = cmd.player()?;
+			let name = ctx.players.get(player).map(|p| p.name.clone()).unwrap_or_default();
+			let stats = minigame::stats(ctx, player).map(|s| s.game(GAME)).unwrap_or_default();
+			cmd.reply(ctx, stats_line(&name, stats));
+			Ok(())
+		}).then(argument("player", ArgumentType::Player).executes(|ctx, cmd| {
+			let player = cmd.args.player("player").ok_or("Name an online player")?;
+			let name = ctx.players.get(player).map(|p| p.name.clone()).unwrap_or_default();
+			let stats = minigame::stats(ctx, player).map(|s| s.game(GAME)).unwrap_or_default();
+			cmd.reply(ctx, stats_line(&name, stats));
+			Ok(())
+		})));
+		// The leaderboard reads the stored stats of all players off the game loop. The stats of
+		// online players are saved when they leave, so save them first.
+		ctx.commands.register(literal("top").executes(|ctx, cmd| {
+			storage::save_players(ctx);
+			let sender = cmd.sender;
+			storage::load_all::<MinigameStats>(ctx, move |ctx, result| {
+				let lines = match result {
+					Ok(mut all) => {
+						all.sort_by_key(|(_, s)| std::cmp::Reverse(s.game(GAME).wins));
+						let mut lines = vec!["Most wins:".to_string()];
+						lines.extend(all.iter().take(5).enumerate().map(|(i, (_, s))| format!("{}. {}: {} wins", i + 1, s.name, s.game(GAME).wins)));
+						lines
+					}
+					Err(e) => vec![format!("Cannot read the stats: {e:#}")],
+				};
+				for line in lines {
+					ctx.send_to(sender, line);
+				}
+			});
+			Ok(())
+		}));
 		ctx.commands.register(literal("spectate").then(number().executes(|ctx, cmd| {
 			let id = by_number(ctx, cmd)?;
 			Ok(minigame::spectate(ctx, cmd.player()?, id)?)
@@ -259,9 +313,11 @@ async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	let auto_queue = std::env::args().any(|a| a == "--auto-queue");
+	// `StoragePlugin` comes first, so it stops last and saves the stats of all plugins.
 	// `SpectatorPlugin` comes before `MinigamePlugin`. `PvpPlugin` adds vanilla combat and bows,
 	// and `SurvivalPlugin` adds fall damage, hunger and the drops of broken blocks.
 	Server::builder(config)
+		.plugin(StoragePlugin::new().path("minigame_storage.db"))
 		.plugin(SpectatorPlugin::new())
 		.plugin(MinigamePlugin::new().game(brawl()))
 		.plugin(Lobby {

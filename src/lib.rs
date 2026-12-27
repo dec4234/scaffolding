@@ -13,8 +13,9 @@
 //! | `daylight` | `daylight` | A daylight cycle with a day length and a night length that you set. |
 //! | `pictures` | `pictures` | `/picture`: maps with custom images, walls of maps, live maps and images from URLs. |
 //! | `spectator` | `spectator` | Minigame spectators with hotbar control items: a teleporter, settings and "Return to Lobby". |
-//! | `minigame` | `minigame` | Arena templates, queues, matchmaking, countdowns, teams, kits, and spectators after death. |
+//! | `minigame` | `minigame` | Arena templates, queues, matchmaking, countdowns, teams, kits, spectators after death, and player stats. |
 //! | `lobby` | `lobby` | Lobbies: server menus, NPC transfers, protected hotbar items, live player counts on holograms, and protection. |
+//! | `storage` | `storage` | A key-value store in a SQLite file, off the game loop, and player attachments that stay after a restart. |
 //! | `vanilla` | `vanilla` | Vanilla folder layout, Anvil storage, player data, survival, and the vanilla commands with bans, operators and the whitelist. |
 //!
 //! The vanilla parts have more features: `world-generation`, `mobs`, `blocks` and `pvp`. The
@@ -44,5 +45,7 @@ pub use scaffolding_pictures as pictures;
 pub use scaffolding_skins as skins;
 #[cfg(feature = "spectator")]
 pub use scaffolding_spectator as spectator;
+#[cfg(feature = "storage")]
+pub use scaffolding_storage as storage;
 #[cfg(feature = "vanilla")]
 pub use scaffolding_vanilla as vanilla;

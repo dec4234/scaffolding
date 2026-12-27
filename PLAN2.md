@@ -33,11 +33,6 @@ Keep game state on the game loop and use typed events, IDs, and attachments. Put
 - Share player data through cookies and transfers. Add server messaging, parties, and status updates for lobbies.
 - Move a party of three from a lobby to a game and back together.
 
-## 31: Plugin storage
-
-- Add a key-value storage trait with SQLite by default. Run I/O off the game loop and return results through channels.
-- Load attachments on join and save on quit. Keep minigame stats across restarts without custom storage code.
-
 ## 32: Anti-cheat (`scaffolding-anticheat`)
 
 - Use reach, attack rate, and movement data to check speed, flight, fall damage avoidance, and fast breaking.

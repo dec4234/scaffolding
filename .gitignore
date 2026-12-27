@@ -14,3 +14,7 @@
 /timings/
 /world_generation/
 /replays/
+
+/*.db
+/*.db-wal
+/*.db-shm

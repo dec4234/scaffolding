@@ -1,0 +1,26 @@
+[package]
+name = "scaffolding-storage"
+description = "Plugin storage for Scaffolding: a key-value store (SQLite by default) off the game loop, and player attachments that stay after a restart"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+tokio.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+rusqlite = { workspace = true, optional = true }
+
+[features]
+default = ["sqlite"]
+# `SqliteStore`, and the SQLite file that `StoragePlugin::new` opens. It adds the rusqlite crate
+# with a bundled SQLite.
+sqlite = ["dep:rusqlite"]
+
+[dev-dependencies]
+scaffolding-core = { workspace = true, features = ["testing"] }
+tokio.workspace = true

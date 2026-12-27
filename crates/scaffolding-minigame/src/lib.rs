@@ -35,6 +35,10 @@
 //! minigame::join_queue(ctx, player, "duels")?;
 //! ```
 //!
+//! The plugin keeps the stats of each player in each game (`stats`): matches played, wins,
+//! losses, draws, kills and deaths. Add `StoragePlugin` (`scaffolding-storage`) before
+//! `MinigamePlugin` to keep them after a restart, with no storage code in the game.
+//!
 //! The game plugin listens to the events of `events` (for example `MatchStateChange` and
 //! `PlayerEliminate`), and can end a match with `end_match`. The plugin does not change the
 //! rules of a match that runs: a game cancels block changes or damage itself.
@@ -51,12 +55,14 @@ pub mod events;
 mod game;
 pub mod kit;
 mod rules;
+pub mod stats;
 #[cfg(test)]
 mod tests;
 
 pub use arena::{ArenaTemplate, Spawn, TeamSpec};
 pub use game::{CONTROL_KEY, KIT_SELECTOR, LEAVE_ITEM};
 pub use kit::Kit;
+pub use stats::{GameStats, MinigameStats};
 
 use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::ui::bossbar::BossBarId;
@@ -531,6 +537,7 @@ impl Plugin for MinigamePlugin {
 			next_template: vec![0; count],
 			last_use: HashMap::new(),
 		});
+		scaffolding_storage::register::<MinigameStats>(ctx);
 		game::preload(ctx);
 		rules::listen(ctx);
 	}
@@ -629,6 +636,12 @@ pub fn spectate(ctx: &mut GameContext, player: PlayerId, id: MatchId) -> Result<
 /// Open the kit menu of a player in a match that did not start.
 pub fn open_kit_menu(ctx: &mut GameContext, player: PlayerId) -> Result<(), MinigameError> {
 	game::open_kit_menu(ctx, player)
+}
+
+/// The stats of a player in all games, or `None` if it has none yet. With `StoragePlugin`, a
+/// player has its stored stats after `scaffolding_storage::PlayerDataLoaded`.
+pub fn stats(ctx: &GameContext, player: PlayerId) -> Option<&MinigameStats> {
+	ctx.players.get(player)?.get::<MinigameStats>()
 }
 
 /// Select the kit of a player in a match that did not start, by its ID.

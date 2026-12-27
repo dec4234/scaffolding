@@ -19,7 +19,7 @@ license = "MIT"
 # The features of the core engine, and the bundled plugins that are on by default.
 default = ["velocity", "timings", "recording", "debug"]
 # All features, for development and for the examples.
-full = ["velocity", "rcon", "timings", "recording", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "spectator", "minigame", "lobby", "vanilla", "world-generation", "mobs", "blocks", "pvp", "vehicles"]
+full = ["velocity", "rcon", "timings", "recording", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "spectator", "minigame", "lobby", "storage", "vanilla", "world-generation", "mobs", "blocks", "pvp", "vehicles"]
 
 # Core engine features (`scaffolding-core`).
 # Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
@@ -59,12 +59,15 @@ pictures = ["dep:scaffolding-pictures", "images"]
 # `scaffolding::spectator`: minigame spectators that fly, that players do not see, and that use
 # hotbar control items (a teleporter, settings and "Return to Lobby").
 spectator = ["dep:scaffolding-spectator"]
-# `scaffolding::minigame`: arena templates, queues, matchmaking, countdowns, teams, kits, and
-# spectators after death. It turns on `spectator`.
-minigame = ["dep:scaffolding-minigame", "spectator"]
+# `scaffolding::minigame`: arena templates, queues, matchmaking, countdowns, teams, kits,
+# spectators after death, and player stats. It turns on `spectator` and `storage`.
+minigame = ["dep:scaffolding-minigame", "spectator", "storage"]
 # `scaffolding::lobby`: lobbies with server menus, NPC transfers, protected hotbar items, live
 # player counts on holograms, and protection.
 lobby = ["dep:scaffolding-lobby"]
+# `scaffolding::storage`: a key-value store in a SQLite file, off the game loop, and player
+# attachments that stay after a restart. It adds the rusqlite crate with a bundled SQLite.
+storage = ["dep:scaffolding-storage", "scaffolding-storage/sqlite"]
 
 # Vanilla mechanics (`scaffolding::vanilla`): the vanilla folder layout, Anvil storage, player
 # data, survival, death and respawn. The features below add more vanilla parts.
@@ -92,6 +95,7 @@ scaffolding-pictures = { workspace = true, optional = true }
 scaffolding-spectator = { workspace = true, optional = true }
 scaffolding-minigame = { workspace = true, optional = true }
 scaffolding-lobby = { workspace = true, optional = true }
+scaffolding-storage = { workspace = true, optional = true }
 scaffolding-vanilla = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -119,6 +123,7 @@ scaffolding-pictures = { path = "crates/scaffolding-pictures" }
 scaffolding-spectator = { path = "crates/scaffolding-spectator" }
 scaffolding-minigame = { path = "crates/scaffolding-minigame" }
 scaffolding-lobby = { path = "crates/scaffolding-lobby" }
+scaffolding-storage = { path = "crates/scaffolding-storage", default-features = false }
 scaffolding-example-tools = { path = "tools/example-tools" }
 # Use the GitHub version of sandstone. Cargo.lock pins the commit; run `cargo update -p sandstone` to move it.
 sandstone = { git = "https://github.com/dec4234/sandstone" }
@@ -141,6 +146,7 @@ md-5 = "0.11"
 sha1 = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # Use the local sandstone copy in ../ironcraft while its command changes are not on GitHub.

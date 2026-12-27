@@ -33,6 +33,15 @@
 
 ## Completed milestones
 
+### Plugin storage (31)
+- `scaffolding-storage` (the `storage` feature): the `KeyValueStore` trait (get, set, delete, keys, entries, batches of writes, flush) with `SqliteStore` (one SQLite file with write-ahead logging, the default of `StoragePlugin`) and `MemoryStore` (for tests and servers with no `sqlite` feature).
+- The store runs on its own worker thread, one request at a time in order. Each request gives its result through a channel, and the game loop gets it in a callback with `&mut GameContext` (`run_then`, `load_then`, `save`, `keys_then`). The game loop never waits for the disk. A store that panics loses only that request.
+- `StoredAttachment` (serde, JSON values): a plugin registers a type (`register`), and the storage loads it when a player joins (`PlayerDataLoaded`), and saves it when the player leaves, at each autosave and at shutdown. A value that a plugin makes before the load merges with the stored value (`StoredAttachment::merge`). A player whose load failed, or who left before the load completed, is not saved, so the stored values stay. `load_offline`, `save_offline`, `forget` and `load_all` (for leaderboards) read and write the values of offline players.
+- At shutdown, the storage plugin (registered first, so it stops last) writes the values of the online players in one batch and waits until the worker flushes them.
+- `scaffolding-minigame` keeps `MinigameStats` for each player and game (played, wins, losses, draws, kills, deaths, and the player name) with no storage code: it only registers the type. With `StoragePlugin`, the stats stay after a restart. A test plays a match, restarts the server with the same store, and finds the same stats.
+- The `minigame` example uses `StoragePlugin` (`minigame_storage.db`) and has `/stats [player]` and a `/top` leaderboard. The server made the SQLite file and stopped cleanly with the console `stop`.
+- `testing::leave` removes a test player as a disconnect does (with `PlayerLeave`).
+
 ### Minigames (21)
 - `scaffolding-minigame` (the `minigame` feature): a `Minigame` has arena templates (`ArenaTemplate`, with team spawns, a waiting spawn, a void level, and at most `max_instances` copy-on-write instances), kits and rules (countdown, full countdown, time limit, lives, respawn delay, end delay).
 - Queues and matchmaking: a queued player goes to the match that waits and has the most players, or to a new match in a free arena. When all arenas are in use, the player waits and sees its place in the queue.
