@@ -13,7 +13,10 @@
 //! server is full and logins that a `LoginCheck` refuses, with a Login Disconnect packet.
 //!
 //! The CONFIGURATION state uses the steps of sandstone: the brand and the known packs, then the
-//! registries with the custom entries (`ctx.damage_types`, `ctx.registries`). Scaffolding then
+//! registries with the custom entries (`ctx.damage_types`, `ctx.registries`). A client without the
+//! vanilla `minecraft:core` pack of the target version gets the data of each registry entry, if a
+//! plugin gave the vanilla data (`Registries::set_vanilla_data`). Without the data, the server
+//! refuses that client with a message. Scaffolding then
 //! sends the server links and the resource packs (`ctx.resource_packs`). `finish_configuration`
 //! waits until the client loaded the packs, and then finishes the configuration. Scaffolding
 //! passes the Client Information and the pack answers to the game loop as PLAY packets.
@@ -23,11 +26,13 @@ use crate::network::ConnectionId;
 use crate::network::auth::{Authenticator, LoginAttempt};
 use crate::network::connection::SharedState;
 use crate::network::proxy;
+use crate::registry::vanilla_tags_packet;
 use log::{debug, info};
 use sandstone::mojang_api::generate_server_id;
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_login_impl::{DefaultServerLoginHandler, LoginProfile};
+use sandstone::protocol::game::info::registry::vanilla_registries::VANILLA_VERSION;
 #[cfg(feature = "velocity")]
 use sandstone::protocol::packets::LoginPluginRequestPacket;
 use sandstone::protocol::packets::packet_parts::ProtocolPropertyElement;
@@ -283,7 +288,24 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 	debug!("Connection {id} is in the configuration state");
 
 	let start = handler.start_configuration(conn).await?;
-	handler.send_registries(conn, start.client_has_core_pack).await?;
+	if start.client_has_core_pack && !config.network.send_registry_data {
+		handler.send_registries(conn, true).await?;
+	} else {
+		// The client takes the data of an entry from the packet, also if it has the pack.
+		let Some(packets) = shared.registries.full_registry_packets(&handler.extra_registry_entries) else {
+			info!(
+				"Refused login of {} on connection {id}: the client does not have the minecraft:core pack of {VANILLA_VERSION}, and no plugin gave the vanilla registry data (scaffolding_vanilla::RegistryDataPlugin)",
+				profile.name
+			);
+			conn.send_packet(ConfigDisconnectPacket::new(no_core_pack_message())).await?;
+			return Ok(LoginResult::Refused);
+		};
+		debug!("Sending the data of each registry entry on connection {id} (client has the core pack: {})", start.client_has_core_pack);
+		for packet in packets {
+			conn.send_packet(packet).await?;
+		}
+		conn.send_packet(vanilla_tags_packet()).await?;
+	}
 	let links = shared.server_links.list();
 	if !links.is_empty() {
 		conn.send_packet(ConfigServerLinksPacket::new(crate::links::to_protocol(&links))).await?;
@@ -303,6 +325,12 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 		}),
 		address,
 	})
+}
+
+/// The message to a client without the `minecraft:core` pack when the server has no vanilla
+/// registry data.
+fn no_core_pack_message() -> TextComponent {
+	TextComponent::new(format!("This server supports only Minecraft {VANILLA_VERSION} clients with the vanilla data pack."))
 }
 
 /// The time between two keep-alives while the client loads the packs. The client disconnects

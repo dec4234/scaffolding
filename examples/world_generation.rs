@@ -91,7 +91,7 @@ impl Plugin for WorldGeneration {
 			let instance = Instance::new(dimension, vanilla_generator_with_templates(&dimension, self.seed, self.templates.clone()));
 			// Save the generated chunks too, not only the changed chunks, so that a chunk that
 			// loads again comes from the disk.
-			let loader = AnvilChunkLoader::new(self.storage.region_dir(&instance.dimension_key), dimension);
+			let loader = AnvilChunkLoader::new(self.storage.region_dir(&instance.dimension_key), dimension).with_registries(ctx.registries.clone());
 			let mut instance = instance.with_loader(loader).with_save_policy(SavePolicy::OnUnload).with_save_generated(true);
 			instance.flat = !has_vanilla_terrain(&dimension);
 			let terrain = if instance.flat {

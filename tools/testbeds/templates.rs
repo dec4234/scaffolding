@@ -23,7 +23,7 @@ use scaffolding::instance::template::InstanceTemplate;
 use scaffolding::player::gamemode::GameMode;
 use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{GLASS, GLOWSTONE, LIGHT_BLUE_WOOL, LIME_WOOL, ORANGE_WOOL, SMOOTH_STONE, STONE_BRICKS, WHITE_WOOL, YELLOW_WOOL};
-use scaffolding::{GameContext, InstanceId, Plugin, Server, ServerConfig, TextColor, TextComponent};
+use scaffolding::{GameContext, InstanceId, Plugin, Registries, Server, ServerConfig, TextColor, TextComponent};
 use scaffolding_example_tools::ExampleTools;
 use std::path::Path;
 use std::sync::Arc;
@@ -67,7 +67,7 @@ fn build_arena() -> InstanceTemplate {
 	})
 }
 
-fn load_template() -> anyhow::Result<InstanceTemplate> {
+fn load_template(registries: &Registries) -> anyhow::Result<InstanceTemplate> {
 	let start = Instant::now();
 	let mut template = build_arena();
 	info!("Built the arena template ({} chunks) in {:?}", template.chunk_count(), start.elapsed());
@@ -90,10 +90,10 @@ fn load_template() -> anyhow::Result<InstanceTemplate> {
 
 	let path = Path::new("maps/arena.emap");
 	let start = Instant::now();
-	template.write_map(path)?;
+	template.write_map(path, registries)?;
 	info!("Wrote {} ({} bytes) in {:?}", path.display(), std::fs::metadata(path)?.len(), start.elapsed());
 	let start = Instant::now();
-	let template = InstanceTemplate::read_map(path, DimensionType::OVERWORLD)?;
+	let template = InstanceTemplate::read_map(path, DimensionType::OVERWORLD, registries)?;
 	info!("Read {} ({} chunks) in {:?}", path.display(), template.chunk_count(), start.elapsed());
 	Ok(template)
 }
@@ -155,7 +155,7 @@ fn save_map(ctx: &mut GameContext, cmd: &scaffolding::CommandContext) -> Command
 	let instance = ctx.players.get(player).ok_or("You are not online")?.instance();
 	let template = InstanceTemplate::from_instance(ctx.instances.get(instance).ok_or("No instance")?);
 	let path = format!("maps/{name}.emap");
-	template.write_map(&path).map_err(|e| format!("{e:#}"))?;
+	template.write_map(&path, &ctx.registries).map_err(|e| format!("{e:#}"))?;
 	cmd.reply(ctx, format!("Wrote {path} ({} chunks)", template.chunk_count()));
 	Ok(())
 }
@@ -168,7 +168,7 @@ impl Plugin for Templates {
 	}
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
-		let template = match load_template() {
+		let template = match load_template(&ctx.registries) {
 			Ok(t) => Arc::new(t),
 			Err(e) => {
 				warn!("Cannot use the map file: {e:#}. The arena is built in memory.");

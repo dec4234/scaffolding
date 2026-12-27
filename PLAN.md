@@ -103,6 +103,8 @@
 - Resource packs: send, require, status event, optional pack web server.
 - Custom items (`CustomItem`) with use events.
 - Server brand and server links.
+- Clients without the vanilla `minecraft:core` pack get the data of each registry entry. `scaffolding-vanilla` makes the network NBT of the vanilla server from the JSON of the server jar (`RegistryDataPlugin`, `Registries::set_vanilla_data`). The 424 entries are the same as the entries of a vanilla 26.3 server, with the NBT types (`entries_match_a_vanilla_server`, with `SCAFFOLDING_REGISTRY_DUMP`). Without the data, the server refuses these clients with a message. `[network] send_registry_data` sends the data to all clients, to test it with a vanilla client. The [registry_data_client](tools/testbeds/registry_data_client.rs) testbed is a client with no packs.
+- Map files and Anvil region files keep custom biomes by name (`Registries::biome_names`), so a biome stays correct when the custom biomes get other IDs. An unknown biome loads as plains with a warning. `InstanceTemplate` map functions take `&Registries`, and `AnvilChunkLoader` gets them with `with_registries` or `set_registries` (`LevelPlugin` does this).
 
 ### Permissions (20)
 - `has_permission` with wildcards, `TomlPermissions`, `PermissionProvider` trait.

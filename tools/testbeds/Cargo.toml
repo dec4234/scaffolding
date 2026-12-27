@@ -44,6 +44,11 @@ path = "block_animations.rs"
 name = "walker_bot"
 path = "walker_bot.rs"
 
+# Headless client without the minecraft:core pack: checks the registry data and the biomes.
+[[bin]]
+name = "registry_data_client"
+path = "registry_data_client.rs"
+
 # Headless client: ping a server and print the status.
 [[bin]]
 name = "status_ping"

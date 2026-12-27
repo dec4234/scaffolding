@@ -4,7 +4,13 @@
 //! (`sandstone::protocol::game::world::anvil`). This loader changes an Anvil chunk to an
 //! Scaffolding `Chunk` through the chunk packet form, and back.
 //!
-//! The Scaffolding block model has blocks, biomes and block entities. A save also writes:
+//! The Scaffolding block model has blocks, biomes and block entities. The region files keep the
+//! biomes by name. The loader takes the names of the custom biomes from the `Registries` of the
+//! server (`with_registries` or `set_registries`), so a custom biome keeps its name when the
+//! plugins add the custom biomes in another order. A biome in a file that the registries do not
+//! have (for example a custom biome that no plugin added) loads as plains.
+//!
+//! A save also writes:
 //!
 //! - the four vanilla heightmaps (see `heightmap`);
 //! - the light, if the instance calculates it (`Lighting::Calculated`): then `isLightOn` is true.
@@ -21,8 +27,8 @@
 //! chunk data into free sectors first, and then changes the location in the header. If the
 //! process stops in the middle, the file has the complete old chunk.
 
-use log::debug;
-use sandstone::protocol::game::world::anvil::{self, Compression, Dimension, RegionFile, region_file_name, vanilla_biomes};
+use log::{debug, warn};
+use sandstone::protocol::game::world::anvil::{self, Compression, Dimension, RegionFile, region_file_name};
 use sandstone::protocol::game::world::chunk::LightData;
 use sandstone::protocol::packets::ChunkDataUpdateLightPacket;
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
@@ -35,9 +41,10 @@ use scaffolding_core::Chunk;
 use scaffolding_core::ChunkLoader;
 use scaffolding_core::ChunkPos;
 use scaffolding_core::instance::dimension::DimensionType;
+use scaffolding_core::registry::Registries;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 /// The most region files that stay open. Vanilla keeps 256.
 const MAX_OPEN_REGIONS: usize = 256;
@@ -45,6 +52,8 @@ const MAX_OPEN_REGIONS: usize = 256;
 const SAVED_ENTITIES: &str = "scaffolding:entities";
 /// The vanilla tag of the scheduled block ticks.
 const BLOCK_TICKS: &str = "block_ticks";
+/// The biome that replaces a biome that the registries do not have.
+const FALLBACK_BIOME: &str = "minecraft:plains";
 
 /// Reads and writes the region files of one dimension.
 pub struct AnvilChunkLoader {
@@ -52,6 +61,8 @@ pub struct AnvilChunkLoader {
 	dimension: DimensionType,
 	compression: Compression,
 	regions: Mutex<Regions>,
+	/// The registries of the server, for the names of the custom biomes.
+	registries: RwLock<Registries>,
 }
 
 /// The open region files, by region position.
@@ -81,13 +92,34 @@ impl Regions {
 impl AnvilChunkLoader {
 	/// A loader for the region files in `region_dir` (for example
 	/// `world/dimensions/minecraft/overworld/region`). The folder is made at the first save.
+	///
+	/// The loader knows only the vanilla biomes until it gets the registries of the server
+	/// (`with_registries` or `set_registries`).
 	pub fn new(region_dir: impl Into<PathBuf>, dimension: DimensionType) -> Self {
 		Self {
 			region_dir: region_dir.into(),
 			dimension,
 			compression: Compression::Zlib,
 			regions: Mutex::new(Regions::default()),
+			registries: RwLock::new(Registries::default()),
 		}
+	}
+
+	/// Use the registries of the server (`ctx.registries`) for the names of the custom biomes.
+	pub fn with_registries(self, registries: Registries) -> Self {
+		self.set_registries(&registries);
+		self
+	}
+
+	/// Use the registries of the server (`ctx.registries`) for the names of the custom biomes. For
+	/// a loader that is already in an instance (`Instance::with_shared_loader`).
+	pub fn set_registries(&self, registries: &Registries) {
+		*self.registries.write().unwrap_or_else(|e| e.into_inner()) = registries.clone();
+	}
+
+	/// The names of the biomes in protocol ID order.
+	fn biome_names(&self) -> Vec<String> {
+		self.registries.read().unwrap_or_else(|e| e.into_inner()).biome_names()
 	}
 
 	/// Write new chunks with another compression. Vanilla uses zlib (the default).
@@ -100,11 +132,11 @@ impl AnvilChunkLoader {
 		&self.region_dir
 	}
 
-	fn anvil_dimension(&self) -> Dimension<'static> {
+	fn anvil_dimension<'a>(&self, biomes: &'a [&'a str]) -> Dimension<'a> {
 		Dimension {
 			min_section_y: self.dimension.min_y >> 4,
 			section_count: self.dimension.section_count(),
-			biomes: vanilla_biomes(),
+			biomes,
 		}
 	}
 
@@ -204,6 +236,19 @@ fn read_block_ticks(tag: &NbtTag, pos: ChunkPos) -> Vec<SavedBlockTick> {
 		.collect()
 }
 
+/// Change the biomes of `chunk` that are not in `known` to plains, and give their names.
+fn replace_unknown_biomes(chunk: &mut anvil::Chunk, known: &HashSet<&str>) -> Vec<String> {
+	let mut unknown = Vec::new();
+	for name in chunk.sections.iter_mut().filter_map(|s| s.biomes.as_mut()).flat_map(|b| b.palette.iter_mut()) {
+		if !known.contains(name.as_str()) {
+			unknown.push(std::mem::replace(name, FALLBACK_BIOME.to_string()));
+		}
+	}
+	unknown.sort();
+	unknown.dedup();
+	unknown
+}
+
 /// Keep the data of the old chunk that the new chunk does not have: the unknown tags. The block
 /// entities come from the new chunk.
 fn keep_old_data(old: anvil::Chunk, new: &mut anvil::Chunk) {
@@ -237,7 +282,7 @@ impl ChunkLoader for AnvilChunkLoader {
 	}
 
 	fn load(&self, pos: ChunkPos, dimension: &DimensionType) -> anyhow::Result<Option<Chunk>> {
-		let Some(Some(anvil_chunk)) = self.with_region(pos, false, |region| Ok(region.read_chunk(pos.x, pos.z)?))? else {
+		let Some(Some(mut anvil_chunk)) = self.with_region(pos, false, |region| Ok(region.read_chunk(pos.x, pos.z)?))? else {
 			return Ok(None);
 		};
 		if anvil_chunk.status != "minecraft:full" {
@@ -245,7 +290,13 @@ impl ChunkLoader for AnvilChunkLoader {
 			debug!("Chunk {}, {} has status {}, so the generator makes it", pos.x, pos.z, anvil_chunk.status);
 			return Ok(None);
 		}
-		let packet = anvil_chunk.to_packet(&self.anvil_dimension())?;
+		let names = self.biome_names();
+		let biomes: Vec<&str> = names.iter().map(String::as_str).collect();
+		let unknown = replace_unknown_biomes(&mut anvil_chunk, &biomes.iter().copied().collect());
+		if !unknown.is_empty() {
+			warn!("Chunk {}, {} has biomes that the registries do not have, and they are plains: {}", pos.x, pos.z, unknown.join(", "));
+		}
+		let packet = anvil_chunk.to_packet(&self.anvil_dimension(&biomes))?;
 		let mut chunk = Chunk::from_packet_data(pos, dimension, &packet.data)?;
 		// Older saves of this server have no block entity for a placed block that never had data,
 		// and the client does not draw an ender chest or a chest without one.
@@ -268,7 +319,9 @@ impl ChunkLoader for AnvilChunkLoader {
 		let light = chunk.light_data();
 		let lit = light.is_some();
 		let packet = ChunkDataUpdateLightPacket::new(pos.x, pos.z, chunk.to_packet_data(), light.unwrap_or_else(|| no_light(&self.dimension)));
-		let mut new = anvil::Chunk::from_packet(&packet, &self.anvil_dimension())?;
+		let names = self.biome_names();
+		let biomes: Vec<&str> = names.iter().map(String::as_str).collect();
+		let mut new = anvil::Chunk::from_packet(&packet, &self.anvil_dimension(&biomes))?;
 		new.is_light_on = Some(lit);
 		new.heightmaps = heightmap::heightmaps(chunk);
 		let compression = self.compression;
@@ -327,9 +380,11 @@ impl ChunkLoader for AnvilChunkLoader {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use sandstone::protocol::game::world::anvil::vanilla_biomes;
 	use sandstone::protocol::game::world::block_states::{AIR, BEDROCK, CHEST, STONE};
 	use sandstone::protocol_types::datatypes::nbt::NbtCompound;
-	use scaffolding_core::instance::generator::{ChunkGenerator, FlatGenerator, FlatLayer};
+	use scaffolding_core::CustomBiome;
+	use scaffolding_core::instance::generator::{ChunkGenerator, FlatGenerator, FlatLayer, biome_id};
 
 	fn temp_dir(name: &str) -> PathBuf {
 		let dir = std::env::temp_dir().join(format!("scaffolding-anvil-{name}-{}", std::process::id()));
@@ -387,6 +442,43 @@ mod tests {
 		// A load writes nothing, so the next flush has nothing to sync.
 		loader.load(ChunkPos::new(0, 0), &DimensionType::OVERWORLD).unwrap().unwrap();
 		assert_eq!(unsynced(), 0);
+	}
+
+	/// A custom biome is saved by its name, so it keeps its biome when the custom biomes get other
+	/// IDs (another plugin order), and a biome that no plugin added loads as plains.
+	#[test]
+	fn custom_biomes_are_saved_by_name() {
+		let dir = temp_dir("custom-biomes");
+		let pos = ChunkPos::new(2, -3);
+		let writer = Registries::default();
+		writer.register_biome(CustomBiome::new("test:dark")).unwrap();
+		let glow = writer.register_biome(CustomBiome::new("test:glow")).unwrap();
+		let mut chunk = flat_chunk(pos);
+		chunk.fill_biome(glow);
+		chunk.set_biome(0, 0, 0, biome_id("minecraft:desert"));
+		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD).with_registries(writer);
+		loader.save(&chunk).unwrap();
+		loader.flush().unwrap();
+		drop(loader);
+
+		// The reader has the glow biome first.
+		let reader = Registries::default();
+		let glow_now = reader.register_biome(CustomBiome::new("test:glow")).unwrap();
+		reader.register_biome(CustomBiome::new("test:dark")).unwrap();
+		assert_ne!(glow, glow_now);
+		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD);
+		loader.set_registries(&reader);
+		let back = loader.load(pos, &DimensionType::OVERWORLD).unwrap().unwrap();
+		assert_eq!(back.biome(4, 0, 4), Some(glow_now));
+		assert_eq!(back.biome(0, 0, 0), Some(biome_id("minecraft:desert")));
+
+		// Without the custom biome, the biome is plains, and the chunk still loads.
+		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD);
+		let back = loader.load(pos, &DimensionType::OVERWORLD).unwrap().unwrap();
+		assert_eq!(back.biome(4, 0, 4), Some(biome_id("minecraft:plains")));
+		assert_eq!(back.block(1, -61, 0), Some(STONE));
+		drop(loader);
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]

@@ -32,7 +32,7 @@ fn server(dir: &Path) -> (GameContext, InstanceId) {
 	MobsPlugin::new().natural_spawning(false).on_enable(&mut ctx);
 	let ty = DimensionType::OVERWORLD;
 	let instance = Instance::new(ty, FlatGenerator::new(&ty, &[FlatLayer::new(STONE, 4)], "minecraft:plains"))
-		.with_loader(AnvilChunkLoader::new(dir, ty))
+		.with_loader(AnvilChunkLoader::new(dir, ty).with_registries(ctx.registries.clone()))
 		.with_save_policy(SavePolicy::OnUnload);
 	let id = ctx.instances.add(instance);
 	ctx.instances.get_mut(id).unwrap().load_chunk(ChunkPos::new(0, 0));

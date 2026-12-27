@@ -5,11 +5,6 @@ See [PLAN.md](PLAN.md) for completed work. Start with tests and CI (24), then th
 Keep game state on the game loop and use typed events, IDs, and attachments. Put vanilla mechanics in
 `scaffolding-vanilla` and optional gameplay in feature-gated crates. Show each milestone in an example or testbed.
 
-## 19: Custom content
-
-- Support clients without the `minecraft:core` pack.
-- Save custom biomes by ID in map files and Anvil.
-
 ## 23: Special blocks
 
 - Connect buttons, levers, and pressure plates to redstone (28).

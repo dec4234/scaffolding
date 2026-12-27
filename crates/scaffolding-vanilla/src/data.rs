@@ -1,6 +1,7 @@
 //! The vanilla JSON data that the build script takes from the server jar: the recipes
-//! (`recipe/...`), the block loot tables (`loot_table/blocks/...`) and the predicates that they
-//! use (`predicate/...`).
+//! (`recipe/...`), the block loot tables (`loot_table/blocks/...`), the predicates that they
+//! use (`predicate/...`), the villager trades, and the entries of the synced registries (for
+//! example `worldgen/biome/plains`, for `registry_data`).
 //!
 //! The build with `SCAFFOLDING_SKIP_TEMPLATES=1` has no data: `get` returns `None` for all paths,
 //! there are no recipes, and blocks drop the items of `block_drops`.

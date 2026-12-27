@@ -10,7 +10,7 @@
 //! # use scaffolding_core::instance::{Instance, dimension::DimensionType};
 //! # use std::sync::Arc;
 //! # fn f(ctx: &mut scaffolding_core::GameContext) -> anyhow::Result<()> {
-//! let arena = Arc::new(InstanceTemplate::read_map("maps/arena.emap", DimensionType::OVERWORLD)?);
+//! let arena = Arc::new(InstanceTemplate::read_map("maps/arena.emap", DimensionType::OVERWORLD, &ctx.registries)?);
 //! for _ in 0..50 {
 //!     ctx.instances.add(Instance::from_template(arena.clone()));
 //! }
@@ -23,6 +23,7 @@ use crate::instance::dimension::DimensionType;
 use crate::instance::loader::ChunkLoader;
 use crate::instance::map::{self, MapData, is_empty_chunk};
 use crate::instance::{Instance, SpawnPoint};
+use crate::registry::Registries;
 use log::warn;
 use std::collections::HashMap;
 use std::path::Path;
@@ -82,21 +83,27 @@ impl InstanceTemplate {
 		Self::from_chunks(dimension_type, chunks)
 	}
 
-	/// Read an Scaffolding map file (see `instance::map`).
-	pub fn read_map(path: impl AsRef<Path>, dimension_type: DimensionType) -> anyhow::Result<Self> {
+	/// Read an Scaffolding map file (see `instance::map`). `registries` (`ctx.registries`) gives
+	/// the IDs of the custom biomes, so add the custom biomes before the read.
+	pub fn read_map(path: impl AsRef<Path>, dimension_type: DimensionType, registries: &Registries) -> anyhow::Result<Self> {
 		let path = path.as_ref();
 		let bytes = std::fs::read(path).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
-		Self::from_map_bytes(&bytes, dimension_type).map_err(|e| anyhow::anyhow!("{}: {e:#}", path.display()))
+		Self::from_map_bytes(&bytes, dimension_type, registries).map_err(|e| anyhow::anyhow!("{}: {e:#}", path.display()))
 	}
 
 	/// Read the bytes of an Scaffolding map file (for example, from `include_bytes!`).
-	pub fn from_map_bytes(bytes: &[u8], dimension_type: DimensionType) -> anyhow::Result<Self> {
+	/// `registries` (`ctx.registries`) gives the IDs of the custom biomes.
+	pub fn from_map_bytes(bytes: &[u8], dimension_type: DimensionType, registries: &Registries) -> anyhow::Result<Self> {
 		let MapData {
 			chunks,
 			spawn,
 			unknown_blocks,
+			unknown_biomes,
 			..
-		} = map::decode(bytes, &dimension_type)?;
+		} = map::decode(bytes, &dimension_type, registries)?;
+		if !unknown_biomes.is_empty() {
+			warn!("The map has {} biomes that the registries do not have, and they are plains: {}", unknown_biomes.len(), unknown_biomes.join(", "));
+		}
 		if !unknown_blocks.is_empty() {
 			warn!(
 				"The map has {} block states that this game version does not have, and they are air: {}",
@@ -113,10 +120,10 @@ impl InstanceTemplate {
 
 	/// Write an Scaffolding map file (zlib compressed). Chunks with only air are not written. The
 	/// file is written to a temporary file first, then renamed, so a crash does not leave a broken
-	/// file.
-	pub fn write_map(&self, path: impl AsRef<Path>) -> anyhow::Result<()> {
+	/// file. `registries` (`ctx.registries`) gives the names of the custom biomes.
+	pub fn write_map(&self, path: impl AsRef<Path>, registries: &Registries) -> anyhow::Result<()> {
 		let path = path.as_ref();
-		let bytes = self.to_map_bytes(true)?;
+		let bytes = self.to_map_bytes(true, registries)?;
 		if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
 			std::fs::create_dir_all(dir)?;
 		}
@@ -126,11 +133,12 @@ impl InstanceTemplate {
 		Ok(())
 	}
 
-	/// The bytes of an Scaffolding map file. Chunks with only air are not written.
-	pub fn to_map_bytes(&self, compress: bool) -> anyhow::Result<Vec<u8>> {
+	/// The bytes of an Scaffolding map file. Chunks with only air are not written. `registries`
+	/// (`ctx.registries`) gives the names of the custom biomes.
+	pub fn to_map_bytes(&self, compress: bool, registries: &Registries) -> anyhow::Result<Vec<u8>> {
 		let mut chunks: Vec<&Chunk> = self.chunks.values().filter(|c| !is_empty_chunk(c)).collect();
 		chunks.sort_by_key(|c| c.pos());
-		map::encode(chunks, self.spawn, compress)
+		map::encode(chunks, self.spawn, compress, registries)
 	}
 
 	pub fn with_spawn(mut self, spawn: SpawnPoint) -> Self {
@@ -335,9 +343,9 @@ mod tests {
 	#[test]
 	fn map_file_round_trip() {
 		let template = arena();
-		let bytes = template.to_map_bytes(true).unwrap();
+		let bytes = template.to_map_bytes(true, &Registries::default()).unwrap();
 		let start = Instant::now();
-		let back = InstanceTemplate::from_map_bytes(&bytes, DimensionType::OVERWORLD).unwrap();
+		let back = InstanceTemplate::from_map_bytes(&bytes, DimensionType::OVERWORLD, &Registries::default()).unwrap();
 		println!("{} chunks, {} bytes, read in {:?}", back.chunk_count(), bytes.len(), start.elapsed());
 		assert_eq!(back.chunk_count(), 256);
 		assert_eq!(back.spawn, template.spawn);
@@ -354,8 +362,8 @@ mod tests {
 
 		let dir = std::env::temp_dir().join(format!("scaffolding-map-test-{}", std::process::id()));
 		let path = dir.join("arena.emap");
-		template.write_map(&path).unwrap();
-		assert_eq!(InstanceTemplate::read_map(&path, DimensionType::OVERWORLD).unwrap().chunk_count(), 256);
+		template.write_map(&path, &Registries::default()).unwrap();
+		assert_eq!(InstanceTemplate::read_map(&path, DimensionType::OVERWORLD, &Registries::default()).unwrap().chunk_count(), 256);
 		std::fs::remove_dir_all(dir).unwrap();
 	}
 

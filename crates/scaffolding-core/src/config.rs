@@ -260,6 +260,12 @@ pub struct NetworkConfig {
 	pub batch_packets: bool,
 	/// The most bytes in one batched write. A batch is at least one packet.
 	pub max_batch_bytes: usize,
+	/// If true, each client gets the data of each registry entry in the login, as a client
+	/// without the vanilla `minecraft:core` pack does. A client with the pack uses the data of the
+	/// packets too, so a vanilla client can test the data. It needs the vanilla registry data
+	/// (`scaffolding_vanilla::RegistryDataPlugin`); without it, the server refuses each login. Each
+	/// login is about 100 KB larger.
+	pub send_registry_data: bool,
 }
 
 impl Default for NetworkConfig {
@@ -268,6 +274,7 @@ impl Default for NetworkConfig {
 			compression_level: 6,
 			batch_packets: true,
 			max_batch_bytes: 64 * 1024,
+			send_registry_data: false,
 		}
 	}
 }

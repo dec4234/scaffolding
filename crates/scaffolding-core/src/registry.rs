@@ -6,8 +6,14 @@
 //! `Registries` refuses new entries (`RegistryError::Frozen`).
 //!
 //! A custom entry comes after the vanilla entries of its registry, so its protocol ID is the
-//! number of vanilla entries plus its place among the custom entries. The IDs are correct for a
-//! client that has the vanilla `minecraft:core` pack, which every vanilla client has.
+//! number of vanilla entries plus its place among the custom entries.
+//!
+//! A client with the vanilla `minecraft:core` pack of the target version (every vanilla client of
+//! that version) gets only the names of the vanilla entries, and takes their data from its own
+//! copy. A client without that pack (for example a client of another release with the same
+//! protocol, or a modded client) must get the data of each entry. The core does not have the
+//! vanilla data: `scaffolding-vanilla` gives it from the server jar (`RegistryDataPlugin`, which
+//! calls `set_vanilla_data`). Without the data, the server refuses such a client with a message.
 //!
 //! ```ignore
 //! fn enable(&mut self, ctx: &mut GameContext) {
@@ -22,12 +28,17 @@
 
 use crate::instance::dimension::DimensionType;
 use crate::text::TextComponent;
-use sandstone::protocol::game::info::registry::RegistryEntry;
 use sandstone::protocol::game::info::registry::registry_components::{MonsterSpawnLightLevel, NbtTranslateColor};
-use sandstone::protocol::game::info::registry::vanilla_registries::SYNCED_REGISTRIES;
+use sandstone::protocol::game::info::registry::vanilla_registries::{SYNCED_REGISTRIES, VANILLA_TAGS};
+use sandstone::protocol::game::info::registry::{RegistryDataPacketInternal, RegistryEntry};
+use sandstone::protocol::packets::packet_parts::Tag;
+use sandstone::protocol::packets::{Packet, RegistryDataPacket, UpdateTagsPacket};
+use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol::serialization::{McDeserializer, McSerialize, McSerializer};
-use sandstone::protocol_types::datatypes::internal_types::Identifier;
+use sandstone::protocol_types::datatypes::internal_types::{Identifier, Mapping};
 use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
+use sandstone::protocol_types::datatypes::var_types::VarInt;
+use std::collections::HashMap;
 use std::fmt::{Debug, Display, Formatter};
 use std::sync::{Arc, RwLock};
 
@@ -99,6 +110,9 @@ struct CustomEntry {
 #[derive(Debug, Default)]
 struct Inner {
 	custom: Vec<CustomEntry>,
+	/// The data of the vanilla entries of each registry, in protocol ID order
+	/// (`set_vanilla_data`).
+	vanilla: HashMap<&'static str, Vec<RegistryType>>,
 	frozen: bool,
 }
 
@@ -112,7 +126,11 @@ pub struct Registries {
 impl Debug for Registries {
 	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
 		let inner = self.read();
-		f.debug_struct("Registries").field("custom", &inner.custom.len()).field("frozen", &inner.frozen).finish()
+		f.debug_struct("Registries")
+			.field("custom", &inner.custom.len())
+			.field("vanilla_data", &inner.vanilla.len())
+			.field("frozen", &inner.frozen)
+			.finish()
 	}
 }
 
@@ -209,6 +227,20 @@ impl Registries {
 		self.id(names::BIOME, name)
 	}
 
+	/// The name of a biome (vanilla or custom) from its protocol ID.
+	pub fn biome_name(&self, id: i32) -> Option<String> {
+		self.name(names::BIOME, id)
+	}
+
+	/// The names of all biomes, vanilla and custom, in protocol ID order: the index of a name is
+	/// its biome ID. Map files and Anvil region files keep the biomes by these names, so a custom
+	/// biome keeps its name when the order of the custom biomes changes.
+	pub fn biome_names(&self) -> Vec<String> {
+		let mut biomes: Vec<String> = vanilla_entries(names::BIOME).unwrap_or_default().iter().map(|n| n.to_string()).collect();
+		biomes.extend(self.read().custom.iter().filter(|e| e.registry == names::BIOME).map(|e| e.name.clone()));
+		biomes
+	}
+
 	/// Add a biome and give its protocol ID.
 	///
 	/// The chunk packets write biome IDs with 7 bits (the vanilla size), so the registry can have
@@ -277,6 +309,62 @@ impl Registries {
 		self.register(names::TRIM_PATTERN, name, RegistryType::TrimPattern(data))
 	}
 
+	/// Give the data of the vanilla entries of a synced registry (see `names` and
+	/// `vanilla_entries`), for the clients without the vanilla `minecraft:core` pack. `entries`
+	/// must be all vanilla entries of the registry in protocol ID order, with their names.
+	/// `scaffolding-vanilla` gives the data of each registry from the server jar
+	/// (`RegistryDataPlugin`).
+	pub fn set_vanilla_data(&self, registry: &str, entries: Vec<(String, RegistryType)>) -> Result<(), RegistryError> {
+		let (registry, vanilla) = SYNCED_REGISTRIES
+			.iter()
+			.find(|(r, _)| *r == registry)
+			.copied()
+			.ok_or_else(|| RegistryError::UnknownRegistry(registry.to_string()))?;
+		if entries.len() != vanilla.len() || entries.iter().zip(vanilla).any(|((name, _), v)| name != v) {
+			return Err(RegistryError::InvalidData(format!("the entries are not the {} vanilla entries of {registry} in protocol ID order", vanilla.len())));
+		}
+		for (name, data) in &entries {
+			check_data(registry, data).map_err(|_| RegistryError::InvalidData(format!("the data of {name} is not a {registry} entry")))?;
+		}
+		let mut inner = self.write();
+		if inner.frozen {
+			return Err(RegistryError::Frozen);
+		}
+		inner.vanilla.insert(registry, entries.into_iter().map(|(_, data)| data).collect());
+		Ok(())
+	}
+
+	/// True if each synced registry has the data of its vanilla entries (`set_vanilla_data`), so
+	/// the server can send the registries to a client without the `minecraft:core` pack.
+	pub fn has_vanilla_data(&self) -> bool {
+		let inner = self.read();
+		SYNCED_REGISTRIES.iter().all(|(registry, _)| inner.vanilla.contains_key(registry))
+	}
+
+	/// The Registry Data packets with the data of each entry, for a client without the
+	/// `minecraft:core` pack: the vanilla entries, then the `custom` entries (`(registry, entry)`)
+	/// of each registry. `None` if a registry has no vanilla data.
+	pub(crate) fn full_registry_packets(&self, custom: &[(String, RegistryEntry)]) -> Option<Vec<Packet>> {
+		let inner = self.read();
+		SYNCED_REGISTRIES
+			.iter()
+			.map(|(registry, names)| {
+				let data = inner.vanilla.get(registry)?;
+				let mut entries = names
+					.iter()
+					.zip(data)
+					.map(|(name, data)| Some(RegistryEntry::new(name.parse().ok()?, Some(data.clone()))))
+					.collect::<Option<Vec<_>>>()?;
+				entries.extend(custom.iter().filter(|(r, _)| r == registry).map(|(_, entry)| entry.clone()));
+				Some(Packet::RegistryData(RegistryDataPacket::new(RegistryDataPacketInternal {
+					registry_id: registry.parse().ok()?,
+					num_entries: VarInt(i32::try_from(entries.len()).ok()?),
+					entries,
+				})))
+			})
+			.collect()
+	}
+
 	/// True after the server started to accept players.
 	pub fn is_frozen(&self) -> bool {
 		self.read().frozen
@@ -295,6 +383,28 @@ impl Registries {
 			.filter_map(|e| Some((e.registry.to_string(), RegistryEntry::new(e.name.parse().ok()?, Some(e.data.clone())))))
 			.collect()
 	}
+}
+
+/// The Update Tags packet with all vanilla tags. The tags of the synced registries hold protocol
+/// IDs, and the vanilla entries have the same IDs with and without the `minecraft:core` pack.
+pub(crate) fn vanilla_tags_packet() -> Packet {
+	let registries = VANILLA_TAGS
+		.iter()
+		.map(|(registry, tags)| Mapping {
+			key: registry.to_string(),
+			value: PrefixedArray::new(
+				tags.iter()
+					.filter_map(|(tag, ids)| {
+						Some(Tag {
+							identifier: tag.parse().ok()?,
+							entries: PrefixedArray::new(ids.iter().map(|id| VarInt(*id)).collect()),
+						})
+					})
+					.collect(),
+			),
+		})
+		.collect();
+	Packet::UpdateTags(UpdateTagsPacket::new(PrefixedArray::new(registries)))
 }
 
 /// Check that `data` is the type of `registry`: the client reads the data with the type of the
@@ -752,6 +862,47 @@ mod tests {
 		assert_eq!(fixed.clock_id(), None);
 		assert!(matches!(registries.register_dimension_type(CustomDimensionType::new("test:bad").with_height(-60, 384)), Err(RegistryError::InvalidData(_))));
 		assert!(matches!(registries.register_dimension_type(CustomDimensionType::new("test:bad").with_clock(Some("minecraft:nope"))), Err(RegistryError::InvalidData(_))));
+	}
+
+	#[test]
+	fn vanilla_data_must_be_the_vanilla_entries_in_order() {
+		use sandstone::protocol::game::info::registry::WorldClock;
+		let registries = Registries::default();
+		let clocks = |names: &[&str]| names.iter().map(|n| (n.to_string(), RegistryType::WorldClock(WorldClock::new()))).collect::<Vec<_>>();
+		let vanilla = vanilla_entries("minecraft:world_clock").unwrap();
+		assert_eq!(vanilla, ["minecraft:overworld", "minecraft:the_end"]);
+		// The wrong order, a missing entry, and data of another registry are refused.
+		assert!(matches!(registries.set_vanilla_data("minecraft:world_clock", clocks(&["minecraft:the_end", "minecraft:overworld"])), Err(RegistryError::InvalidData(_))));
+		assert!(matches!(registries.set_vanilla_data("minecraft:world_clock", clocks(&["minecraft:overworld"])), Err(RegistryError::InvalidData(_))));
+		let wrong = vec![("minecraft:overworld".to_string(), RegistryType::Biome(BiomeData::default())), ("minecraft:the_end".to_string(), RegistryType::Biome(BiomeData::default()))];
+		assert!(matches!(registries.set_vanilla_data("minecraft:world_clock", wrong), Err(RegistryError::InvalidData(_))));
+		assert!(matches!(registries.set_vanilla_data("minecraft:nothing", vec![]), Err(RegistryError::UnknownRegistry(_))));
+
+		registries.set_vanilla_data("minecraft:world_clock", clocks(vanilla)).unwrap();
+		// One registry is not enough: a client without the core pack needs all of them.
+		assert!(!registries.has_vanilla_data());
+		assert!(registries.full_registry_packets(&[]).is_none());
+		registries.freeze();
+		assert_eq!(registries.set_vanilla_data("minecraft:world_clock", clocks(vanilla)), Err(RegistryError::Frozen));
+	}
+
+	#[test]
+	fn vanilla_tags_packet_has_every_vanilla_tag() {
+		let Packet::UpdateTags(packet) = vanilla_tags_packet() else { panic!("not Update Tags") };
+		let sent: usize = packet.tags.slice().iter().map(|m| m.value.slice().len()).sum();
+		let vanilla: usize = VANILLA_TAGS.iter().map(|(_, tags)| tags.len()).sum();
+		assert_eq!(sent, vanilla);
+	}
+
+	#[test]
+	fn biome_names_follow_the_protocol_ids() {
+		let registries = Registries::default();
+		let glow = registries.register_biome(CustomBiome::new("test:glow")).unwrap();
+		let names = registries.biome_names();
+		assert_eq!(names.len(), registries.len(names::BIOME));
+		assert_eq!(names[glow as usize], "test:glow");
+		assert_eq!(registries.biome_name(glow).as_deref(), Some("test:glow"));
+		assert_eq!(names[registries.biome_id("plains").unwrap() as usize], "minecraft:plains");
 	}
 
 	#[test]

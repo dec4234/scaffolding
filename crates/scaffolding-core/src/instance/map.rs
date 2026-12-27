@@ -2,9 +2,11 @@
 //! similar to the Polar format of Minestom. A full map loads into memory in milliseconds, so a
 //! server can keep maps in its jar folder and load them at start.
 //!
-//! The file keeps blocks and biomes by name (not by state ID), so a map stays correct after a game
-//! version update. It does not keep light (the server calculates it) or block entities (they are
-//! not in the Scaffolding block model yet).
+//! The file keeps blocks and biomes by name (not by state ID or biome ID), so a map stays correct
+//! after a game version update, and a custom biome (`Registries::register_biome`) keeps its name
+//! when the plugins add the custom biomes in another order. The read and the write take the
+//! `Registries` of the server for the names of the custom biomes. The file does not keep light
+//! (the server calculates it) or block entities (they are not in the Scaffolding block model yet).
 //!
 //! Use the format through `InstanceTemplate` (`read_map`, `write_map`). The functions here are
 //! for tools that convert other formats.
@@ -34,11 +36,11 @@ use crate::instance::SpawnPoint;
 use crate::instance::block::{is_air, parse_state, state_string};
 use crate::instance::chunk::{Chunk, ChunkPos, SECTION_BIOMES, SECTION_BLOCKS, Section};
 use crate::instance::dimension::DimensionType;
-use crate::instance::generator::biome_id;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use sandstone::protocol::game::world::anvil::{DATA_VERSION, vanilla_biomes};
+use crate::registry::Registries;
+use sandstone::protocol::game::world::anvil::DATA_VERSION;
 use sandstone::protocol::game::world::block_states::AIR;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -56,11 +58,18 @@ pub struct MapData {
 	pub data_version: i32,
 	/// The block states in the file that this game version does not have. These blocks are air.
 	pub unknown_blocks: Vec<String>,
+	/// The biomes in the file that the registries do not have (for example a custom biome that no
+	/// plugin added). These biomes are plains.
+	pub unknown_biomes: Vec<String>,
 }
 
+/// The biome that replaces an unknown biome.
+const FALLBACK_BIOME: &str = "minecraft:plains";
+
 /// Write chunks to the map format. All chunks must have the same height. With `compress`, the
-/// body is zlib compressed (a smaller file; the load is a little slower).
-pub fn encode<'a>(chunks: impl IntoIterator<Item = &'a Chunk>, spawn: Option<SpawnPoint>, compress: bool) -> anyhow::Result<Vec<u8>> {
+/// body is zlib compressed (a smaller file; the load is a little slower). `registries` gives the
+/// names of the biomes.
+pub fn encode<'a>(chunks: impl IntoIterator<Item = &'a Chunk>, spawn: Option<SpawnPoint>, compress: bool, registries: &Registries) -> anyhow::Result<Vec<u8>> {
 	let chunks: Vec<&Chunk> = chunks.into_iter().collect();
 	let (min_y, count) = chunks.first().map(|c| (c.min_y(), c.sections().len())).unwrap_or((0, 0));
 	if let Some(bad) = chunks.iter().find(|c| c.min_y() != min_y || c.sections().len() != count) {
@@ -98,9 +107,9 @@ pub fn encode<'a>(chunks: impl IntoIterator<Item = &'a Chunk>, spawn: Option<Spa
 		head.string(&state_string(*state as i32).unwrap_or_else(|| "minecraft:air".into()));
 	}
 	head.u32(biomes.values.len() as u32);
-	let names = vanilla_biomes();
+	let names = registries.biome_names();
 	for biome in &biomes.values {
-		head.string(names.get(*biome as usize).copied().unwrap_or("minecraft:plains"));
+		head.string(names.get(*biome as usize).map(String::as_str).unwrap_or(FALLBACK_BIOME));
 	}
 	head.u32(chunks.len() as u32);
 	head.bytes(&body.out);
@@ -123,8 +132,8 @@ pub fn encode<'a>(chunks: impl IntoIterator<Item = &'a Chunk>, spawn: Option<Spa
 
 /// Read a map file for an instance of `dimension`. If the map has another height than the
 /// dimension, the sections below and above the dimension are not used, and the missing sections
-/// are air.
-pub fn decode(bytes: &[u8], dimension: &DimensionType) -> anyhow::Result<MapData> {
+/// are air. `registries` gives the IDs of the biomes.
+pub fn decode(bytes: &[u8], dimension: &DimensionType, registries: &Registries) -> anyhow::Result<MapData> {
 	if bytes.len() < HEADER_LEN || &bytes[..4] != MAGIC {
 		anyhow::bail!("not an Scaffolding map file");
 	}
@@ -176,10 +185,20 @@ pub fn decode(bytes: &[u8], dimension: &DimensionType) -> anyhow::Result<MapData
 			}
 		});
 	}
+	let biome_ids: HashMap<String, u16> = registries.biome_names().into_iter().enumerate().filter_map(|(id, name)| Some((name, u16::try_from(id).ok()?))).collect();
+	let fallback = biome_ids.get(FALLBACK_BIOME).copied().unwrap_or(0);
+	let mut unknown_biomes = Vec::new();
 	let biome_count = r.u32()? as usize;
 	let mut biome_palette = Vec::with_capacity(biome_count.min(1 << 16));
 	for _ in 0..biome_count {
-		biome_palette.push(biome_id(r.string()?) as u16);
+		let name = r.string()?;
+		biome_palette.push(match biome_ids.get(name) {
+			Some(id) => *id,
+			None => {
+				unknown_biomes.push(name.to_string());
+				fallback
+			}
+		});
 	}
 
 	// The index in the map sections of the bottom section of the dimension.
@@ -216,6 +235,7 @@ pub fn decode(bytes: &[u8], dimension: &DimensionType) -> anyhow::Result<MapData
 		spawn,
 		data_version,
 		unknown_blocks,
+		unknown_biomes,
 	})
 }
 
@@ -415,6 +435,8 @@ pub fn is_empty_chunk(chunk: &Chunk) -> bool {
 mod tests {
 	use super::*;
 	use crate::instance::block::with_property;
+	use crate::instance::generator::biome_id;
+	use crate::registry::CustomBiome;
 	use sandstone::protocol::game::world::block_states::{OAK_STAIRS, STONE, WATER};
 
 	fn sample() -> Vec<Chunk> {
@@ -448,8 +470,8 @@ mod tests {
 			yaw: 90.0,
 		};
 		for compress in [false, true] {
-			let bytes = encode(&chunks, Some(spawn), compress).unwrap();
-			let map = decode(&bytes, &DimensionType::OVERWORLD).unwrap();
+			let bytes = encode(&chunks, Some(spawn), compress, &Registries::default()).unwrap();
+			let map = decode(&bytes, &DimensionType::OVERWORLD, &Registries::default()).unwrap();
 			assert_eq!(map.spawn, Some(spawn));
 			assert_eq!(map.data_version, DATA_VERSION);
 			assert!(map.unknown_blocks.is_empty());
@@ -467,9 +489,9 @@ mod tests {
 	#[test]
 	fn other_heights_are_cut_or_filled() {
 		let chunks = sample();
-		let bytes = encode(&chunks, None, false).unwrap();
+		let bytes = encode(&chunks, None, false, &Registries::default()).unwrap();
 		// The end goes from Y 0 to 256: the overworld sections from Y 0 to 256.
-		let map = decode(&bytes, &DimensionType::THE_END).unwrap();
+		let map = decode(&bytes, &DimensionType::THE_END, &Registries::default()).unwrap();
 		let chunk = &map.chunks[0];
 		assert_eq!(chunk.sections().len(), 16);
 		assert_eq!(chunk.block(3, 5, 7), Some(WATER));
@@ -478,8 +500,8 @@ mod tests {
 		let end = Chunk::new(ChunkPos::new(0, 0), &DimensionType::THE_END);
 		let mut end = end;
 		end.set_block(1, 1, 1, STONE);
-		let bytes = encode([&end], None, false).unwrap();
-		let map = decode(&bytes, &DimensionType::OVERWORLD).unwrap();
+		let bytes = encode([&end], None, false, &Registries::default()).unwrap();
+		let map = decode(&bytes, &DimensionType::OVERWORLD, &Registries::default()).unwrap();
 		assert_eq!(map.chunks[0].sections().len(), 24);
 		assert_eq!(map.chunks[0].block(1, 1, 1), Some(STONE));
 		assert_eq!(map.chunks[0].block(1, -10, 1), Some(AIR));
@@ -487,27 +509,55 @@ mod tests {
 
 	#[test]
 	fn bad_files_are_errors() {
-		let bytes = encode(&sample(), None, false).unwrap();
-		assert!(decode(b"nope", &DimensionType::OVERWORLD).is_err());
-		assert!(decode(&bytes[..bytes.len() - 1], &DimensionType::OVERWORLD).is_err());
+		let bytes = encode(&sample(), None, false, &Registries::default()).unwrap();
+		assert!(decode(b"nope", &DimensionType::OVERWORLD, &Registries::default()).is_err());
+		assert!(decode(&bytes[..bytes.len() - 1], &DimensionType::OVERWORLD, &Registries::default()).is_err());
 		let mut wrong = bytes.clone();
 		wrong[4] = 9;
-		assert!(decode(&wrong, &DimensionType::OVERWORLD).is_err());
+		assert!(decode(&wrong, &DimensionType::OVERWORLD, &Registries::default()).is_err());
 		let a = Chunk::new(ChunkPos::new(0, 0), &DimensionType::OVERWORLD);
 		let b = Chunk::new(ChunkPos::new(1, 0), &DimensionType::THE_END);
-		assert!(encode([&a, &b], None, false).is_err());
+		assert!(encode([&a, &b], None, false, &Registries::default()).is_err());
 	}
 
 	#[test]
 	fn unknown_states_are_air() {
 		let mut chunk = Chunk::new(ChunkPos::new(0, 0), &DimensionType::OVERWORLD);
 		chunk.set_block(0, 0, 0, STONE);
-		let mut bytes = encode([&chunk], None, false).unwrap();
+		let mut bytes = encode([&chunk], None, false, &Registries::default()).unwrap();
 		// Change "minecraft:stone" in the palette to a name that is not a block.
 		let at = bytes.windows(15).position(|w| w == b"minecraft:stone").unwrap();
 		bytes[at + 10..at + 15].copy_from_slice(b"stune");
-		let map = decode(&bytes, &DimensionType::OVERWORLD).unwrap();
+		let map = decode(&bytes, &DimensionType::OVERWORLD, &Registries::default()).unwrap();
 		assert_eq!(map.unknown_blocks, vec!["minecraft:stune".to_string()]);
 		assert_eq!(map.chunks[0].block(0, 0, 0), Some(AIR));
+	}
+
+	/// A custom biome is saved by its name, so it keeps its biome when the custom biomes get other
+	/// IDs (another plugin order), and a biome that no plugin added is plains.
+	#[test]
+	fn custom_biomes_are_saved_by_name() {
+		let writer = Registries::default();
+		writer.register_biome(CustomBiome::new("test:dark")).unwrap();
+		let glow = writer.register_biome(CustomBiome::new("test:glow")).unwrap();
+		let mut chunk = Chunk::new(ChunkPos::new(0, 0), &DimensionType::OVERWORLD);
+		chunk.fill_biome(glow);
+		chunk.set_biome(0, 0, 0, biome_id("minecraft:desert"));
+		let bytes = encode([&chunk], None, false, &writer).unwrap();
+
+		// The reader has the glow biome first.
+		let reader = Registries::default();
+		let glow_now = reader.register_biome(CustomBiome::new("test:glow")).unwrap();
+		reader.register_biome(CustomBiome::new("test:dark")).unwrap();
+		assert_ne!(glow, glow_now);
+		let map = decode(&bytes, &DimensionType::OVERWORLD, &reader).unwrap();
+		assert!(map.unknown_biomes.is_empty());
+		assert_eq!(map.chunks[0].biome(4, 0, 4), Some(glow_now));
+		assert_eq!(map.chunks[0].biome(0, 0, 0), Some(biome_id("minecraft:desert")));
+
+		// Without the custom biome, the biome is plains.
+		let map = decode(&bytes, &DimensionType::OVERWORLD, &Registries::default()).unwrap();
+		assert_eq!(map.unknown_biomes, vec!["test:glow".to_string()]);
+		assert_eq!(map.chunks[0].biome(4, 0, 4), Some(biome_id("minecraft:plains")));
 	}
 }

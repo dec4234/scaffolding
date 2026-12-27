@@ -34,6 +34,7 @@ cargo run -p scaffolding-testbeds --bin entities
 | [replay_client](replay_client.rs) | Runs a recorded session again against a server and compares the chat, block changes, teleports, spawns and the disconnect with the recording. `dump <file>` prints a recording. |
 | [status_ping](status_ping.rs) | Server-list status response. |
 | [walker_bot](walker_bot.rs) | Player movement and visibility with an offline test server such as `entities`. |
+| [registry_data_client](registry_data_client.rs) | A client without the `minecraft:core` pack: the data of each registry entry, the tags, and the biome IDs of the chunks, with the `custom_content` example. |
 
 | Tool | What it does |
 | --- | --- |

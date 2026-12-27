@@ -11,6 +11,13 @@
 //!
 //! - The biome `example:pink_meadow` (`ctx.registries.register_biome`) has a pink sky, pink fog
 //!   and pink grass. The whole world has this biome.
+//! - The garden at the spawn (3 x 3 chunks with a few leaves) goes to the map file
+//!   `maps/pink_meadow.emap` and comes back from it. The map file keeps the custom biome by its
+//!   name, so the file stays correct when the plugins add the custom biomes in another order.
+//! - `RegistryDataPlugin` gives the data of the vanilla registry entries, so a client without the
+//!   vanilla `minecraft:core` pack can join too. The `registry_data_client` testbed is such a
+//!   client. To test the data with a vanilla client, set `[network] send_registry_data = true` in
+//!   `scaffolding.toml`.
 //! - The item `example:ruby` (`ctx.custom_items`) is an emerald with the model
 //!   `example:ruby` of the pack (`assets/example/items/ruby.json`). Each player gets three. A
 //!   right click with a ruby is found again with `ctx.on_custom_item_use`.
@@ -19,17 +26,39 @@
 
 use scaffolding::event::{PlayerJoin, PlayerPreJoin, ResourcePackStatus};
 use scaffolding::instance::dimension::DimensionType;
-use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
+use scaffolding::instance::generator::{ChunkGenerator, FlatGenerator, FlatLayer};
+use scaffolding::instance::template::InstanceTemplate;
+use scaffolding::vanilla::RegistryDataPlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_LEAVES};
 use scaffolding::ui::particle::Particle;
 use scaffolding::ui::{ParticleEffect, Sound};
-use scaffolding::{CustomBiome, CustomItem, GameContext, Instance, LinkLabel, Plugin, Server, ServerConfig, ServerLink, TextColor, TextComponent};
+use scaffolding::{BlockPos, Chunk, ChunkPos, CustomBiome, CustomItem, GameContext, Instance, LinkLabel, Plugin, Server, ServerConfig, ServerLink, TextColor, TextComponent};
+use std::sync::Arc;
 use scaffolding_example_tools::ExampleTools;
 
 /// The pack folder of this example.
 const PACK_FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/custom_content_pack");
 /// The pack web server port if the config has none.
 const DEFAULT_PACK_PORT: &str = "25580";
+/// The map file of the garden at the spawn.
+const GARDEN_MAP: &str = "maps/pink_meadow.emap";
+
+/// Write the garden (3 x 3 chunks of the pink meadow with a few leaves) to its map file, and read
+/// it again. The file keeps the biome by its name, `example:pink_meadow`, not by its ID.
+fn garden(ctx: &GameContext, generator: &FlatGenerator, dimension: DimensionType) -> anyhow::Result<InstanceTemplate> {
+	let chunks = (-1..=1).flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(x, z))).map(|pos| {
+		let mut chunk = Chunk::new(pos, &dimension);
+		generator.generate(pos, &mut chunk);
+		chunk
+	});
+	let mut template = InstanceTemplate::from_chunks(dimension, chunks)?;
+	// A few leaves to show the foliage color of the biome.
+	for (x, z) in [(3, 3), (4, 3), (3, 4), (-4, 2), (-4, 3)] {
+		template.set_block(BlockPos::new(x, -60, z), OAK_LEAVES);
+	}
+	template.write_map(GARDEN_MAP, &ctx.registries)?;
+	InstanceTemplate::read_map(GARDEN_MAP, dimension, &ctx.registries)
+}
 
 struct CustomContent;
 
@@ -55,13 +84,16 @@ impl Plugin for CustomContent {
 
 		let layers = [FlatLayer::new(BEDROCK, 1), FlatLayer::new(DIRT, 2), FlatLayer::new(GRASS_BLOCK, 1)];
 		let dimension = DimensionType::OVERWORLD;
-		let world = ctx.instances.add(Instance::new(dimension, FlatGenerator::with_biome_id(&dimension, &layers, biome)));
-		// A few leaves to show the foliage color of the biome.
-		if let Some(instance) = ctx.instances.get_mut(world) {
-			for (x, z) in [(3, 3), (4, 3), (3, 4), (-4, 2), (-4, 3)] {
-				instance.set_block(scaffolding::BlockPos::new(x, -60, z), OAK_LEAVES);
+		let mut instance = Instance::new(dimension, FlatGenerator::with_biome_id(&dimension, &layers, biome));
+		match garden(ctx, &FlatGenerator::with_biome_id(&dimension, &layers, biome), dimension) {
+			Ok(template) => {
+				let read = template.chunk(ChunkPos::new(0, 0)).and_then(|c| c.biome(0, -60, 0)).and_then(|id| ctx.registries.biome_name(id));
+				log::info!("The garden came back from {GARDEN_MAP} with the biome {read:?}");
+				instance = instance.with_template(Arc::new(template));
 			}
+			Err(e) => log::error!("Cannot write and read {GARDEN_MAP}: {e:#}"),
 		}
+		let world = ctx.instances.add(instance);
 		ctx.events.on(move |_, e: &mut PlayerPreJoin| e.set_instance(world));
 
 		// The resource pack: the server zips the folder and hosts it. Each player gets it in the
@@ -111,5 +143,11 @@ async fn main() -> anyhow::Result<()> {
 	}
 	config.server_brand = "Scaffolding custom content".to_string();
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(CustomContent).plugin(ExampleTools::new().operator_by_default()).build().run().await
+	Server::builder(config)
+		.plugin(RegistryDataPlugin)
+		.plugin(CustomContent)
+		.plugin(ExampleTools::new().operator_by_default())
+		.build()
+		.run()
+		.await
 }

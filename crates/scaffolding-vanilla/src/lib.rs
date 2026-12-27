@@ -38,6 +38,7 @@ pub mod mining;
 #[cfg(feature = "mobs")]
 pub mod mobs;
 pub mod potion;
+pub mod registry_data;
 #[cfg(feature = "mobs")]
 pub mod random_ticks;
 #[cfg(feature = "pvp")]
@@ -61,6 +62,7 @@ pub use commands::VanillaCommandsPlugin;
 pub use crafting::CraftingPlugin;
 pub use death::DeathPlugin;
 pub use maps::MapsPlugin;
+pub use registry_data::RegistryDataPlugin;
 #[cfg(feature = "mobs")]
 pub use mobs::MobsPlugin;
 #[cfg(feature = "pvp")]
@@ -88,7 +90,6 @@ use scaffolding_core::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding_core::{GameContext, Instance, InstanceId, Plugin, Priority, SavePolicy};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-#[cfg(feature = "world-generation")]
 use std::sync::Arc;
 
 /// Vanilla saves every 6000 ticks (5 minutes at 20 TPS).
@@ -191,6 +192,9 @@ pub fn flat_vanilla_generator(dimension: &DimensionType) -> FlatGenerator {
 pub struct LevelPlugin {
 	level: Option<VanillaLevel>,
 	instances: Vec<Instance>,
+	/// The loaders of the instances. They get the registries of the server in `on_enable`, for
+	/// the names of the custom biomes.
+	loaders: Vec<Arc<AnvilChunkLoader>>,
 }
 
 impl LevelPlugin {
@@ -241,12 +245,14 @@ impl LevelPlugin {
 		};
 
 		let mut loaded_borders = HashSet::new();
+		let mut loaders = Vec::new();
 		let instances = make_instances(level_data.seed)
 			.into_iter()
 			.map(|instance| {
 				let key = instance.dimension_key.clone();
-				let loader = AnvilChunkLoader::new(storage.region_dir(&key), instance.dimension_type);
-				let mut instance = instance.with_loader(loader).with_name(key.as_str());
+				let loader = Arc::new(AnvilChunkLoader::new(storage.region_dir(&key), instance.dimension_type));
+				loaders.push(loader.clone());
+				let mut instance = instance.with_shared_loader(loader).with_name(key.as_str());
 				if instance.save_policy() == SavePolicy::Never {
 					instance.set_save_policy(SavePolicy::Autosave {
 						interval: AUTOSAVE_INTERVAL_TICKS,
@@ -287,6 +293,7 @@ impl LevelPlugin {
 				_lock: lock,
 			}),
 			instances,
+			loaders,
 		})
 	}
 }
@@ -398,6 +405,9 @@ impl Plugin for LevelPlugin {
 			error!("The level plugin can be enabled one time only");
 			return;
 		};
+		for loader in self.loaders.drain(..) {
+			loader.set_registries(&ctx.registries);
+		}
 		for instance in self.instances.drain(..) {
 			let key = instance.dimension_key.clone();
 			if level.dimensions.contains_key(&key) {

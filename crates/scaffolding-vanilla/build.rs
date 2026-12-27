@@ -5,7 +5,8 @@
 //! script gets the vanilla server jar of the target version, checks its SHA-1, and writes the
 //! `.nbt` files of `data/minecraft/structure/` (unchanged, at their paths in the jar) to
 //! `$OUT_DIR/structure_templates.zip`, and the JSON files of `data/minecraft/recipe/`,
-//! `data/minecraft/loot_table/blocks/` and `data/minecraft/predicate/` (without the spaces) to
+//! `data/minecraft/loot_table/blocks/` and `data/minecraft/predicate/`, and of the synced
+//! registries (`REGISTRY_FOLDERS`, for `registry_data`), without the spaces, to
 //! `$OUT_DIR/vanilla_data.bin`. The crate includes these files in the binary.
 //!
 //! The jar comes from the first of these that exists:
@@ -39,6 +40,43 @@ const DATA_FOLDERS: [&str; 6] = [
 	"data/minecraft/tags/villager_trade/",
 ];
 
+/// The folders of the synced registries (`SYNCED_REGISTRIES` of sandstone) in `vanilla_data.bin`,
+/// for the clients without the `minecraft:core` pack (`registry_data`). A test of `registry_data`
+/// checks that each synced registry has its files.
+const REGISTRY_FOLDERS: [&str; 31] = [
+	"data/minecraft/banner_pattern/",
+	"data/minecraft/block_transformer/",
+	"data/minecraft/cat_sound_variant/",
+	"data/minecraft/cat_variant/",
+	"data/minecraft/chat_type/",
+	"data/minecraft/chicken_sound_variant/",
+	"data/minecraft/chicken_variant/",
+	"data/minecraft/cow_sound_variant/",
+	"data/minecraft/cow_variant/",
+	"data/minecraft/damage_type/",
+	"data/minecraft/decorated_pot_pattern/",
+	"data/minecraft/dialog/",
+	"data/minecraft/dimension_type/",
+	"data/minecraft/enchantment/",
+	"data/minecraft/frog_variant/",
+	"data/minecraft/instrument/",
+	"data/minecraft/jukebox_song/",
+	"data/minecraft/painting_variant/",
+	"data/minecraft/pig_sound_variant/",
+	"data/minecraft/pig_variant/",
+	"data/minecraft/sulfur_cube_archetype/",
+	"data/minecraft/test_environment/",
+	"data/minecraft/test_instance/",
+	"data/minecraft/timeline/",
+	"data/minecraft/trim_material/",
+	"data/minecraft/trim_pattern/",
+	"data/minecraft/wolf_sound_variant/",
+	"data/minecraft/wolf_variant/",
+	"data/minecraft/world_clock/",
+	"data/minecraft/worldgen/biome/",
+	"data/minecraft/zombie_nautilus_variant/",
+];
+
 type Result<T> = std::result::Result<T, String>;
 
 fn main() -> Result<()> {
@@ -59,7 +97,8 @@ fn main() -> Result<()> {
 	}
 	let jar = server_jar(&out_dir)?;
 	let mut inner = game_jar(&jar)?;
-	write_data(&data, &jar_files(&mut inner, &DATA_FOLDERS, ".json")?)?;
+	let folders: Vec<&str> = DATA_FOLDERS.iter().chain(REGISTRY_FOLDERS.iter()).copied().collect();
+	write_data(&data, &jar_files(&mut inner, &folders, ".json")?)?;
 	// Without the `world-generation` feature, the crate does not use the templates.
 	if std::env::var_os("CARGO_FEATURE_WORLD_GENERATION").is_none() {
 		return write_bundle(&bundle, &[]);
