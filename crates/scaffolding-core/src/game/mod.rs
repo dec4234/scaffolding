@@ -162,6 +162,12 @@ pub struct GameContext {
 	/// The messages to remote senders (RCON) while their commands run.
 	pub(crate) remote_output: crate::command::RemoteOutput,
 	pub(crate) stop_requested: bool,
+	/// The channel of the game loop, for the in-process connections (`connect_local`). `None`
+	/// in a context with no game loop.
+	pub(crate) inbound: Option<mpsc::UnboundedSender<Inbound>>,
+	/// The other end of `inbound` in a context of tests: `testing::tick` handles the messages.
+	#[cfg(any(test, feature = "testing"))]
+	pub(crate) test_inbound: Option<mpsc::UnboundedReceiver<Inbound>>,
 }
 
 impl GameContext {
@@ -217,6 +223,9 @@ impl GameContext {
 			pregen: None,
 			remote_output: Default::default(),
 			stop_requested: false,
+			inbound: None,
+			#[cfg(any(test, feature = "testing"))]
+			test_inbound: None,
 		}
 	}
 
@@ -731,129 +740,17 @@ impl Game {
 		self.ctx.wait_for_saves().await;
 	}
 
-	fn handle_inbound(&mut self, msg: Inbound) {
-		match msg {
-			Inbound::Joined {
-				handle,
-				profile,
-			} => self.join(handle, profile),
-			Inbound::Left {
-				id,
-			} => {
-				let Some(player_id) = self.ctx.players.by_connection(id) else { return };
-				self.ctx.inventory_before_leave(player_id);
-				if let Some(mut player) = self.ctx.players.remove(player_id) {
-					self.update_player_count();
-					self.ctx.player_left_entities(&mut player);
-					self.ctx.end_dig_of_left(&player);
-					let mut leave = PlayerLeave {
-						player,
-					};
-					self.ctx.fire(&mut leave);
-					self.ctx.events.remove_player(player_id);
-					self.ctx.save_left_player(&leave.player);
-				}
-			}
-			Inbound::Packet {
-				id,
-				packet,
-			} => {
-				self.ctx.metrics.count_packet();
-				let Some(player) = self.ctx.players.by_connection(id) else { return };
-				self.ctx.handle_packet(player, packet);
-			}
-			Inbound::Console(line) => {
-				let line = line.trim();
-				if !line.is_empty() {
-					self.ctx.execute_command(CommandSender::Console, line);
-				}
-			}
-			#[cfg(feature = "rcon")]
-			Inbound::Remote {
-				command,
-				reply,
-			} => {
-				let output = self.ctx.execute_remote_command(command.trim());
-				// The client can disconnect before the output is ready.
-				let _ = reply.send(output);
-			}
-			Inbound::Call(call) => (call.0)(&mut self.ctx),
-		}
+	/// Give the game loop its channel, so that plugins can connect local clients
+	/// (`GameContext::connect_local`).
+	pub(crate) fn set_inbound(&mut self, tx: mpsc::UnboundedSender<Inbound>) {
+		self.ctx.inbound = Some(tx);
 	}
 
-	fn join(&mut self, handle: ConnectionHandle, profile: crate::network::login::GameProfile) {
-		let name = profile.name.clone();
-		let config = &self.ctx.config;
-		let permission_level = if ServerConfig::list_contains(&config.operators, &profile.name, &profile.uuid) {
-			config.op_permission_level
-		} else {
-			0
-		};
-		let mut pre_join = PlayerPreJoin::new(profile, config.default_gamemode, permission_level);
-		if let Some(saved) = self.ctx.load_saved_player(pre_join.profile.uuid, &name) {
-			pre_join.instance = saved.instance.as_deref().and_then(|n| self.ctx.instances.by_name(n));
-			if pre_join.instance.is_some() {
-				pre_join.position = Some(saved.position);
-				pre_join.rotation = Some((saved.yaw, saved.pitch));
-			}
-			pre_join.game_mode = saved.game_mode;
-			pre_join.previous_game_mode = saved.previous_game_mode;
-			pre_join.saved = Some(saved);
-		}
-		self.ctx.fire(&mut pre_join);
-
-		let Some(instance) = pre_join.instance.and_then(|id| self.ctx.instances.get(id).map(|i| (id, i))) else {
-			warn!("No plugin selected a valid instance for player {name}, so the player is kicked");
-			handle.send(DisconnectPlayPacket::new(TextComponent::new("No world is available".to_string())));
-			handle.disconnect();
-			return;
-		};
-		let (instance_id, instance) = instance;
-		let (yaw, pitch) = pre_join.rotation.unwrap_or((instance.spawn.yaw, 0.0));
-		let spawn = PlayerSpawn {
-			instance: instance_id,
-			position: pre_join.position.filter(Vec3::is_finite).unwrap_or_else(|| instance.spawn.position()),
-			yaw,
-			pitch,
-			game_mode: pre_join.game_mode,
-			previous_game_mode: pre_join.previous_game_mode,
-			permission_level: pre_join.permission_level,
-			last_death: pre_join.saved.as_ref().and_then(|s| s.last_death.clone()),
-		};
-
-		let saved = pre_join.saved;
-		match join::place_new_player(&mut self.ctx, handle.clone(), pre_join.profile, spawn) {
-			Ok(player) => {
-				if let Some(saved) = saved
-					&& let Some(p) = self.ctx.players.get_mut(player)
-				{
-					p.on_ground = saved.on_ground;
-					let inventory = p.inventory_mut();
-					for (slot, item) in saved.inventory {
-						inventory.set(slot, item);
-					}
-					inventory.set_held_slot(saved.held_slot);
-					p.health_mut().set(saved.health);
-					p.health_mut().set_absorption(saved.absorption);
-					p.set_food(saved.food);
-					p.set_saturation(saved.saturation);
-					p.restore_flight(saved.flying, saved.flight_speed);
-					self.ctx.saved_attachments.load(&saved.attachments, p.attachments_mut());
-				}
-				// A player who left dead gets the death screen again, like vanilla.
-				if self.ctx.players.get(player).is_some_and(|p| p.health().current() <= 0.0) {
-					self.ctx.join_dead(player);
-				}
-				self.update_player_count();
-				self.ctx.fire(&mut PlayerJoin {
-					player,
-					instance: instance_id,
-				});
-			}
-			Err(e) => {
-				error!("Cannot place player {name} ({}) in the world: {e}", handle.id);
-				handle.disconnect();
-			}
+	fn handle_inbound(&mut self, msg: Inbound) {
+		let players = self.ctx.players.len();
+		self.ctx.handle_inbound(msg);
+		if self.ctx.players.len() != players {
+			self.update_player_count();
 		}
 	}
 
@@ -890,6 +787,134 @@ impl Game {
 		#[cfg(feature = "rcon")]
 		if self.ctx.config.query.enabled {
 			self.shared.query.set_player_names(self.ctx.players.values().map(|p| p.name.clone()).collect());
+		}
+	}
+}
+
+impl GameContext {
+	/// Handle one message of a connection task, the console, RCON or a local connection.
+	pub(crate) fn handle_inbound(&mut self, msg: Inbound) {
+		match msg {
+			Inbound::Joined {
+				handle,
+				profile,
+			} => self.join(handle, profile),
+			Inbound::Left {
+				id,
+			} => {
+				let Some(player_id) = self.players.by_connection(id) else { return };
+				self.inventory_before_leave(player_id);
+				if let Some(mut player) = self.players.remove(player_id) {
+					self.player_left_entities(&mut player);
+					self.end_dig_of_left(&player);
+					let mut leave = PlayerLeave {
+						player,
+					};
+					self.fire(&mut leave);
+					self.events.remove_player(player_id);
+					self.save_left_player(&leave.player);
+				}
+			}
+			Inbound::Packet {
+				id,
+				packet,
+			} => {
+				self.metrics.count_packet();
+				let Some(player) = self.players.by_connection(id) else { return };
+				self.handle_packet(player, packet);
+			}
+			Inbound::Console(line) => {
+				let line = line.trim();
+				if !line.is_empty() {
+					self.execute_command(CommandSender::Console, line);
+				}
+			}
+			#[cfg(feature = "rcon")]
+			Inbound::Remote {
+				command,
+				reply,
+			} => {
+				let output = self.execute_remote_command(command.trim());
+				// The client can disconnect before the output is ready.
+				let _ = reply.send(output);
+			}
+			Inbound::Call(call) => (call.0)(self),
+		}
+	}
+
+	/// Put a client that finished the login in the instance that `PlayerPreJoin` selects.
+	fn join(&mut self, handle: ConnectionHandle, profile: crate::network::login::GameProfile) {
+		let name = profile.name.clone();
+		let config = &self.config;
+		let permission_level = if ServerConfig::list_contains(&config.operators, &profile.name, &profile.uuid) {
+			config.op_permission_level
+		} else {
+			0
+		};
+		let mut pre_join = PlayerPreJoin::new(profile, config.default_gamemode, permission_level);
+		if let Some(saved) = self.load_saved_player(pre_join.profile.uuid, &name) {
+			pre_join.instance = saved.instance.as_deref().and_then(|n| self.instances.by_name(n));
+			if pre_join.instance.is_some() {
+				pre_join.position = Some(saved.position);
+				pre_join.rotation = Some((saved.yaw, saved.pitch));
+			}
+			pre_join.game_mode = saved.game_mode;
+			pre_join.previous_game_mode = saved.previous_game_mode;
+			pre_join.saved = Some(saved);
+		}
+		self.fire(&mut pre_join);
+
+		let Some(instance) = pre_join.instance.and_then(|id| self.instances.get(id).map(|i| (id, i))) else {
+			warn!("No plugin selected a valid instance for player {name}, so the player is kicked");
+			handle.send(DisconnectPlayPacket::new(TextComponent::new("No world is available".to_string())));
+			handle.disconnect();
+			return;
+		};
+		let (instance_id, instance) = instance;
+		let (yaw, pitch) = pre_join.rotation.unwrap_or((instance.spawn.yaw, 0.0));
+		let spawn = PlayerSpawn {
+			instance: instance_id,
+			position: pre_join.position.filter(Vec3::is_finite).unwrap_or_else(|| instance.spawn.position()),
+			yaw,
+			pitch,
+			game_mode: pre_join.game_mode,
+			previous_game_mode: pre_join.previous_game_mode,
+			permission_level: pre_join.permission_level,
+			last_death: pre_join.saved.as_ref().and_then(|s| s.last_death.clone()),
+		};
+
+		let saved = pre_join.saved;
+		match join::place_new_player(self, handle.clone(), pre_join.profile, spawn) {
+			Ok(player) => {
+				if let Some(saved) = saved
+					&& let Some(p) = self.players.get_mut(player)
+				{
+					p.on_ground = saved.on_ground;
+					let inventory = p.inventory_mut();
+					for (slot, item) in saved.inventory {
+						inventory.set(slot, item);
+					}
+					inventory.set_held_slot(saved.held_slot);
+					p.health_mut().set(saved.health);
+					p.health_mut().set_absorption(saved.absorption);
+					p.set_food(saved.food);
+					p.set_saturation(saved.saturation);
+					p.restore_flight(saved.flying, saved.flight_speed);
+					self.saved_attachments.load(&saved.attachments, p.attachments_mut());
+				}
+				// A player who left dead gets the death screen again, like vanilla.
+				if self.players.get(player).is_some_and(|p| p.health().current() <= 0.0) {
+					self.join_dead(player);
+				}
+				self.fire(&mut PlayerJoin {
+					player,
+					instance: instance_id,
+				});
+			}
+			Err(e) => {
+				error!("Cannot place player {name} ({}) in the world: {e}", handle.id);
+				handle.disconnect();
+			}
 		}
 	}
 }

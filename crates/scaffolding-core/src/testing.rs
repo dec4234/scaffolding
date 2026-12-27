@@ -52,7 +52,13 @@ pub fn context() -> GameContext {
 	// A fixed seed for each mob and each other use of `Random::from_counter` on this thread, so
 	// that a test does the same things on each run, whatever the other tests do.
 	crate::entity::ai::Random::seed_thread(0x5EED);
-	GameContext::new(ServerConfig::default())
+	let mut ctx = GameContext::new(ServerConfig::default());
+	// The local connections (`GameContext::connect_local`) send to this channel, and `tick`
+	// handles the messages, like the game loop.
+	let (tx, rx) = mpsc::unbounded_channel();
+	ctx.inbound = Some(tx);
+	ctx.test_inbound = Some(rx);
+	ctx
 }
 
 /// Add a player to an instance that exists, like a join with no `PlayerPreJoin` and no
@@ -104,11 +110,24 @@ pub fn leave(ctx: &mut GameContext, player: PlayerId) -> bool {
 	true
 }
 
-/// Run one game tick (no keep-alive): `ctx.tick` goes up by 1, then the scheduler, the tick
-/// events, the entities, the command queue and the sync pass.
+/// Run one game tick (no keep-alive), like the game loop: first the messages of the local
+/// connections (joins, packets and leaves, see `network::local`), then `ctx.tick` goes up by 1,
+/// then the scheduler, the tick events, the entities, the command queue and the sync pass.
 pub fn tick(ctx: &mut GameContext) {
+	handle_local_messages(ctx);
 	ctx.tick += 1;
 	ctx.run_tick();
+}
+
+/// Handle the messages that the local connections sent, in order, like the game loop does at the
+/// start of a tick.
+pub fn handle_local_messages(ctx: &mut GameContext) {
+	let Some(mut rx) = ctx.test_inbound.take() else { return };
+	while let Ok(message) = rx.try_recv() {
+		ctx.handle_inbound(message);
+		ctx.apply_commands();
+	}
+	ctx.test_inbound = Some(rx);
 }
 
 /// Wait until all chunk and player saves are complete (the shutdown does the same). It needs a

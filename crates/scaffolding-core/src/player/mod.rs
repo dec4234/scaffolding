@@ -318,7 +318,13 @@ impl Player {
 		self.skin_changed = true;
 	}
 
-	/// The address of the client. `None` for a test connection.
+	/// True if the client of the player runs in the server process and has no socket, such as a
+	/// bot (see `network::local`).
+	pub fn is_local(&self) -> bool {
+		self.connection.is_local()
+	}
+
+	/// The address of the client. `None` for a test connection and a local connection.
 	pub fn address(&self) -> Option<std::net::SocketAddr> {
 		self.connection.address()
 	}

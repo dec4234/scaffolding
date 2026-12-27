@@ -1,0 +1,24 @@
+[package]
+name = "scaffolding-bots"
+description = "Bots for Scaffolding: in-process players that move, fight, eat and follow orders like players, and fill minigame matches"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# `MinigameBots`: fill the matches of `scaffolding-minigame` with bots when not enough players
+# wait, and take bots out when players come. Bots in a match fight the other teams.
+minigame = ["dep:scaffolding-minigame", "dep:scaffolding-spectator"]
+
+[dependencies]
+scaffolding-core.workspace = true
+scaffolding-minigame = { workspace = true, optional = true }
+scaffolding-spectator = { workspace = true, optional = true }
+log.workspace = true
+slotmap.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+scaffolding-core = { workspace = true, features = ["testing"] }
+scaffolding-vanilla = { workspace = true, features = ["pvp"] }

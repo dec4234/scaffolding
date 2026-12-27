@@ -26,11 +26,19 @@
 //! `StoragePlugin` keeps the stats in `minigame_storage.db`, so they stay after a restart. The
 //! minigame plugin saves them with no storage code of its own.
 //!
+//! Bots fill the matches (`scaffolding-bots`): when you wait 10 seconds in a match that has not
+//! started, bots join it one by one until the match has the players that it needs. The bots
+//! choose kits, fight the other team, and leave when the match is over. When a player joins
+//! the queue and the waiting matches are full, a bot gives its place to the player.
+//! `/botfill brawl <count>` sends bots to the queue at once, and `/bot list` shows them.
+//!
 //! To see three matches at once, join with six or more players, or start the server with
-//! `-- --auto-queue` (each player joins the queue when it joins the server) and connect bots:
-//! `cargo run --release -p scaffolding-testbeds --bin bot_swarm -- --bots 12 --duration 0`. The bots
-//! do not fight, so their matches end at the time limit.
+//! `-- --auto-queue` (each player joins the queue when it joins the server) and connect test
+//! clients: `cargo run --release -p scaffolding-testbeds --bin bot_swarm -- --bots 12 --duration 0`.
+//! The test clients do not fight, so their matches end at the time limit.
 
+use scaffolding::bots::BotsPlugin;
+use scaffolding::bots::minigame::{Fill, MinigameBots};
 use scaffolding::command::{ArgumentType, CommandResult, argument, literal};
 use scaffolding::event::{PlayerJoin, PlayerPreJoin, ServerTick};
 use scaffolding::instance::dimension::DimensionType;
@@ -201,6 +209,10 @@ impl Plugin for Lobby {
 			e.game_mode = GameMode::Adventure;
 		});
 		ctx.events.on(move |ctx, e: &mut PlayerJoin| {
+			// `MinigameBots` sends its bots to the queue itself.
+			if scaffolding::bots::is_bot(ctx, e.player) {
+				return;
+			}
 			if auto_queue {
 				let _ = minigame::join_queue(ctx, e.player, GAME);
 			} else if let Some(p) = ctx.players.get(e.player) {
@@ -320,6 +332,8 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(StoragePlugin::new().path("minigame_storage.db"))
 		.plugin(SpectatorPlugin::new())
 		.plugin(MinigamePlugin::new().game(brawl()))
+		.plugin(BotsPlugin::new())
+		.plugin(MinigameBots::new().wait_secs(10).fill(Fill::Needed).skill(0.3, 0.8))
 		.plugin(Lobby {
 			auto_queue,
 		})

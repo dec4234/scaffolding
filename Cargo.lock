@@ -1898,6 +1898,7 @@ dependencies = [
  "log",
  "scaffolding",
  "scaffolding-admin",
+ "scaffolding-bots",
  "scaffolding-core",
  "scaffolding-daylight",
  "scaffolding-debug",
@@ -1922,6 +1923,19 @@ dependencies = [
  "log",
  "scaffolding-core",
  "scaffolding-vanilla",
+]
+
+[[package]]
+name = "scaffolding-bots"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "scaffolding-core",
+ "scaffolding-minigame",
+ "scaffolding-spectator",
+ "scaffolding-vanilla",
+ "slotmap",
+ "uuid",
 ]
 
 [[package]]

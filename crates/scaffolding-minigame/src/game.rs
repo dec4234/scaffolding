@@ -31,7 +31,7 @@ fn tps(ctx: &GameContext) -> u64 {
 	u64::from(ctx.config.tps.max(1))
 }
 
-fn template<'a>(state: &'a State, m: &Match) -> Option<&'a ArenaTemplate> {
+pub(crate) fn template<'a>(state: &'a State, m: &Match) -> Option<&'a ArenaTemplate> {
 	let arena = state.arenas.get(m.arena)?;
 	state.games.get(arena.game)?.arenas.get(arena.template)
 }

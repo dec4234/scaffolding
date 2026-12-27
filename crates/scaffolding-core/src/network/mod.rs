@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod connection;
 pub mod guard;
+pub mod local;
 pub mod login;
 pub mod proxy;
 #[cfg(feature = "recording")]
@@ -213,6 +214,7 @@ pub struct ConnectionHandle {
 	tx: mpsc::UnboundedSender<Outbound>,
 	address: Option<SocketAddr>,
 	transferred: bool,
+	local: bool,
 	compression: Option<u32>,
 	stats: Arc<stats::ConnectionStats>,
 	#[cfg(feature = "recording")]
@@ -226,6 +228,7 @@ impl ConnectionHandle {
 			tx,
 			address: None,
 			transferred: false,
+			local: false,
 			compression: None,
 			stats: Arc::default(),
 			#[cfg(feature = "recording")]
@@ -305,6 +308,17 @@ impl ConnectionHandle {
 	pub fn with_transferred(mut self, transferred: bool) -> Self {
 		self.transferred = transferred;
 		self
+	}
+
+	/// Mark the connection as an in-process connection (see `local`).
+	pub(crate) fn with_local(mut self, local: bool) -> Self {
+		self.local = local;
+		self
+	}
+
+	/// True for an in-process client with no socket, such as a bot (see `local`).
+	pub fn is_local(&self) -> bool {
+		self.local
 	}
 
 	/// The address of the client. Behind a proxy with forwarding, this is the forwarded address of

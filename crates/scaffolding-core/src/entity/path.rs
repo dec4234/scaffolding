@@ -1540,6 +1540,12 @@ impl Navigator {
 			let e = ctx.entities.get(entity)?;
 			(e.position(), e.instance())
 		};
+		self.tick_at(ctx, instance, position)
+	}
+
+	/// The same as `tick`, for something at `position` in `instance` that is not an entity, for
+	/// example a player that a bot moves.
+	pub fn tick_at(&mut self, ctx: &mut GameContext, instance: InstanceId, position: Vec3) -> Option<Vec3> {
 		let now = ctx.tick;
 		if let Some((ticket, goal)) = self.pending {
 			match ctx.poll_path(ticket) {

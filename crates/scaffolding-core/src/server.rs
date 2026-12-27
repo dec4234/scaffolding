@@ -78,6 +78,8 @@ impl Server {
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
 		let mut game = Game::new(self.config, shared.clone(), self.plugins);
+		// Before the plugins start, so that they can connect local clients in `on_enable`.
+		game.set_inbound(game_tx.clone());
 		// Before the first accept, so the login hooks of the plugins are ready.
 		game.enable_plugins();
 		let mut game_task = tokio::spawn(game.run(game_rx, shutdown_rx));

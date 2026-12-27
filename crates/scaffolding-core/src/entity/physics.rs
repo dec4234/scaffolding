@@ -322,11 +322,14 @@ impl Physics {
 	}
 }
 
-/// The result of one physics step.
+/// The result of one physics step (see `step`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Step {
+pub struct Step {
+	/// The new position of the feet.
 	pub position: Vec3,
+	/// The velocity for the next tick, after the gravity and the drag.
 	pub velocity: Vec3,
+	/// A block stopped the move down.
 	pub on_ground: bool,
 	/// The fall distance when the entity landed in this step.
 	pub landed: Option<f64>,
@@ -334,7 +337,7 @@ pub(crate) struct Step {
 
 /// The collision boxes of the blocks in `area`. Returns false if a chunk in the area is not
 /// loaded: then the entity must not move, or it falls through the missing blocks.
-pub(crate) fn collect_boxes(instance: &Instance, area: &Aabb, out: &mut Vec<Aabb>) -> bool {
+pub fn collect_boxes(instance: &Instance, area: &Aabb, out: &mut Vec<Aabb>) -> bool {
 	const FULL: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]];
 	out.clear();
 	// One more block below, for fences and walls (1.5 blocks high).
@@ -393,7 +396,7 @@ fn clip(boxes: &[Aabb], aabb: &Aabb, axis: usize, mut delta: f64) -> f64 {
 
 /// Move `aabb` by `movement` and stop at the boxes: Y first, then X and Z. Like the client, the
 /// axis with the larger move (X or Z) goes first. Returns the move that is possible.
-pub(crate) fn collide(boxes: &[Aabb], aabb: &Aabb, movement: Vec3) -> Vec3 {
+pub fn collide(boxes: &[Aabb], aabb: &Aabb, movement: Vec3) -> Vec3 {
 	let mut aabb = *aabb;
 	let mut out = Vec3::default();
 	let order: [usize; 3] = if movement.x.abs() < movement.z.abs() {
@@ -424,7 +427,7 @@ fn horizontal_sq(v: Vec3) -> f64 {
 
 /// `collide` with step-up: if a block stops the entity on X or Z while it is on the ground, try
 /// the move `step_height` higher, then go down again. Use the step if it goes farther.
-pub(crate) fn collide_with_step(boxes: &[Aabb], aabb: &Aabb, movement: Vec3, step_height: f64, on_ground: bool) -> Vec3 {
+pub fn collide_with_step(boxes: &[Aabb], aabb: &Aabb, movement: Vec3, step_height: f64, on_ground: bool) -> Vec3 {
 	let moved = collide(boxes, aabb, movement);
 	let blocked_x = blocked(moved.x, movement.x);
 	let blocked_z = blocked(moved.z, movement.z);
@@ -448,8 +451,9 @@ pub(crate) fn collide_with_step(boxes: &[Aabb], aabb: &Aabb, movement: Vec3, ste
 	moved
 }
 
-/// The friction of the block that the entity stands on.
-pub(crate) fn friction(instance: &Instance, position: Vec3) -> f64 {
+/// The friction of the block that the entity stands on (0.6 for most blocks, more for ice and
+/// slime).
+pub fn friction(instance: &Instance, position: Vec3) -> f64 {
 	let pos = BlockPos::new(position.x.floor() as i32, (position.y - 0.500001).floor() as i32, position.z.floor() as i32);
 	match instance.get_block(pos).and_then(block_name) {
 		Some("minecraft:ice" | "minecraft:packed_ice" | "minecraft:frosted_ice") => 0.98,
@@ -463,9 +467,14 @@ fn clamp_speed(v: Vec3) -> Vec3 {
 	Vec3::new(v.x.clamp(-MAX_SPEED, MAX_SPEED), v.y.clamp(-MAX_SPEED, MAX_SPEED), v.z.clamp(-MAX_SPEED, MAX_SPEED))
 }
 
-/// One tick of physics for an entity. Returns `None` if a chunk near the entity is not loaded
-/// (then the entity does not move).
-pub(crate) fn step(instance: &Instance, physics: &mut Physics, position: Vec3, velocity: Vec3, on_ground: bool, boxes: &mut Vec<Aabb>) -> Option<Step> {
+/// One tick of physics for an entity at `position` with `velocity`: the climbing, the fluids,
+/// the move with the block collision and the step-up, then the gravity and the drag. The core
+/// runs it for each entity with `Physics`. A plugin can run it for something that the core does
+/// not move, for example the client of a bot (add the movement input to the velocity first, as
+/// the vanilla `moveRelative` does). `boxes` is a buffer for the collision boxes.
+///
+/// Returns `None` if a chunk near the entity is not loaded (then the entity does not move).
+pub fn step(instance: &Instance, physics: &mut Physics, position: Vec3, velocity: Vec3, on_ground: bool, boxes: &mut Vec<Aabb>) -> Option<Step> {
 	let mut velocity = velocity;
 	let aabb = physics.bounding_box(position);
 	let (in_water, in_lava) = if physics.fluid_physics {

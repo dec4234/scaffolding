@@ -15,6 +15,7 @@
 //! | `spectator` | `spectator` | Minigame spectators with hotbar control items: a teleporter, settings and "Return to Lobby". |
 //! | `minigame` | `minigame` | Arena templates, queues, matchmaking, countdowns, teams, kits, spectators after death, and player stats. |
 //! | `lobby` | `lobby` | Lobbies: server menus, NPC transfers, protected hotbar items, live player counts on holograms, and protection. |
+//! | `bots` | `bots` | Bots that look and act like players: they move, fight, eat and follow orders, and fill minigame matches (with `minigame`). |
 //! | `storage` | `storage` | A key-value store in a SQLite file, off the game loop, and player attachments that stay after a restart. |
 //! | `vanilla` | `vanilla` | Vanilla folder layout, Anvil storage, player data, survival, and the vanilla commands with bans, operators and the whitelist. |
 //!
@@ -29,6 +30,8 @@ pub use scaffolding_core::*;
 
 #[cfg(feature = "admin")]
 pub use scaffolding_admin as admin;
+#[cfg(feature = "bots")]
+pub use scaffolding_bots as bots;
 #[cfg(feature = "daylight")]
 pub use scaffolding_daylight as daylight;
 #[cfg(feature = "debug")]

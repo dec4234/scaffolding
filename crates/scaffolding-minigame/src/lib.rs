@@ -644,6 +644,27 @@ pub fn stats(ctx: &GameContext, player: PlayerId) -> Option<&MinigameStats> {
 	ctx.players.get(player)?.get::<MinigameStats>()
 }
 
+/// The most players that a match can have (`ArenaTemplate::max_players` of its arena).
+pub fn max_players(ctx: &GameContext, id: MatchId) -> Option<usize> {
+	let state = state(ctx)?;
+	game::template(state, state.matches.get(id)?).map(ArenaTemplate::max_players)
+}
+
+/// The players that a match needs to start its countdown (`ArenaTemplate::needed_players` of its
+/// arena).
+pub fn needed_players(ctx: &GameContext, id: MatchId) -> Option<usize> {
+	let state = state(ctx)?;
+	game::template(state, state.matches.get(id)?).map(ArenaTemplate::needed_players)
+}
+
+/// The IDs and the names of the kits of a game. The first kit is the default.
+pub fn kits(ctx: &GameContext, game: &str) -> Vec<(String, String)> {
+	state(ctx)
+		.and_then(|s| s.games.iter().find(|g| g.id == game))
+		.map(|g| g.kits.iter().map(|k| (k.id.clone(), k.name.clone())).collect())
+		.unwrap_or_default()
+}
+
 /// Select the kit of a player in a match that did not start, by its ID.
 pub fn select_kit(ctx: &mut GameContext, player: PlayerId, kit: &str) -> Result<(), MinigameError> {
 	game::select_kit(ctx, player, kit)
