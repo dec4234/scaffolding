@@ -23,7 +23,7 @@
 //! Register `MinigameBots` after `BotsPlugin` and `MinigamePlugin`. The `/botfill <game>
 //! [count]` command (level 2) sends bots to the queue of a game at once.
 
-use crate::{BotId, BotJoin, BotSpec, Moment, Relation, Skill, Targets};
+use crate::{BotId, BotJoin, BotSpec, Moment, Relation, SkillLevel, Targets};
 use scaffolding_core::command::{ArgumentType, CommandContext, CommandResult, argument, literal};
 use scaffolding_core::entity::ai::Random;
 use scaffolding_core::event::{Priority, ServerTick};
@@ -64,6 +64,12 @@ pub struct FillConfig {
 	pub games: Option<Vec<String>>,
 	/// A bot leaves a full match that waits when a player joins the queue. The default is true.
 	pub make_room: bool,
+	/// Show the bots in the tab list. `None` gives `BotsPlugin::listed`.
+	pub listed: Option<bool>,
+	/// Let the bots send chat messages ("gl", "gg"). `None` gives `BotsPlugin::chat`.
+	pub chat: Option<bool>,
+	/// Show the names above the heads of the bots. `None` gives `BotsPlugin::name_tags`.
+	pub name_tags: Option<bool>,
 }
 
 impl Default for FillConfig {
@@ -76,6 +82,9 @@ impl Default for FillConfig {
 			max_bots_per_match: usize::MAX,
 			games: None,
 			make_room: true,
+			listed: None,
+			chat: None,
+			name_tags: None,
 		}
 	}
 }
@@ -112,9 +121,10 @@ impl MinigameBots {
 		self
 	}
 
-	/// The range of the skill levels of the bots (0 to 1).
-	pub fn skill(mut self, min: f32, max: f32) -> Self {
-		let (min, max) = (min.clamp(0.0, 1.0), max.clamp(0.0, 1.0));
+	/// The range of the skill levels of the bots (0 to 1, or `SkillLevel` constants). Each bot
+	/// gets a random level in the range.
+	pub fn skill(mut self, min: impl Into<SkillLevel>, max: impl Into<SkillLevel>) -> Self {
+		let (min, max) = (min.into().value(), max.into().value());
 		self.config.skill = (min.min(max), min.max(max));
 		self
 	}
@@ -132,6 +142,24 @@ impl MinigameBots {
 
 	pub fn make_room(mut self, on: bool) -> Self {
 		self.config.make_room = on;
+		self
+	}
+
+	/// Show the bots in the tab list (true) or not (false).
+	pub fn listed(mut self, listed: bool) -> Self {
+		self.config.listed = Some(listed);
+		self
+	}
+
+	/// Let the bots send chat messages (true) or not (false).
+	pub fn chat(mut self, chat: bool) -> Self {
+		self.config.chat = Some(chat);
+		self
+	}
+
+	/// Show the names above the heads of the bots (true) or not (false).
+	pub fn name_tags(mut self, name_tags: bool) -> Self {
+		self.config.name_tags = Some(name_tags);
 		self
 	}
 }
@@ -230,12 +258,11 @@ fn our_bot(ctx: &GameContext, player: PlayerId) -> Option<BotId> {
 
 /// Make a bot for the queue of a game.
 fn send_bot(ctx: &mut GameContext, game: &str) -> Option<BotId> {
-	let (min, max) = ctx.resources.get::<Filler>()?.config.skill;
 	let filler = ctx.resources.get_mut::<Filler>()?;
+	let (min, max) = filler.config.skill;
+	let (listed, chat, name_tags) = (filler.config.listed, filler.config.chat, filler.config.name_tags);
 	let level = filler.rng.range(min as f64, max.max(min) as f64 + 1e-6) as f32;
 	let seed = filler.rng.next_u64();
-	let mut rng = Random::new(seed);
-	let skill = Skill::level(level).vary(&mut rng);
 	let targets = Targets {
 		players: false,
 		monsters: true,
@@ -243,7 +270,10 @@ fn send_bot(ctx: &mut GameContext, game: &str) -> Option<BotId> {
 		range: 64.0,
 		hunt: true,
 	};
-	let spec = BotSpec::new().skill(skill).targets(targets).tag(TAG).seed(seed);
+	let mut spec = BotSpec::new().skill_level(level).targets(targets).tag(TAG).seed(seed);
+	spec.listed = listed;
+	spec.chat = chat;
+	spec.name_tag = name_tags;
 	match crate::spawn(ctx, spec) {
 		Ok(bot) => {
 			if let Some(filler) = ctx.resources.get_mut::<Filler>() {

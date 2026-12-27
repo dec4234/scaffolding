@@ -4,8 +4,13 @@
 //! the aim, and the combat techniques that it knows. The presets go from `Skill::novice` to
 //! `Skill::expert`, and `Skill::level` mixes them. `Skill::vary` changes each value a little, so
 //! that two bots of the same level do not play the same.
+//!
+//! A `SkillLevel` is one number from 0 (novice) to 1 (expert) for all of these values. It is the
+//! easy way to set the skill of a bot: `BotSpec::skill_level`, `set_skill_level` and
+//! `BotsPlugin::skill_level`.
 
 use scaffolding_core::entity::ai::Random;
+use std::fmt;
 
 /// The vanilla entity interaction range of a player in survival mode, in blocks.
 pub const VANILLA_REACH: f64 = 3.0;
@@ -131,17 +136,21 @@ impl Skill {
 		}
 	}
 
-	/// A skill between `novice` (0) and `expert` (1). Values out of 0 to 1 are clamped.
+	/// A skill between `novice` (0) and `expert` (1). The presets are at their `SkillLevel`:
+	/// `casual` at 1/3 and `skilled` at 2/3, and a level between two presets mixes them. Values
+	/// out of 0 to 1 are clamped.
 	pub fn level(level: f32) -> Self {
-		let t = if level.is_finite() {
-			level.clamp(0.0, 1.0)
-		} else {
-			0.5
-		};
-		let (a, b) = (Self::novice(), Self::expert());
+		let t = SkillLevel::new(level).value() * 3.0;
+		let presets = [Self::novice(), Self::casual(), Self::skilled(), Self::expert()];
+		let i = (t.floor() as usize).min(2);
+		Self::mix(&presets[i], &presets[i + 1], t - i as f32)
+	}
+
+	/// The skill at `t` from `a` (0) to `b` (1).
+	fn mix(a: &Self, b: &Self, t: f32) -> Self {
 		let mix = |x: f32, y: f32| x + (y - x) * t;
 		Self {
-			reaction_ticks: (a.reaction_ticks as f32 + (b.reaction_ticks as f32 - a.reaction_ticks as f32) * t).round() as u32,
+			reaction_ticks: mix(a.reaction_ticks as f32, b.reaction_ticks as f32).round() as u32,
 			turn_speed: mix(a.turn_speed, b.turn_speed),
 			aim_smoothing: mix(a.aim_smoothing, b.aim_smoothing),
 			aim_error: mix(a.aim_error, b.aim_error),
@@ -234,6 +243,93 @@ impl Skill {
 impl Default for Skill {
 	fn default() -> Self {
 		Self::casual()
+	}
+}
+
+impl From<SkillLevel> for Skill {
+	fn from(level: SkillLevel) -> Self {
+		level.skill()
+	}
+}
+
+/// How well a bot plays, as one number from 0 (novice) to 1 (expert). The constants are the
+/// levels of the presets of `Skill`.
+///
+/// ```ignore
+/// BotSpec::new().skill_level(SkillLevel::SKILLED)
+/// BotSpec::new().skill_level(0.8)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct SkillLevel(f32);
+
+impl SkillLevel {
+	/// `Skill::novice`.
+	pub const NOVICE: Self = Self(0.0);
+	/// `Skill::casual`.
+	pub const CASUAL: Self = Self(1.0 / 3.0);
+	/// `Skill::skilled`.
+	pub const SKILLED: Self = Self(2.0 / 3.0);
+	/// `Skill::expert`.
+	pub const EXPERT: Self = Self(1.0);
+
+	/// A level from 0 to 1. Values out of 0 to 1 are clamped, and a value that is not a number
+	/// gives 0.5.
+	pub fn new(level: f32) -> Self {
+		if level.is_finite() {
+			Self(level.clamp(0.0, 1.0))
+		} else {
+			Self(0.5)
+		}
+	}
+
+	/// The level, from 0 to 1.
+	pub fn value(self) -> f32 {
+		self.0
+	}
+
+	/// The skill of this level (`Skill::level`), with no random changes.
+	pub fn skill(self) -> Skill {
+		Skill::level(self.0)
+	}
+
+	/// The name of the nearest preset: `novice`, `casual`, `skilled` or `expert`.
+	pub fn name(self) -> &'static str {
+		match (self.0 * 3.0).round() as u32 {
+			0 => "novice",
+			1 => "casual",
+			2 => "skilled",
+			_ => "expert",
+		}
+	}
+
+	/// A level from text: the name of a preset (`novice`, `casual`, `skilled`, `expert`, any
+	/// case) or a number from 0 to 1.
+	pub fn parse(text: &str) -> Option<Self> {
+		match text.trim().to_ascii_lowercase().as_str() {
+			"novice" => Some(Self::NOVICE),
+			"casual" => Some(Self::CASUAL),
+			"skilled" => Some(Self::SKILLED),
+			"expert" => Some(Self::EXPERT),
+			other => other.parse::<f32>().ok().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).map(Self),
+		}
+	}
+}
+
+impl Default for SkillLevel {
+	fn default() -> Self {
+		Self::CASUAL
+	}
+}
+
+impl From<f32> for SkillLevel {
+	fn from(level: f32) -> Self {
+		Self::new(level)
+	}
+}
+
+impl fmt::Display for SkillLevel {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(f, "{:.2} ({})", self.0, self.name())
 	}
 }
 
@@ -330,6 +426,35 @@ mod tests {
 		let mid = Skill::level(0.5);
 		assert!(mid.aim_error < Skill::novice().aim_error && mid.aim_error > Skill::expert().aim_error);
 		assert_eq!(Skill::level(f32::NAN), Skill::level(0.5));
+	}
+
+	#[test]
+	fn the_presets_are_at_their_levels() {
+		assert_eq!(SkillLevel::NOVICE.skill(), Skill::novice());
+		for (level, preset) in [(SkillLevel::CASUAL, Skill::casual()), (SkillLevel::SKILLED, Skill::skilled()), (SkillLevel::EXPERT, Skill::expert())] {
+			let skill = level.skill();
+			assert_eq!(skill.reaction_ticks, preset.reaction_ticks);
+			assert!((skill.aim_error - preset.aim_error).abs() < 1e-3, "{level}");
+			assert!((skill.reach - preset.reach).abs() < 1e-3, "{level}");
+		}
+		// A higher level never plays worse.
+		let mut last = Skill::novice();
+		for i in 1..=30 {
+			let s = Skill::level(i as f32 / 30.0);
+			assert!(s.aim_error <= last.aim_error && s.turn_speed >= last.turn_speed && s.reaction_ticks <= last.reaction_ticks);
+			last = s;
+		}
+	}
+
+	#[test]
+	fn levels_parse_from_names_and_numbers() {
+		assert_eq!(SkillLevel::parse("Expert"), Some(SkillLevel::EXPERT));
+		assert_eq!(SkillLevel::parse("0.25"), Some(SkillLevel::new(0.25)));
+		assert_eq!(SkillLevel::parse("2"), None);
+		assert_eq!(SkillLevel::parse("good"), None);
+		assert_eq!(SkillLevel::new(7.0), SkillLevel::EXPERT);
+		assert_eq!(SkillLevel::new(0.3).name(), "casual");
+		assert_eq!(SkillLevel::SKILLED.to_string(), "0.67 (skilled)");
 	}
 
 	#[test]

@@ -21,8 +21,15 @@
 //! `collect` and `wander`. The fight (`combat`) uses the techniques of players: strafes, critical
 //! hits, sprint resets, spacing while the attack charges, shields and bows. Its aim turns at a
 //! limited speed with errors (`controls::Aim`). The `Skill` sets how well it plays (from
-//! `Skill::novice` to `Skill::expert`) and the `Personality` how it acts (aggression, when it
-//! runs, chat, idle fidgets).
+//! `Skill::novice` to `Skill::expert`, or one `SkillLevel` from 0 to 1) and the `Personality`
+//! how it acts (aggression, when it runs, chat, idle fidgets).
+//!
+//! # Hidden bots
+//!
+//! A bot can hide that it is a bot. `BotSpec::listed(false)` keeps it out of the tab list,
+//! `BotSpec::chat(false)` stops all its chat messages (its commands still run), and
+//! `BotSpec::name_tag(false)` hides the name above its head. The `BotsPlugin` methods with the
+//! same names set the defaults for all bots, also the bots of `/bot` and `MinigameBots`.
 //!
 //! # Use
 //!
@@ -30,7 +37,7 @@
 //! Server::builder(config).plugin(BotsPlugin::new())
 //!
 //! // In a plugin:
-//! let bot = bots::spawn(ctx, BotSpec::new().skill(Skill::level(0.7)).targets(Targets::everyone()))?;
+//! let bot = bots::spawn(ctx, BotSpec::new().skill_level(0.7).targets(Targets::everyone()))?;
 //! bots::set_order(ctx, bot, Order::Follow(player.into()));
 //! ```
 //!
@@ -67,7 +74,7 @@ pub use events::{BotJoin, BotLeave, BotTargetChange};
 pub use gear::CombatStyle;
 pub use navigation::Steer;
 pub use perception::{Relation, RelationFn, Senses, Targets};
-pub use skill::{Personality, Skill};
+pub use skill::{Personality, Skill, SkillLevel};
 
 use crate::body::Body;
 use crate::brain::Brain;
@@ -77,11 +84,14 @@ use crate::navigation::Pathing;
 use crate::perception::Memory;
 use log::{debug, warn};
 use scaffolding_core::entity::ai::Random;
+use scaffolding_core::entity::display::BlockDisplay;
+use scaffolding_core::entity::{EntityBehavior, EntityId};
 use scaffolding_core::event::{EntityDamage, EntityDeath, PlayerJoin, PlayerLeave, PlayerPreJoin, Priority, ServerTick};
 use scaffolding_core::network::local::{LocalConnectError, is_valid_name};
 use scaffolding_core::network::login::GameProfile;
 use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::plugin::Plugin;
+use scaffolding_core::ui::{NameTagVisibility, Team};
 use scaffolding_core::{EntityRef, GameContext, InstanceId, PlayerId, Skin, Vec3};
 use slotmap::{SlotMap, new_key_type};
 use std::collections::HashMap;
@@ -121,14 +131,18 @@ pub type SpectatorFn = Arc<dyn Fn(&GameContext, PlayerId) -> bool + Send + Sync>
 /// A function that makes a behavior for each new bot.
 pub type BehaviorFactory = Arc<dyn Fn() -> Box<dyn Behavior> + Send + Sync>;
 
-/// How to make a bot. All fields have defaults: a random name, a casual skill with small random
-/// changes, a random personality, and the default spawn point of the server.
+/// How to make a bot. All fields have defaults: a random name, the skill level of
+/// `BotsPlugin::skill_level` with small random changes, a random personality, the default spawn
+/// point of the server, and the visibility defaults of `BotsPlugin`.
 pub struct BotSpec {
 	/// The name. `None` gives a random name that no player has.
 	pub name: Option<String>,
 	pub skin: Option<Skin>,
-	/// The skill. `None` gives `Skill::casual` with random changes.
+	/// The exact skill. It comes before `skill_level`.
 	pub skill: Option<Skill>,
+	/// The skill level, with small random changes (`Skill::vary`). `None` (and no `skill`)
+	/// gives the level of `BotsPlugin::skill_level`.
+	pub skill_level: Option<SkillLevel>,
 	/// The personality. `None` gives a random personality.
 	pub personality: Option<Personality>,
 	pub targets: Targets,
@@ -144,6 +158,14 @@ pub struct BotSpec {
 	pub behaviors: Vec<Box<dyn Behavior>>,
 	/// The seed of the random numbers of the bot. `None` gives a new seed.
 	pub seed: Option<u64>,
+	/// If false, the tab list does not show the bot. `None` gives `BotsPlugin::listed`.
+	pub listed: Option<bool>,
+	/// If false, the bot sends no chat messages: no automatic messages, and `say` with text
+	/// that is not a command does nothing. `None` gives `BotsPlugin::chat`.
+	pub chat: Option<bool>,
+	/// If false, players do not see the name above the head of the bot. `None` gives
+	/// `BotsPlugin::name_tags`.
+	pub name_tag: Option<bool>,
 }
 
 impl Default for BotSpec {
@@ -152,6 +174,7 @@ impl Default for BotSpec {
 			name: None,
 			skin: None,
 			skill: None,
+			skill_level: None,
 			personality: None,
 			targets: Targets::default(),
 			order: Order::None,
@@ -160,6 +183,9 @@ impl Default for BotSpec {
 			tag: None,
 			behaviors: Vec::new(),
 			seed: None,
+			listed: None,
+			chat: None,
+			name_tag: None,
 		}
 	}
 }
@@ -179,8 +205,17 @@ impl BotSpec {
 		self
 	}
 
+	/// An exact skill, with no random changes.
 	pub fn skill(mut self, skill: Skill) -> Self {
 		self.skill = Some(skill);
+		self
+	}
+
+	/// A skill level from 0 (novice) to 1 (expert), as a `SkillLevel` or an `f32`. The bot gets
+	/// the skill of the level with small random changes.
+	pub fn skill_level(mut self, level: impl Into<SkillLevel>) -> Self {
+		self.skill = None;
+		self.skill_level = Some(level.into());
 		self
 	}
 
@@ -223,6 +258,24 @@ impl BotSpec {
 		self.seed = Some(seed);
 		self
 	}
+
+	/// Show the bot in the tab list (true) or not (false).
+	pub fn listed(mut self, listed: bool) -> Self {
+		self.listed = Some(listed);
+		self
+	}
+
+	/// Let the bot send chat messages (true) or not (false).
+	pub fn chat(mut self, chat: bool) -> Self {
+		self.chat = Some(chat);
+		self
+	}
+
+	/// Show the name above the head of the bot (true) or not (false).
+	pub fn name_tag(mut self, name_tag: bool) -> Self {
+		self.name_tag = Some(name_tag);
+		self
+	}
 }
 
 /// Why `spawn` did not make a bot.
@@ -261,6 +314,8 @@ pub struct BotInfo {
 	/// The player of the bot, after the join (the tick after `spawn`).
 	pub player: Option<PlayerId>,
 	pub skill: Skill,
+	/// The level of the skill. `None` if a plugin gave an exact `Skill`.
+	pub skill_level: Option<SkillLevel>,
 	pub personality: Personality,
 	pub targets: Targets,
 	pub order: Order,
@@ -269,6 +324,12 @@ pub struct BotInfo {
 	pub behavior: Option<String>,
 	/// The tick of `spawn`.
 	pub created: u64,
+	/// True if the tab list shows the bot.
+	pub listed: bool,
+	/// True if the bot can send chat messages.
+	pub chat: bool,
+	/// True if players see the name above the head of the bot.
+	pub name_tag: bool,
 }
 
 /// The state of a bot that the game loop changes in each tick.
@@ -294,6 +355,8 @@ struct Slot {
 	info: BotInfo,
 	/// `None` while the bot runs its tick (the mind is out of the registry).
 	mind: Option<Box<Mind>>,
+	/// The passenger that hides the name tag (see `sync_name_tag`).
+	tag_cover: Option<EntityId>,
 }
 
 /// The settings of `BotsPlugin`.
@@ -301,6 +364,10 @@ struct Slot {
 struct Config {
 	style: CombatStyle,
 	max_bots: usize,
+	skill_level: SkillLevel,
+	listed: bool,
+	chat: bool,
+	name_tags: bool,
 }
 
 /// The bots of the server: a resource.
@@ -328,6 +395,10 @@ impl Default for BotsPlugin {
 			config: Config {
 				style: CombatStyle::Modern,
 				max_bots: 200,
+				skill_level: SkillLevel::CASUAL,
+				listed: true,
+				chat: true,
+				name_tags: true,
 			},
 			commands: true,
 			relations: Vec::new(),
@@ -351,6 +422,32 @@ impl BotsPlugin {
 	/// The most bots at one time. The default is 200.
 	pub fn max_bots(mut self, max: usize) -> Self {
 		self.config.max_bots = max;
+		self
+	}
+
+	/// The skill level of the bots that have no skill in their `BotSpec`. The default is
+	/// `SkillLevel::CASUAL`.
+	pub fn skill_level(mut self, level: impl Into<SkillLevel>) -> Self {
+		self.config.skill_level = level.into();
+		self
+	}
+
+	/// Show the bots in the tab list, if their `BotSpec` does not say. The default is true.
+	pub fn listed(mut self, listed: bool) -> Self {
+		self.config.listed = listed;
+		self
+	}
+
+	/// Let the bots send chat messages, if their `BotSpec` does not say. The default is true.
+	pub fn chat(mut self, chat: bool) -> Self {
+		self.config.chat = chat;
+		self
+	}
+
+	/// Show the names above the heads of the bots, if their `BotSpec` does not say. The default
+	/// is true.
+	pub fn name_tags(mut self, name_tags: bool) -> Self {
+		self.config.name_tags = name_tags;
 		self
 	}
 
@@ -416,10 +513,11 @@ fn default_behaviors() -> Vec<Box<dyn Behavior>> {
 
 /// Make a bot. It joins in the next tick (`BotJoin` fires then).
 pub fn spawn(ctx: &mut GameContext, spec: BotSpec) -> Result<BotId, SpawnError> {
-	let (count, max, factories) = match ctx.resources.get::<Registry>() {
-		Some(r) => (r.bots.len(), r.config.max_bots, r.factories.clone()),
+	let (count, config, factories) = match ctx.resources.get::<Registry>() {
+		Some(r) => (r.bots.len(), r.config.clone(), r.factories.clone()),
 		None => return Err(SpawnError::NotEnabled),
 	};
+	let max = config.max_bots;
 	if count >= max {
 		return Err(SpawnError::TooManyBots);
 	}
@@ -441,7 +539,14 @@ pub fn spawn(ctx: &mut GameContext, spec: BotSpec) -> Result<BotId, SpawnError> 
 		profile.properties.push(skin.to_property());
 	}
 	let conn = ctx.connect_local(profile)?;
-	let skill = spec.skill.unwrap_or_else(|| Skill::casual().vary(&mut rng)).sanitized();
+	let (skill, skill_level) = match spec.skill {
+		Some(skill) => (skill, None),
+		None => {
+			let level = spec.skill_level.unwrap_or(config.skill_level);
+			(level.skill().vary(&mut rng), Some(level))
+		}
+	};
+	let skill = skill.sanitized();
 	let personality = spec.personality.unwrap_or_else(|| Personality::random(&mut rng)).sanitized();
 	let mut behaviors = default_behaviors();
 	behaviors.extend(factories.iter().map(|f| f()));
@@ -473,12 +578,16 @@ pub fn spawn(ctx: &mut GameContext, spec: BotSpec) -> Result<BotId, SpawnError> 
 		name: name.clone(),
 		player: None,
 		skill,
+		skill_level,
 		personality,
 		targets: spec.targets,
 		order: spec.order,
 		tag: spec.tag,
 		behavior: None,
 		created: ctx.tick,
+		listed: spec.listed.unwrap_or(config.listed),
+		chat: spec.chat.unwrap_or(config.chat),
+		name_tag: spec.name_tag.unwrap_or(config.name_tags),
 	};
 	let Some(registry) = ctx.resources.get_mut::<Registry>() else {
 		return Err(SpawnError::NotEnabled);
@@ -486,6 +595,7 @@ pub fn spawn(ctx: &mut GameContext, spec: BotSpec) -> Result<BotId, SpawnError> 
 	let id = registry.bots.insert(Slot {
 		info,
 		mind: Some(Box::new(mind)),
+		tag_cover: None,
 	});
 	registry.joining.insert(name.to_ascii_lowercase(), id);
 	debug!("Bot {name} connects");
@@ -502,6 +612,13 @@ pub fn remove(ctx: &mut GameContext, bot: BotId) -> bool {
 	registry.joining.retain(|_, id| *id != bot);
 	// Dropping the mind closes the connection: the player leaves in the next tick.
 	drop(slot.mind);
+	if let Some(cover) = slot.tag_cover {
+		ctx.remove_entity(cover);
+	}
+	let team = tag_team(&slot.info.name);
+	if ctx.teams.get(&team).is_some() {
+		ctx.teams.remove(&team);
+	}
 	ctx.fire(&mut BotLeave {
 		bot,
 		name: slot.info.name,
@@ -575,8 +692,58 @@ pub fn set_order(ctx: &mut GameContext, bot: BotId, order: Order) -> bool {
 	true
 }
 
+/// Give a bot an exact skill. Its `BotInfo::skill_level` is then `None`.
 pub fn set_skill(ctx: &mut GameContext, bot: BotId, skill: Skill) -> bool {
-	slot_mut(ctx, bot).map(|s| s.info.skill = skill.sanitized()).is_some()
+	slot_mut(ctx, bot)
+		.map(|s| {
+			s.info.skill = skill.sanitized();
+			s.info.skill_level = None;
+		})
+		.is_some()
+}
+
+/// Give a bot the skill of a level, with small random changes. Returns false if the bot does
+/// not exist.
+pub fn set_skill_level(ctx: &mut GameContext, bot: BotId, level: impl Into<SkillLevel>) -> bool {
+	let level = level.into();
+	let Some(slot) = slot_mut(ctx, bot) else { return false };
+	let skill = match slot.mind.as_mut() {
+		Some(mind) => level.skill().vary(&mut mind.rng),
+		None => level.skill().vary(&mut Random::from_counter()),
+	};
+	slot.info.skill = skill.sanitized();
+	slot.info.skill_level = Some(level);
+	true
+}
+
+/// The skill level of a bot. `None` if the bot does not exist or has an exact skill.
+pub fn skill_level(ctx: &GameContext, bot: BotId) -> Option<SkillLevel> {
+	info(ctx, bot)?.skill_level
+}
+
+/// Show a bot in the tab list or not. Returns false if the bot does not exist.
+pub fn set_listed(ctx: &mut GameContext, bot: BotId, listed: bool) -> bool {
+	let Some(slot) = slot_mut(ctx, bot) else { return false };
+	slot.info.listed = listed;
+	let player = slot.info.player;
+	if let Some(p) = player.and_then(|p| ctx.players.get_mut(p)) {
+		p.set_listed(listed);
+	}
+	true
+}
+
+/// Let a bot send chat messages or not. Messages that wait are dropped when the chat is off.
+/// Returns false if the bot does not exist.
+pub fn set_chat(ctx: &mut GameContext, bot: BotId, chat: bool) -> bool {
+	slot_mut(ctx, bot).map(|s| s.info.chat = chat).is_some()
+}
+
+/// Show the name above the head of a bot or not. Returns false if the bot does not exist.
+pub fn set_name_tag(ctx: &mut GameContext, bot: BotId, name_tag: bool) -> bool {
+	let Some(slot) = slot_mut(ctx, bot) else { return false };
+	slot.info.name_tag = name_tag;
+	sync_name_tag(ctx, bot);
+	true
 }
 
 pub fn set_personality(ctx: &mut GameContext, bot: BotId, personality: Personality) -> bool {
@@ -648,18 +815,33 @@ pub fn is_spectator(ctx: &GameContext, player: PlayerId) -> bool {
 }
 
 /// Make a bot say something in the chat (or run a command, with `/`) after the time that a
-/// player needs to type it.
+/// player needs to type it. Returns false if the bot does not exist, or if the message is not a
+/// command and the chat of the bot is off (`BotSpec::chat`).
 pub fn say(ctx: &mut GameContext, bot: BotId, message: impl Into<String>) -> bool {
 	let now = ctx.tick;
-	let Some(mind) = slot_mut(ctx, bot).and_then(|s| s.mind.as_mut()) else { return false };
-	mind.chatter.say_later(message.into(), now, &mut mind.rng);
+	let message = message.into();
+	let Some(slot) = slot_mut(ctx, bot) else { return false };
+	if !slot.info.chat && !is_command(&message) {
+		return false;
+	}
+	let Some(mind) = slot.mind.as_mut() else { return false };
+	mind.chatter.say_later(message, now, &mut mind.rng);
 	true
 }
 
-/// Let a bot react to a moment in the chat, with the chance of its chattiness.
+/// True if a chat line of a bot runs a command.
+fn is_command(message: &str) -> bool {
+	message.starts_with('/')
+}
+
+/// Let a bot react to a moment in the chat, with the chance of its chattiness. A bot with no
+/// chat (`BotSpec::chat`) says nothing. Returns false if the bot does not exist.
 pub fn react(ctx: &mut GameContext, bot: BotId, moment: Moment) -> bool {
 	let now = ctx.tick;
 	let Some(slot) = slot_mut(ctx, bot) else { return false };
+	if !slot.info.chat {
+		return true;
+	}
 	let chattiness = slot.info.personality.chattiness;
 	let Some(mind) = slot.mind.as_mut() else { return false };
 	mind.chatter.react(moment, chattiness, now, &mut mind.rng);
@@ -737,7 +919,12 @@ fn on_join(ctx: &mut GameContext, player: PlayerId) {
 	if let Some(mind) = slot.mind.as_mut() {
 		mind.body.player = Some(player);
 	}
+	let listed = slot.info.listed;
 	registry.by_player.insert(player, bot);
+	if let Some(p) = ctx.players.get_mut(player) {
+		p.set_listed(listed);
+	}
+	sync_name_tag(ctx, bot);
 	debug!("Bot {name} joined");
 	ctx.fire(&mut BotJoin {
 		bot,
@@ -796,6 +983,10 @@ fn tick(ctx: &mut GameContext) {
 	let ids = bots(ctx);
 	for id in ids {
 		tick_bot(ctx, id);
+		let hides = ctx.resources.get::<Registry>().and_then(|r| r.bots.get(id)).is_some_and(|s| !s.info.name_tag || s.tag_cover.is_some());
+		if hides {
+			sync_name_tag(ctx, id);
+		}
 	}
 	events::flush(ctx);
 }
@@ -927,11 +1118,93 @@ fn tick_bot(ctx: &mut GameContext, id: BotId) {
 	if let Some(message) = chatter.due(now) {
 		controls.chat.push(message);
 	}
+	if !info.chat {
+		// Also the messages of plugin behaviors. Commands do not show in the chat.
+		controls.chat.retain(|m| is_command(m));
+	}
 	body.act(ctx, controls, &info.skill, style, rng);
 	let behavior = brain.current_name();
 	put_back(ctx, id, mind);
 	if let Some(slot) = slot_mut(ctx, id) {
 		slot.info.behavior = behavior;
+	}
+}
+
+/// The team that hides the name tag of a bot that is in no other team.
+fn tag_team(name: &str) -> String {
+	format!("bot:{name}")
+}
+
+/// Hide or show the name tag of a bot, as its `BotInfo::name_tag` says.
+///
+/// Two things hide it. The client draws no name tag over a player that carries a passenger, so
+/// an invisible block display (air, with no hitbox) rides the bot. A respawn or a move to another
+/// instance takes passengers off, so this runs in each tick and puts a new one on. And while the
+/// bot is in no scoreboard team, it is in its own team with hidden name tags; a plugin that puts
+/// the bot in a team (a minigame team) takes it out of that team, and the passenger still hides
+/// the name.
+fn sync_name_tag(ctx: &mut GameContext, bot: BotId) {
+	let Some(slot) = ctx.resources.get::<Registry>().and_then(|r| r.bots.get(bot)) else { return };
+	let (hide, player, cover) = (!slot.info.name_tag, slot.info.player, slot.tag_cover);
+	let team = tag_team(&slot.info.name);
+	let name = slot.info.name.clone();
+	let Some(player) = player else { return };
+	if !hide {
+		if let Some(cover) = cover {
+			ctx.remove_entity(cover);
+			if let Some(slot) = slot_mut(ctx, bot) {
+				slot.tag_cover = None;
+			}
+		}
+		if ctx.teams.get(&team).is_some() {
+			ctx.teams.remove(&team);
+		}
+		return;
+	}
+	let Some((instance, position, dead)) = ctx.players.get(player).map(|p| (p.instance(), p.position, p.is_dead())) else {
+		return;
+	};
+	if ctx.teams.team_of(&name).is_none() {
+		ctx.teams.add(team.clone(), Team::new().name_tags(NameTagVisibility::Never));
+		ctx.teams.add_member(&team, name);
+	}
+	let rides = cover.and_then(|c| ctx.entities.get(c)).is_some_and(|e| e.vehicle() == Some(EntityRef::Player(player)));
+	if rides || dead {
+		return;
+	}
+	if let Some(old) = cover {
+		ctx.remove_entity(old);
+	}
+	let entity = BlockDisplay::new(0).entity(position).with_behavior(TagCover(player));
+	let new = ctx.spawn_entity(instance, entity).filter(|id| {
+		let mounted = ctx.mount(player, *id);
+		if !mounted {
+			ctx.remove_entity(*id);
+		}
+		mounted
+	});
+	if let Some(slot) = slot_mut(ctx, bot) {
+		slot.tag_cover = new;
+	}
+}
+
+/// The behavior of the passenger that hides the name tag of a bot: it stays at the position of
+/// the bot (the core moves the passengers of entities, not of players), and it goes away when it
+/// no longer rides the bot.
+struct TagCover(PlayerId);
+
+impl EntityBehavior for TagCover {
+	fn tick(&mut self, ctx: &mut GameContext, entity: EntityId) {
+		let rides = ctx.entities.get(entity).and_then(|e| e.vehicle()) == Some(EntityRef::Player(self.0));
+		let Some(position) = ctx.players.get(self.0).filter(|_| rides).map(|p| p.position) else {
+			ctx.remove_entity(entity);
+			return;
+		};
+		if let Some(e) = ctx.entities.get_mut(entity)
+			&& e.position() != position
+		{
+			e.set_position(position);
+		}
 	}
 }
 

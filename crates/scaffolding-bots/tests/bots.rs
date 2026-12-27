@@ -1,9 +1,9 @@
 //! Bots on a test server: they join as players, walk, fight with the vanilla PvP rules, die and
 //! respawn.
 
-use scaffolding_bots::{BotSpec, BotsPlugin, Order, Skill, Targets};
+use scaffolding_bots::{BotSpec, BotsPlugin, Moment, Order, Personality, Skill, SkillLevel, Targets};
 use scaffolding_core::entity::damage::DamageSource;
-use scaffolding_core::event::{EntityDamage, EntityDeath, PlayerAttackEntity, PlayerPreJoin};
+use scaffolding_core::event::{EntityDamage, EntityDeath, PlayerAttackEntity, PlayerChat, PlayerPreJoin};
 use scaffolding_core::instance::dimension::DimensionType;
 use scaffolding_core::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding_core::inventory::slot;
@@ -12,6 +12,7 @@ use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::plugin::Plugin;
 use scaffolding_core::sandstone::protocol::game::world::block_states::STONE;
 use scaffolding_core::testing;
+use scaffolding_core::ui::Team;
 use scaffolding_core::{ChunkPos, EntityRef, GameContext, Instance, InstanceId, PlayerId, Vec3};
 use scaffolding_vanilla::PvpPlugin;
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,10 @@ use std::sync::{Arc, Mutex};
 const FLOOR: f64 = -60.0;
 
 fn server() -> (GameContext, InstanceId) {
+	server_with(BotsPlugin::new())
+}
+
+fn server_with(mut plugin: BotsPlugin) -> (GameContext, InstanceId) {
 	let mut ctx = testing::context();
 	let dim = DimensionType::OVERWORLD;
 	let mut instance = Instance::new(dim, FlatGenerator::new(&dim, &[FlatLayer::new(STONE, 4)], "minecraft:plains"));
@@ -34,7 +39,7 @@ fn server() -> (GameContext, InstanceId) {
 		e.position = Some(Vec3::new(0.5, FLOOR, 0.5));
 		e.game_mode = GameMode::Survival;
 	});
-	BotsPlugin::new().on_enable(&mut ctx);
+	plugin.on_enable(&mut ctx);
 	(ctx, instance)
 }
 
@@ -197,7 +202,10 @@ fn a_bot_with_an_attack_order_hunts_its_target() {
 		}
 	});
 	// A peaceful bot fights only on the order.
-	let spec = BotSpec::new().targets(Targets::peaceful()).spawn(instance, Vec3::new(12.5, FLOOR, 0.5)).order(Order::Attack(EntityRef::Player(human)));
+	let spec = BotSpec::new()
+		.targets(Targets::peaceful())
+		.spawn(instance, Vec3::new(12.5, FLOOR, 0.5))
+		.order(Order::Attack(EntityRef::Player(human)));
 	let bot = scaffolding_bots::spawn(&mut ctx, spec).unwrap();
 	run(&mut ctx, 20);
 	assert_eq!(scaffolding_bots::target_of(&ctx, bot), Some(EntityRef::Player(human)));
@@ -222,4 +230,124 @@ fn removed_and_kicked_bots_leave() {
 	// Names are unique.
 	scaffolding_bots::spawn(&mut ctx, BotSpec::new().name("Twin")).unwrap();
 	assert!(scaffolding_bots::spawn(&mut ctx, BotSpec::new().name("twin")).is_err());
+}
+
+/// The block display that rides a player and hides its name tag, if there is one.
+fn tag_cover(ctx: &GameContext, player: PlayerId) -> Option<EntityRef> {
+	ctx.players.get(player)?.passengers().iter().copied().find(|p| match p {
+		EntityRef::Entity(id) => ctx.entities.get(*id).is_some_and(|e| e.entity_type().name() == "minecraft:block_display"),
+		EntityRef::Player(_) => false,
+	})
+}
+
+#[test]
+fn a_hidden_bot_is_not_in_the_tab_list_does_not_chat_and_has_no_name_tag() {
+	let (mut ctx, instance) = server();
+	let chats = Arc::new(Mutex::new(Vec::new()));
+	let c = chats.clone();
+	ctx.events.on(move |_, e: &mut PlayerChat| c.lock().unwrap().push(e.player));
+	let chatty = Personality {
+		chattiness: 1.0,
+		..Personality::default()
+	};
+	let spawn = |name: &str, x: f64| {
+		BotSpec::new()
+			.name(name)
+			.personality(chatty.clone())
+			.targets(Targets::peaceful())
+			.spawn(instance, Vec3::new(x, FLOOR, 0.5))
+	};
+	let ghost = scaffolding_bots::spawn(&mut ctx, spawn("Ghost", 0.5).listed(false).chat(false).name_tag(false)).unwrap();
+	let normal = scaffolding_bots::spawn(&mut ctx, spawn("Normal", 4.5)).unwrap();
+	run(&mut ctx, 3);
+	let (gp, np) = (scaffolding_bots::player_of(&ctx, ghost).unwrap(), scaffolding_bots::player_of(&ctx, normal).unwrap());
+	let info = scaffolding_bots::info(&ctx, ghost).unwrap();
+	assert!(!info.listed && !info.chat && !info.name_tag);
+
+	// The tab list.
+	assert!(!ctx.players.get(gp).unwrap().is_listed());
+	assert!(ctx.players.get(np).unwrap().is_listed());
+
+	// The name tag: a passenger, and a team with hidden name tags.
+	assert!(tag_cover(&ctx, gp).is_some(), "a block display rides the hidden bot");
+	assert!(tag_cover(&ctx, np).is_none());
+	assert_eq!(ctx.teams.team_of("Ghost"), Some("bot:Ghost"));
+	assert_eq!(ctx.teams.team_of("Normal"), None);
+
+	// The chat: no messages, but commands still run.
+	assert!(!scaffolding_bots::say(&mut ctx, ghost, "hello"));
+	assert!(scaffolding_bots::say(&mut ctx, ghost, "/help"));
+	assert!(scaffolding_bots::say(&mut ctx, normal, "hello"));
+	for _ in 0..3 {
+		scaffolding_bots::react(&mut ctx, ghost, Moment::Won);
+		run(&mut ctx, 250);
+	}
+	let chats = chats.lock().unwrap().clone();
+	assert!(chats.contains(&np), "the normal bot talks");
+	assert!(!chats.contains(&gp), "the hidden bot does not talk");
+
+	// A respawn takes the passenger off: a new one comes.
+	ctx.kill(gp, DamageSource::generic_kill());
+	run(&mut ctx, 140);
+	assert!(!ctx.players.get(gp).unwrap().is_dead(), "the bot respawned");
+	assert!(tag_cover(&ctx, gp).is_some(), "the passenger is back after the respawn");
+
+	// A plugin puts the bot in its team: the passenger still hides the name.
+	ctx.teams.add("red", Team::new());
+	ctx.teams.add_member("red", "Ghost");
+	run(&mut ctx, 2);
+	assert_eq!(ctx.teams.team_of("Ghost"), Some("red"));
+	assert!(tag_cover(&ctx, gp).is_some());
+	ctx.teams.remove_member("Ghost");
+
+	// Show it all again.
+	scaffolding_bots::set_listed(&mut ctx, ghost, true);
+	scaffolding_bots::set_name_tag(&mut ctx, ghost, true);
+	run(&mut ctx, 2);
+	assert!(ctx.players.get(gp).unwrap().is_listed());
+	assert!(tag_cover(&ctx, gp).is_none());
+	assert!(ctx.teams.get("bot:Ghost").is_none());
+	assert!(!ctx.entities.iter().any(|(_, e)| e.entity_type().name() == "minecraft:block_display"), "the passenger is gone");
+
+	// A removed bot leaves nothing behind.
+	scaffolding_bots::set_name_tag(&mut ctx, ghost, false);
+	run(&mut ctx, 1);
+	assert!(tag_cover(&ctx, gp).is_some());
+	scaffolding_bots::remove(&mut ctx, ghost);
+	run(&mut ctx, 2);
+	assert!(ctx.teams.get("bot:Ghost").is_none());
+	assert!(!ctx.entities.iter().any(|(_, e)| e.entity_type().name() == "minecraft:block_display"));
+}
+
+#[test]
+fn the_plugin_sets_the_defaults_of_the_bots() {
+	let (mut ctx, _) = server_with(BotsPlugin::new().skill_level(SkillLevel::EXPERT).listed(false).chat(false).name_tags(false));
+	let bot = scaffolding_bots::spawn(&mut ctx, BotSpec::new()).unwrap();
+	let shown = scaffolding_bots::spawn(&mut ctx, BotSpec::new().listed(true).chat(true).name_tag(true).skill_level(0.0)).unwrap();
+	run(&mut ctx, 3);
+	let info = scaffolding_bots::info(&ctx, bot).unwrap();
+	assert_eq!(info.skill_level, Some(SkillLevel::EXPERT));
+	assert!(info.skill.reaction_ticks <= Skill::expert().reaction_ticks + 1);
+	assert!(!info.listed && !info.chat && !info.name_tag);
+	let info = scaffolding_bots::info(&ctx, shown).unwrap();
+	assert_eq!(info.skill_level, Some(SkillLevel::NOVICE));
+	assert!(info.listed && info.chat && info.name_tag);
+	let player = scaffolding_bots::player_of(&ctx, bot).unwrap();
+	assert!(!ctx.players.get(player).unwrap().is_listed());
+}
+
+#[test]
+fn the_skill_level_of_a_bot_changes() {
+	let (mut ctx, _) = server();
+	let bot = scaffolding_bots::spawn(&mut ctx, BotSpec::new()).unwrap();
+	// The default level is casual.
+	assert_eq!(scaffolding_bots::skill_level(&ctx, bot), Some(SkillLevel::CASUAL));
+	assert!(scaffolding_bots::set_skill_level(&mut ctx, bot, SkillLevel::NOVICE));
+	assert_eq!(scaffolding_bots::skill_level(&ctx, bot), Some(SkillLevel::NOVICE));
+	let novice = scaffolding_bots::info(&ctx, bot).unwrap().skill.clone();
+	assert!(novice.aim_error > Skill::casual().aim_error, "a novice aims worse than a casual player");
+	// An exact skill has no level.
+	scaffolding_bots::set_skill(&mut ctx, bot, Skill::expert());
+	assert_eq!(scaffolding_bots::skill_level(&ctx, bot), None);
+	assert_eq!(scaffolding_bots::info(&ctx, bot).unwrap().skill, Skill::expert());
 }

@@ -13,7 +13,10 @@
 //! - `/bot add [count] [skill]`, `/bot remove <bot|all>`, `/bot list`, `/bot info <bot>`: add,
 //!   remove and look at bots.
 //! - `/bot follow|come|stay|free <bot|all>`, `/bot attack <bot|all> <player>`: give orders.
-//! - `/bot targets <bot|all> everyone|monsters|players|peaceful`, `/bot skill <bot|all> <level>`.
+//! - `/bot targets <bot|all> everyone|monsters|players|peaceful`, `/bot skill <bot|all> <skill>`
+//!   (`novice`, `casual`, `skilled`, `expert` or a level from 0 to 1).
+//! - `/bot hide|show <bot|all> [tab|chat|nametag]`: hide or show the bot in the tab list, its chat
+//!   messages, or the name above its head (all three with no part).
 //! - `/bot say <bot> <message>`: the bot types the message.
 
 use scaffolding::bots::{self, BotJoin, BotSpec, BotsPlugin, Order, Skill, Targets};

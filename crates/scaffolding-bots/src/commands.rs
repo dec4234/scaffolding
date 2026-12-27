@@ -1,18 +1,20 @@
 //! The `/bot` command (permission `scaffolding.command.bot`, level 2):
 //!
 //! - `/bot add [count]`, `/bot add <count> <skill>`: add bots at the position of the sender, with
-//!   random names (skill from 0 to 1).
+//!   random names (skill: `novice`, `casual`, `skilled`, `expert` or a level from 0 to 1).
 //! - `/bot spawn <name>`: add a bot with a name.
 //! - `/bot remove <bot|all>`
 //! - `/bot list`, `/bot info <bot>`
 //! - `/bot follow <bot|all>`, `/bot come <bot|all>`, `/bot stay <bot|all>`, `/bot free <bot|all>`
 //! - `/bot attack <bot|all> <player>`
 //! - `/bot targets <bot|all> everyone|monsters|players|peaceful`
-//! - `/bot skill <bot|all> <level>`
+//! - `/bot skill <bot|all> <skill>`
+//! - `/bot hide <bot|all> [tab|chat|nametag]`, `/bot show <bot|all> [tab|chat|nametag]`: hide or
+//!   show the bot in the tab list, its chat messages, or its name tag (all three with no part).
 //! - `/bot say <bot> <message>`
 
 use crate::perception::Targets;
-use crate::skill::Skill;
+use crate::skill::SkillLevel;
 use crate::{BotId, BotSpec, Order};
 use scaffolding_core::command::{ArgumentType, CommandContext, CommandResult, argument, literal};
 use scaffolding_core::{EntityRef, GameContext, TextColor, TextComponent};
@@ -45,6 +47,47 @@ fn bot_argument() -> scaffolding_core::command::CommandNode {
 	argument("bot", ArgumentType::Word).suggests(|ctx, _, _| bot_names(ctx))
 }
 
+/// A skill level argument: a preset name or a number from 0 to 1.
+fn skill_argument(name: &str) -> scaffolding_core::command::CommandNode {
+	argument(name, ArgumentType::Word).suggests(|_, _, _| ["novice", "casual", "skilled", "expert", "0.5"].map(String::from).to_vec())
+}
+
+/// The skill level of an argument, if the command has it.
+fn skill_level(cmd: &CommandContext, name: &str) -> Result<Option<SkillLevel>, String> {
+	match cmd.args.string(name) {
+		Some(text) => SkillLevel::parse(text)
+			.map(Some)
+			.ok_or_else(|| format!("{text} is not a skill: use novice, casual, skilled, expert or a level from 0 to 1")),
+		None => Ok(None),
+	}
+}
+
+/// The parts of a bot that `/bot hide` and `/bot show` change.
+#[derive(Clone, Copy)]
+enum Part {
+	Tab,
+	Chat,
+	NameTag,
+}
+
+fn visibility_command(name: &str, show: bool) -> scaffolding_core::command::CommandNode {
+	literal(name).then(
+		bot_argument().executes(move |ctx, cmd| visibility(ctx, cmd, show, &[Part::Tab, Part::Chat, Part::NameTag])).then(
+			argument("part", ArgumentType::Word)
+				.suggests(|_, _, _| ["tab", "chat", "nametag"].map(String::from).to_vec())
+				.executes(move |ctx, cmd| {
+					let part = match cmd.args.string("part").unwrap_or_default() {
+						"tab" => Part::Tab,
+						"chat" => Part::Chat,
+						"nametag" => Part::NameTag,
+						_ => return Err("Use tab, chat or nametag".into()),
+					};
+					visibility(ctx, cmd, show, &[part])
+				}),
+		),
+	)
+}
+
 pub(crate) fn register(ctx: &mut GameContext) {
 	ctx.commands.register(
 		literal("bot")
@@ -59,16 +102,7 @@ pub(crate) fn register(ctx: &mut GameContext) {
 						},
 					)
 					.executes(|ctx, cmd| add(ctx, cmd, cmd.args.integer("count").unwrap_or(1)))
-					.then(
-						argument(
-							"skill",
-							ArgumentType::Float {
-								min: Some(0.0),
-								max: Some(1.0),
-							},
-						)
-						.executes(|ctx, cmd| add(ctx, cmd, cmd.args.integer("count").unwrap_or(1))),
-					),
+					.then(skill_argument("skill").executes(|ctx, cmd| add(ctx, cmd, cmd.args.integer("count").unwrap_or(1)))),
 				),
 			)
 			.then(literal("spawn").then(argument("name", ArgumentType::Word).executes(spawn_named)))
@@ -99,27 +133,16 @@ pub(crate) fn register(ctx: &mut GameContext) {
 					),
 				),
 			)
-			.then(
-				literal("skill").then(
-					bot_argument().then(
-						argument(
-							"level",
-							ArgumentType::Float {
-								min: Some(0.0),
-								max: Some(1.0),
-							},
-						)
-						.executes(skill),
-					),
-				),
-			)
+			.then(literal("skill").then(bot_argument().then(skill_argument("level").executes(skill))))
+			.then(visibility_command("hide", false))
+			.then(visibility_command("show", true))
 			.then(literal("say").then(bot_argument().then(argument("message", ArgumentType::Greedy).executes(say)))),
 	);
 }
 
 fn add(ctx: &mut GameContext, cmd: &CommandContext, count: i32) -> CommandResult {
 	let spawn = cmd.sender.player().and_then(|p| ctx.players.get(p)).map(|p| (p.instance(), p.position));
-	let level = cmd.args.float("skill");
+	let level = skill_level(cmd, "skill")?;
 	let mut names = Vec::new();
 	for _ in 0..count.clamp(1, MAX_ADD) {
 		let mut spec = BotSpec::new();
@@ -127,8 +150,7 @@ fn add(ctx: &mut GameContext, cmd: &CommandContext, count: i32) -> CommandResult
 			spec = spec.spawn(instance, position);
 		}
 		if let Some(level) = level {
-			let mut rng = scaffolding_core::entity::ai::Random::from_counter();
-			spec = spec.skill(Skill::level(level as f32).vary(&mut rng));
+			spec = spec.skill_level(level);
 		}
 		match crate::spawn(ctx, spec) {
 			Ok(id) => names.extend(crate::info(ctx, id).map(|i| i.name.clone())),
@@ -191,8 +213,18 @@ fn info(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
 				.get(e)
 				.map_or("an entity".to_string(), |e| e.entity_type().name().trim_start_matches("minecraft:").to_string()),
 		});
+		let level = info.skill_level.map_or("custom".to_string(), |l| l.to_string());
+		let hidden: Vec<&str> = [(!info.listed, "tab"), (!info.chat, "chat"), (!info.name_tag, "name tag")]
+			.into_iter()
+			.filter_map(|(hidden, part)| hidden.then_some(part))
+			.collect();
+		let hidden = if hidden.is_empty() {
+			"nothing".to_string()
+		} else {
+			hidden.join(", ")
+		};
 		let text = format!(
-			"{}: doing {}, health {health}, target {target}, order {:?}, reaction {} ticks, aim error {:.1}, ping {} ms",
+			"{}: doing {}, health {health}, target {target}, order {:?}, skill {level}, reaction {} ticks, aim error {:.1}, ping {} ms, hidden: {hidden}",
 			info.name,
 			info.behavior.as_deref().unwrap_or("nothing"),
 			info.order,
@@ -236,13 +268,32 @@ fn targets(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
 }
 
 fn skill(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
-	let level = cmd.args.float("level").ok_or("Specify a level from 0 to 1")? as f32;
+	let level = skill_level(cmd, "level")?.ok_or("Specify a skill")?;
 	let ids = selected(ctx, cmd)?;
-	let mut rng = scaffolding_core::entity::ai::Random::from_counter();
 	for id in &ids {
-		crate::set_skill(ctx, *id, Skill::level(level).vary(&mut rng));
+		crate::set_skill_level(ctx, *id, level);
 	}
-	cmd.reply(ctx, TextComponent::new(format!("Changed the skill of {} bot(s)", ids.len())).color(TextColor::Green));
+	cmd.reply(ctx, TextComponent::new(format!("Changed the skill of {} bot(s) to {level}", ids.len())).color(TextColor::Green));
+	Ok(())
+}
+
+fn visibility(ctx: &mut GameContext, cmd: &CommandContext, show: bool, parts: &[Part]) -> CommandResult {
+	let ids = selected(ctx, cmd)?;
+	for id in &ids {
+		for part in parts {
+			match part {
+				Part::Tab => crate::set_listed(ctx, *id, show),
+				Part::Chat => crate::set_chat(ctx, *id, show),
+				Part::NameTag => crate::set_name_tag(ctx, *id, show),
+			};
+		}
+	}
+	let verb = if show {
+		"Showed"
+	} else {
+		"Hid"
+	};
+	cmd.reply(ctx, TextComponent::new(format!("{verb} {} bot(s)", ids.len())).color(TextColor::Green));
 	Ok(())
 }
 
