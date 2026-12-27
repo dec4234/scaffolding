@@ -226,3 +226,58 @@ fn attacks_wear_the_weapon_and_damage_wears_the_armor() {
 	// An axe takes 2.
 	assert_eq!(crate::durability::attack_cost(&ItemStack::of("stone_axe").unwrap()), 2);
 }
+
+#[test]
+fn a_sword_blocks_half_the_damage_from_all_sides_and_a_shield_still_works() {
+	let mut ctx = testing::context();
+	let dimension = DimensionType::OVERWORLD;
+	let mut world = Instance::new(dimension, FlatGenerator::new(&dimension, &[FlatLayer::new(STONE, 4)], "minecraft:plains"));
+	world.load_chunk(ChunkPos::new(0, 0));
+	let instance = ctx.instances.add(world);
+	let (attacker, _) = testing::add_player(&mut ctx, "Attacker", instance, Vec3::new(0.5, -60.0, 2.5), GameMode::Survival);
+	let (victim, _) = testing::add_player(&mut ctx, "Victim", instance, Vec3::new(0.5, -60.0, 0.5), GameMode::Survival);
+	PvpPlugin {
+		style: CombatStyle::Legacy,
+		sword_blocking: true,
+		..PvpPlugin::default()
+	}
+	.on_enable(&mut ctx);
+	ctx.players.get_mut(victim).unwrap().inventory_mut().set(36, ItemStack::of("diamond_sword").unwrap());
+	testing::tick(&mut ctx);
+	let sword = ctx.players.get(victim).unwrap().inventory().get(36).cloned().unwrap();
+	assert_eq!(sword.component(37), Some(&sword_block::component()), "the held sword gets the block component");
+
+	testing::receive(&mut ctx, victim, Packet::UseItem(UseItemPacket::new(UseItemHand::MainHand, VarInt(1), 0.0, 0.0)));
+	assert_eq!(ctx.players.get(victim).unwrap().active_hand(), Some(Hand::Main));
+	// The victim looks away from the attacker: a sword block has no direction and no delay.
+	ctx.players.get_mut(victim).unwrap().yaw = 180.0;
+	let source = DamageSource::entity(DamageType::PLAYER_ATTACK, attacker);
+	assert_eq!(ctx.damage(victim, 7.0, source.clone()), Some(4.0), "(1 + 7) / 2");
+	assert_eq!(ctx.damage(victim, 0.5, source.clone()), Some(0.5), "never more than the damage");
+	ctx.health_mut(victim).unwrap().set(20.0);
+	assert_eq!(ctx.damage(victim, 4.0, DamageSource::new(DamageType::FALL)), Some(4.0), "fall damage is not blocked");
+
+	// A shield in the off hand: the sword does not block, and the shield blocks as in vanilla.
+	ctx.stop_using_item(victim);
+	ctx.players.get_mut(victim).unwrap().inventory_mut().set(45, ItemStack::of("shield").unwrap());
+	testing::tick(&mut ctx);
+	let sword = ctx.players.get(victim).unwrap().inventory().get(36).cloned().unwrap();
+	assert!(sword.component(37).is_none(), "the shield takes the right click");
+	testing::receive(&mut ctx, victim, Packet::UseItem(UseItemPacket::new(UseItemHand::MainHand, VarInt(2), 0.0, 0.0)));
+	assert!(!ctx.players.get(victim).unwrap().is_using_item());
+	testing::receive(&mut ctx, victim, Packet::UseItem(UseItemPacket::new(UseItemHand::OffHand, VarInt(3), 180.0, 0.0)));
+	assert_eq!(ctx.players.get(victim).unwrap().active_hand(), Some(Hand::Off));
+	ctx.players.get_mut(victim).unwrap().yaw = 0.0;
+	ctx.tick += 5;
+	assert_eq!(ctx.damage(victim, 7.0, source), None, "the shield blocks a front hit");
+}
+
+#[test]
+fn without_sword_blocking_a_sword_has_no_use() {
+	let (mut ctx, _, _, victim) = duel(CombatStyle::Legacy);
+	ctx.players.get_mut(victim).unwrap().inventory_mut().set(36, ItemStack::of("diamond_sword").unwrap());
+	testing::tick(&mut ctx);
+	assert!(ctx.players.get(victim).unwrap().inventory().get(36).unwrap().component(37).is_none());
+	testing::receive(&mut ctx, victim, Packet::UseItem(UseItemPacket::new(UseItemHand::MainHand, VarInt(1), 0.0, 0.0)));
+	assert!(!ctx.players.get(victim).unwrap().is_using_item());
+}

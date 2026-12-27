@@ -2,11 +2,15 @@
 //! cooldown and effect ticking. Select `CombatStyle::Legacy` for fast attacks and legacy
 //! knockback.
 //!
+//! Set `PvpPlugin::sword_blocking` for 1.8 sword blocking (see `sword_block`). Shields still
+//! work.
+//!
 //! Melee attacks use the vanilla server reach rule (the interaction range plus 3 blocks). Add
 //! `checks::CombatChecksPlugin` for stricter reach and attack rate checks.
 pub mod checks;
 mod gear;
 pub(crate) mod projectile;
+pub mod sword_block;
 
 use crate::effects::{self, Effect, EffectType};
 use scaffolding_core::entity::Animation;
@@ -29,6 +33,9 @@ pub enum CombatStyle {
 pub struct PvpPlugin {
 	pub style: CombatStyle,
 	pub friendly_fire: bool,
+	/// 1.8 sword blocking: a right click with a sword blocks about half of the damage. A shield in
+	/// the off hand still blocks as in vanilla. See `sword_block`.
+	pub sword_blocking: bool,
 }
 
 /// Assign the same team to players to suppress their damage when friendly fire is disabled.
@@ -67,6 +74,9 @@ impl Plugin for PvpPlugin {
 				e.cancel();
 				return;
 			}
+			if rules.sword_blocking {
+				sword_block::reduce_damage(ctx, e);
+			}
 			block_with_shield(ctx, e);
 		});
 		ctx.events.listen::<EntityDamage>().ignore_cancelled().handle(|ctx, e| {
@@ -76,8 +86,10 @@ impl Plugin for PvpPlugin {
 			}
 			gear::reduce_damage(ctx, e);
 		});
-		ctx.events.listen::<ItemUse>().priority(Priority::MONITOR).ignore_cancelled().handle(|ctx, e| {
-			if e.item.name() == "minecraft:shield" && ctx.players.get(e.player).is_some_and(|p| p.get::<CombatState>().is_none_or(|s| s.shield_disabled_until <= ctx.tick)) {
+		ctx.events.listen::<ItemUse>().priority(Priority::MONITOR).ignore_cancelled().handle(move |ctx, e| {
+			if rules.sword_blocking && e.hand == Hand::Main && ctx.players.get(e.player).is_some_and(sword_block::can_block) {
+				ctx.start_using_item(e.player, Hand::Main);
+			} else if e.item.name() == "minecraft:shield" && ctx.players.get(e.player).is_some_and(|p| p.get::<CombatState>().is_none_or(|s| s.shield_disabled_until <= ctx.tick)) {
 				ctx.start_using_item(e.player, e.hand);
 			}
 		});
@@ -89,9 +101,12 @@ impl Plugin for PvpPlugin {
 			}
 			sync_attack_speed(ctx, e.player, rules.style);
 		});
-		ctx.events.on(|ctx, _: &mut ServerTick| {
+		ctx.events.on(move |ctx, _: &mut ServerTick| {
 			for (_, p) in ctx.players.iter_mut() {
-				let weapon = p.item_in_hand(Hand::Main).map(|item| item.copy_with_count(1));
+				if rules.sword_blocking {
+					sword_block::sync_held_sword(p);
+				}
+				let weapon = sword_block::weapon_key(p.item_in_hand(Hand::Main));
 				let state = p.attachments_mut().get_or_insert_with(CombatState::default);
 				if state.last_weapon != weapon {
 					state.last_weapon = weapon;
@@ -135,7 +150,7 @@ fn attack(ctx: &mut GameContext, player: PlayerId, instance: InstanceId, target:
 	let effect_factor = (1.0 + 0.1 * level(EffectType::HASTE)) * (1.0 - 0.1 * level(EffectType::MINING_FATIGUE));
 	let Some(p) = ctx.players.get_mut(player) else { return };
 	let item = p.item_in_hand(Hand::Main).cloned();
-	let weapon = item.as_ref().map(|item| item.copy_with_count(1));
+	let weapon = sword_block::weapon_key(item.as_ref());
 	let state = p.attachments_mut().get_or_insert_with(CombatState::default);
 	let elapsed = if state.last_weapon == weapon {
 		state.last_attack.map_or(u64::MAX, |last| ctx.tick.saturating_sub(last))
