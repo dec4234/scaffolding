@@ -37,6 +37,7 @@ Add `scaffolding` to your server. The engine is always on. Turn on other parts w
 | `skins` | `scaffolding::skins`: skins for players and NPCs. |
 | `daylight` | `scaffolding::daylight`: a daylight cycle with a day length and a night length that you set. |
 | `pictures` | `scaffolding::pictures`: `/picture`, maps with custom images and images from URLs. |
+| `worldedit` | `scaffolding::worldedit`: in-game world editing with the WorldEdit commands (selections, patterns, undo, clipboards, schematics, brushes). |
 | `vanilla` | `scaffolding::vanilla`: the vanilla folder layout, Anvil storage, player data, and survival. |
 | `world-generation` | Vanilla terrain, biomes, features, structures, and `/locate`. |
 | `mobs` | Vanilla mobs, their AI and spawning. |

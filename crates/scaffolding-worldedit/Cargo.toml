@@ -1,0 +1,16 @@
+[package]
+name = "scaffolding-worldedit"
+description = "In-game world editing for Scaffolding: selections, patterns, masks, clipboards, schematics, brushes and history, with the commands of WorldEdit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+log.workspace = true
+uuid.workspace = true
+flate2.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+scaffolding-core = { workspace = true, features = ["testing"] }

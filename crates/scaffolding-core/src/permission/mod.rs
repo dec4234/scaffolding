@@ -52,6 +52,7 @@
 //! | `scaffolding.command.skin` | 0 | skins (`SkinsPlugin::permission_levels`) |
 //! | `scaffolding.command.skin.others` | 2 | skins (`SkinsPlugin::permission_levels`) |
 //! | `scaffolding.command.debugscoreboard` | 0 | debug |
+//! | `worldedit.*` (see the crate docs of `scaffolding-worldedit`) | 2 | worldedit |
 //!
 //! A child node needs its parent too: `scaffolding.command.picture.url` is only for players that
 //! can use `/picture`. Use `scaffolding.command.*` to give all commands.

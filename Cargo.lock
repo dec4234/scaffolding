@@ -1911,6 +1911,7 @@ dependencies = [
  "scaffolding-spectator",
  "scaffolding-storage",
  "scaffolding-vanilla",
+ "scaffolding-worldedit",
  "simple_logger",
  "tokio",
 ]
@@ -2101,6 +2102,17 @@ dependencies = [
  "tokio",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "scaffolding-worldedit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "log",
+ "scaffolding-core",
+ "uuid",
 ]
 
 [[package]]

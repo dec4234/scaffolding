@@ -24,6 +24,7 @@ cargo run --release --features full --example vanilla
 | [vanilla](vanilla.rs) | Open a vanilla-style world with persistent data and vanilla commands. Operators can use `/pregen <radius>` to persist a square of chunks. |
 | [server_plugins](server_plugins.rs) | Add administration commands and player and NPC skins. |
 | [world_generation](world_generation.rs) | Explore the vanilla Overworld (terrain, caves, ores, snow and ice, and the world spawn), a flat Nether, and the End with its features from one world seed. |
+| [worldedit](worldedit.rs) | Build in a flat creative world with the WorldEdit commands: wand selections, `//set`, `//undo`, clipboards, schematics, shapes and brushes. |
 | [wild](wild.rs) | Try features that vanilla does not have in a superflat world, such as `/picture` for maps with custom images and images from URLs. |
 | [player_ui](player_ui.rs) | Show a sidebar, a boss bar countdown, titles, the tab list, teams, sounds, particles, holograms and a dialog form. |
 | [replays](replays.rs) | Record a player's packets in an arena with `/record`, then watch the recording again in spectator mode with `/replay <name> [speed]`. |

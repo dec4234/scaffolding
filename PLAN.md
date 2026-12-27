@@ -33,6 +33,12 @@
 
 ## Completed milestones
 
+### WorldEdit
+- `scaffolding-worldedit` (the `worldedit` feature): `WorldEditPlugin` with the WorldEdit commands in the same groups and with the same names (`//set`, `//replace`, `//copy`, `//paste`, `//schem` and the others; see the crate docs). Each player has a session (selection, clipboard, history, limit, global mask, brushes) that stays for 10 minutes after the player leaves.
+- Patterns with weights (`50%stone,50%dirt`, block states, `hand`) and masks (`#existing`, `#solid`, `!`, properties). The arguments are one greedy argument per command with suggestions for blocks, directions and flags.
+- An edit session records each change (with block entities) for `//undo` and `//redo`, and stops at the block change limit. `//rotate` and `//flip` change `facing`, `axis`, `rotation`, side connections, rail shapes, `half`, `hinge` and slab types. `//schem save` writes Sponge version 2 files that `Schematic::read` and WorldEdit read.
+- Tests cover the commands, the wand clicks (dig and use packets), a brush, the limit, the global mask, and a schematic round trip. Not yet checked with a vanilla client. Only cuboid selections; no `//deform`, `//curve` or expression masks. Large edits run in one tick.
+
 ### Bots
 - Local connections in the core (`GameContext::connect_local`, `network::local`): an in-process client that goes through the same `Inbound` channel as a network client. The server sees a normal player (`PlayerPreJoin`, `PlayerJoin`, movement, attacks, chat, `PlayerLeave`); `Player::is_local` tells them apart. `physics::step` and its parts, and `Navigator::tick_at`, are public for clients that simulate a player.
 - `scaffolding-bots` (the `bots` feature): bots are players on local connections. The body is a vanilla-like client: it confirms teleports, takes knockback, answers keep-alives after its ping, acknowledges chunk batches, respawns after a moment, closes menus, and sends the vanilla movement, sprint, Player Input, attack, swing, item use and hotbar packets. The movement simulation matches the vanilla walk (0.216 blocks for each tick), sprint (0.281) and jump (1.252 blocks) speeds.

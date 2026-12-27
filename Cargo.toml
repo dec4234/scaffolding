@@ -19,7 +19,7 @@ license = "MIT"
 # The features of the core engine, and the bundled plugins that are on by default.
 default = ["velocity", "timings", "recording", "debug"]
 # All features, for development and for the examples.
-full = ["velocity", "rcon", "timings", "recording", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "spectator", "minigame", "lobby", "storage", "bots", "vanilla", "world-generation", "mobs", "blocks", "pvp", "vehicles"]
+full = ["velocity", "rcon", "timings", "recording", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "spectator", "minigame", "lobby", "storage", "bots", "worldedit", "vanilla", "world-generation", "mobs", "blocks", "pvp", "vehicles"]
 
 # Core engine features (`scaffolding-core`).
 # Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
@@ -72,6 +72,9 @@ bots = ["dep:scaffolding-bots"]
 # `scaffolding::storage`: a key-value store in a SQLite file, off the game loop, and player
 # attachments that stay after a restart. It adds the rusqlite crate with a bundled SQLite.
 storage = ["dep:scaffolding-storage", "scaffolding-storage/sqlite"]
+# `scaffolding::worldedit`: in-game world editing with the WorldEdit commands: selections,
+# patterns, masks, undo, clipboards, Sponge schematics, brushes and navigation.
+worldedit = ["dep:scaffolding-worldedit"]
 
 # Vanilla mechanics (`scaffolding::vanilla`): the vanilla folder layout, Anvil storage, player
 # data, survival, death and respawn. The features below add more vanilla parts.
@@ -101,6 +104,7 @@ scaffolding-minigame = { workspace = true, optional = true }
 scaffolding-lobby = { workspace = true, optional = true }
 scaffolding-bots = { workspace = true, optional = true }
 scaffolding-storage = { workspace = true, optional = true }
+scaffolding-worldedit = { workspace = true, optional = true }
 scaffolding-vanilla = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -130,6 +134,7 @@ scaffolding-minigame = { path = "crates/scaffolding-minigame" }
 scaffolding-lobby = { path = "crates/scaffolding-lobby" }
 scaffolding-bots = { path = "crates/scaffolding-bots", default-features = false }
 scaffolding-storage = { path = "crates/scaffolding-storage", default-features = false }
+scaffolding-worldedit = { path = "crates/scaffolding-worldedit" }
 scaffolding-example-tools = { path = "tools/example-tools" }
 # Use the GitHub version of sandstone. Cargo.lock pins the commit; run `cargo update -p sandstone` to move it.
 sandstone = { git = "https://github.com/dec4234/sandstone" }

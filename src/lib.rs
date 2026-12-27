@@ -17,6 +17,7 @@
 //! | `lobby` | `lobby` | Lobbies: server menus, NPC transfers, protected hotbar items, live player counts on holograms, and protection. |
 //! | `bots` | `bots` | Bots that look and act like players: they move, fight, eat and follow orders, and fill minigame matches (with `minigame`). |
 //! | `storage` | `storage` | A key-value store in a SQLite file, off the game loop, and player attachments that stay after a restart. |
+//! | `worldedit` | `worldedit` | In-game world editing with the WorldEdit commands: selections, patterns, undo, clipboards, schematics and brushes. |
 //! | `vanilla` | `vanilla` | Vanilla folder layout, Anvil storage, player data, survival, and the vanilla commands with bans, operators and the whitelist. |
 //!
 //! The vanilla parts have more features: `world-generation`, `mobs`, `blocks` and `pvp`. The
@@ -52,3 +53,5 @@ pub use scaffolding_spectator as spectator;
 pub use scaffolding_storage as storage;
 #[cfg(feature = "vanilla")]
 pub use scaffolding_vanilla as vanilla;
+#[cfg(feature = "worldedit")]
+pub use scaffolding_worldedit as worldedit;
