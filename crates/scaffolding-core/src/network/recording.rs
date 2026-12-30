@@ -70,7 +70,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -467,7 +467,7 @@ pub fn frame_packet(frame: &[u8], compression: Option<u32>) -> Result<Vec<u8>, R
 /// # Errors
 /// If the packet cannot be serialized.
 pub fn packet_data(packet: &Packet) -> Result<Vec<u8>, RecordingError> {
-	let frame = super::encode_frame(packet, None, 0).map_err(|e| RecordingError::BadRecord(e.to_string()))?;
+	let frame = sandstone::network::encode_frame(packet, None).map_err(|e| RecordingError::BadRecord(e.to_string()))?;
 	frame_packet(&frame, None)
 }
 
@@ -507,7 +507,7 @@ impl StoppedRecording {
 /// A packet for the writer thread.
 enum Message {
 	/// A frame of the connection, with its compression threshold.
-	Frame { time: Duration, compression: Option<u32>, bytes: Arc<[u8]> },
+	Frame { time: Duration, frame: Frame },
 	/// A packet in record form.
 	Data { time: Duration, direction: Direction, data: Vec<u8> },
 }
@@ -597,8 +597,7 @@ impl Recorder {
 		if self.is_active() {
 			self.send(|time| Message::Frame {
 				time,
-				compression: frame.compression,
-				bytes: frame.bytes.clone(),
+				frame: frame.clone(),
 			});
 		}
 	}
@@ -630,9 +629,8 @@ fn write_thread(path: &Path, info: &RecordingInfo, areas: Option<&[ChunkArea]>, 
 			let (time, direction, data) = match message {
 				Message::Frame {
 					time,
-					compression,
-					bytes,
-				} => match frame_packet(&bytes, compression) {
+					frame,
+				} => match frame_packet(frame.bytes(), frame.compression()) {
 					Ok(data) => (time, Direction::Clientbound, data),
 					Err(e) => {
 						warn!("Cannot record a clientbound packet: {e}");

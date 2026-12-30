@@ -252,14 +252,21 @@ fn http_url(bind_host: &str, public_host: &str, port: u16, path: &str) -> String
 #[serde(default)]
 pub struct NetworkConfig {
 	/// The zlib level of compressed packets, from 0 (no compression, fastest) to 9 (smallest,
-	/// slowest). The default 6 is the zlib default. A low level uses less CPU and more bandwidth.
-	/// `compression_threshold` selects which packets are compressed.
+	/// slowest). The default is 3 (`network::DEFAULT_COMPRESSION_LEVEL`): with the zlib-rs backend
+	/// of sandstone, it takes about 60% of the time of level 6, and the data is less than 2% larger.
+	/// A low level uses less CPU and more bandwidth. `compression_threshold` selects which packets
+	/// are compressed.
 	pub compression_level: u32,
 	/// If true, a connection writes all the packets that are ready in one socket write. This
 	/// uses fewer system calls and fewer TCP segments when many packets go out in one tick.
 	pub batch_packets: bool,
 	/// The most bytes in one batched write. A batch is at least one packet.
 	pub max_batch_bytes: usize,
+	/// If true, clients of the older versions that sandstone can translate (26.2, 26.1 and
+	/// 1.21.11) can join. Each packet to and from such a client is translated in its connection
+	/// task. It needs the `multiversion` feature; without the feature, only clients of the latest
+	/// version can join. If false, the server refuses older clients with a message.
+	pub allow_older_versions: bool,
 	/// If true, each client gets the data of each registry entry in the login, as a client
 	/// without the vanilla `minecraft:core` pack does. A client with the pack uses the data of the
 	/// packets too, so a vanilla client can test the data. It needs the vanilla registry data
@@ -271,9 +278,10 @@ pub struct NetworkConfig {
 impl Default for NetworkConfig {
 	fn default() -> Self {
 		Self {
-			compression_level: 6,
+			compression_level: crate::network::DEFAULT_COMPRESSION_LEVEL,
 			batch_packets: true,
 			max_batch_bytes: 64 * 1024,
+			allow_older_versions: true,
 			send_registry_data: false,
 		}
 	}
@@ -586,7 +594,8 @@ enabled = true
 		assert_eq!(old.limits.login_timeout_secs, 30);
 		assert_eq!(old.limits.max_connections_per_ip.get(), 64);
 		assert!(!old.accepts_transfers);
-		assert_eq!(old.network.compression_level, 6);
+		assert_eq!(old.network.compression_level, crate::network::DEFAULT_COMPRESSION_LEVEL);
+		assert!(old.network.allow_older_versions);
 		assert!(old.network.batch_packets);
 		assert!(old.timings.enabled);
 		assert_eq!(old.timings.web_port().unwrap(), None);

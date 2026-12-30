@@ -5,7 +5,7 @@ Scaffolding is a Rust library for building custom Minecraft Java Edition servers
 ## Workspace
 
 - The root package `scaffolding` is the facade crate. It re-exports `scaffolding-core` and each bundled plugin crate as a module behind a crate feature (`debug`, `admin`, `online`, `skins`, `daylight`, `pictures`, `spectator`, `minigame`, `lobby`, `storage`, `bots`, `worldedit`, `vanilla`). The `full` feature turns on all features.
-- `crates/scaffolding-core` is the server engine. Keep it free of optional gameplay. Put engine options (`velocity`, `timings`, `rcon`, `recording`, `images`, `pack-server`, `testing`) behind its features.
+- `crates/scaffolding-core` is the server engine. Keep it free of optional gameplay. Put engine options (`velocity`, `timings`, `rcon`, `recording`, `multiversion`, `images`, `pack-server`, `testing`) behind its features. `multiversion` lets clients of older versions (26.2, 26.1, 1.21.11) join: sandstone translates their packets in the connection task, so the game loop uses only the latest version.
 - `crates/` also holds the bundled plugin crates. Each one uses only the public API of `scaffolding-core`:
   - `scaffolding-vanilla`: vanilla mechanics, Anvil storage, and the vanilla commands (with bans, operators and the whitelist), with the features `world-generation`, `mobs`, `blocks`, `pvp` and `vehicles`.
   - `scaffolding-admin`, `scaffolding-online`, `scaffolding-skins`: operator commands that vanilla does not have, online authentication, and skin support.

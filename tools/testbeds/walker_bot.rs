@@ -2,7 +2,11 @@
 //! spawn point, sneaks and punches from time to time, and logs the other players that it sees and
 //! how many movement packets it gets for them. Use it as a second client with the `entities` testbed.
 //!
-//! Usage: `cargo run -p scaffolding-testbeds --bin walker_bot -- 127.0.0.1:25565 Walker`
+//! Usage: `cargo run -p scaffolding-testbeds --bin walker_bot -- 127.0.0.1:25565 Walker [version]`
+//!
+//! With a version (for example `1.21.11`), the bot joins as a client of that older version: its
+//! own translator changes its packets to and from that version, so the server must translate them
+//! too (the `multiversion` feature). This tests the translation of the server.
 
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
@@ -28,7 +32,17 @@ async fn main() -> anyhow::Result<()> {
 	let address = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:25565".to_string());
 	let name = std::env::args().nth(2).unwrap_or_else(|| "Walker".to_string());
 	let (host, port) = address.rsplit_once(':').unwrap_or((&address, "25565"));
+	let version = std::env::args().nth(3);
 	let mut conn = CraftConnection::connect(&address).await?;
+	if let Some(version) = version {
+		let version = ProtocolVerison::get_all()
+			.into_iter()
+			.find(|v| v.get_fancy_name() == version || v.get_version_number().to_string() == version)
+			.ok_or_else(|| anyhow::anyhow!("Unknown version {version}"))?;
+		// The translator writes the protocol number of the version in the handshake.
+		conn.enable_translation(version)?;
+		log::info!("Joining as a {} client", version.get_fancy_name());
+	}
 
 	conn.send_packet(Packet::Handshaking(HandshakingPacket {
 		protocol_version: VarInt(ProtocolVerison::latest().get_version_number() as i32),

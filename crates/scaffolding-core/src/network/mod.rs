@@ -12,72 +12,25 @@ pub mod recording;
 pub mod stats;
 
 use crate::network::login::GameProfile;
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
 use sandstone::network::network_error::NetworkError;
-use sandstone::network::{ConnectionRole, decode_frame};
+use sandstone::network::{BroadcastFrame, ConnectionRole, decode_frame};
 use sandstone::protocol::packets::Packet;
 use sandstone::protocol::packets::packet_definer::PacketState;
-use sandstone::protocol::serialization::{McDeserialize, McDeserializer, McSerialize, McSerializer};
-use sandstone::protocol_types::datatypes::var_types::VarInt;
+use sandstone::protocol_types::protocol_verison::ProtocolVerison;
 use std::fmt::{Debug, Display, Formatter};
-use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::mpsc;
 
-/// The zlib level of the frames that `Frame::encode` makes. The server sets it from
-/// `NetworkConfig::compression_level` when it starts. It is for the whole process, because the
-/// chunk workers encode frames with no access to the config.
-static COMPRESSION_LEVEL: AtomicU32 = AtomicU32::new(6);
+/// The zlib level of compressed packets. It is the level of sandstone, for the whole process,
+/// because the chunk workers encode frames with no access to the config. The server sets it from
+/// `NetworkConfig::compression_level` when it starts.
+pub use sandstone::network::{DEFAULT_COMPRESSION_LEVEL, MAX_COMPRESSION_LEVEL, compression_level, set_compression_level};
 
-/// The highest zlib level.
-pub const MAX_COMPRESSION_LEVEL: u32 = 9;
-
-/// Set the zlib level of all frames that are encoded after this call. Values above 9 use 9.
-pub fn set_compression_level(level: u32) {
-	COMPRESSION_LEVEL.store(level.min(MAX_COMPRESSION_LEVEL), Ordering::Relaxed);
-}
-
-/// The zlib level of new frames.
-pub fn compression_level() -> u32 {
-	COMPRESSION_LEVEL.load(Ordering::Relaxed)
-}
-
-/// Serialize `packet` into one frame (not encrypted): the length prefix, and the compression
-/// header if `threshold` is set. The same format as `sandstone::network::encode_frame`, with a
-/// zlib level.
-fn encode_frame(packet: &Packet, threshold: Option<u32>, level: u32) -> Result<Vec<u8>, NetworkError> {
-	let mut serializer = McSerializer::new();
-	packet.mc_serialize(&mut serializer)?;
-	let output = serializer.output;
-	let Some(threshold) = threshold else {
-		return Ok(output);
-	};
-
-	// Remove the length prefix: the frame gets a new one.
-	let mut prefix = McDeserializer::new(&output);
-	VarInt::mc_deserialize(&mut prefix)?;
-	let body = &output[prefix.index..];
-	let body_len = i32::try_from(body.len()).map_err(|_| NetworkError::PacketTooLarge)?;
-
-	let mut inner = McSerializer::new();
-	if body.len() >= threshold as usize {
-		VarInt(body_len).mc_serialize(&mut inner)?;
-		let mut encoder = ZlibEncoder::new(inner.output, Compression::new(level));
-		encoder.write_all(body)?;
-		inner.output = encoder.finish()?;
-	} else {
-		VarInt(0).mc_serialize(&mut inner)?;
-		inner.output.extend_from_slice(body);
-	}
-
-	let inner_len = i32::try_from(inner.output.len()).map_err(|_| NetworkError::PacketTooLarge)?;
-	let mut frame = McSerializer::new();
-	VarInt(inner_len).mc_serialize(&mut frame)?;
-	frame.output.extend_from_slice(&inner.output);
-	Ok(frame.output)
+/// The client versions that the server can translate packets for, in addition to the latest
+/// version. Empty without the `multiversion` feature.
+pub fn supported_older_versions() -> &'static [ProtocolVerison] {
+	sandstone::network::translation::Translator::supported_versions()
 }
 
 /// A unique ID for each connection.
@@ -93,25 +46,36 @@ impl Display for ConnectionId {
 /// A packet that is serialized and compressed already (not encrypted). Many connections can
 /// send the same frame, so the server encodes a packet for many players only once. A frame is for
 /// one compression threshold.
+///
+/// The frame for the latest version is made in `Frame::encode`. With the `multiversion` feature,
+/// the frame for each older client version is made the first time that a connection of that
+/// version sends it, and then the other connections of that version use it again (see
+/// `sandstone::network::BroadcastFrame`).
 #[derive(Clone)]
 pub struct Frame {
-	bytes: Arc<[u8]>,
+	inner: Arc<BroadcastFrame>,
 	compression: Option<u32>,
 	packet_id: i32,
+	len: usize,
 }
 
 impl Frame {
 	/// Serialize and compress a packet for connections with this compression threshold, at the
 	/// zlib level of `set_compression_level`.
 	pub fn encode(packet: &Packet, compression: Option<u32>) -> Result<Self, NetworkError> {
+		let inner = BroadcastFrame::new(packet, compression)?;
+		// Make the frame of the latest version now, on the thread that encodes the packet, and not
+		// on a connection task.
+		let len = inner.latest()?.len();
 		Ok(Self {
-			bytes: encode_frame(packet, compression, compression_level())?.into(),
+			inner: Arc::new(inner),
 			compression,
 			packet_id: stats::note_outbound_type(packet),
+			len,
 		})
 	}
 
-	/// The packet ID of the packet in the frame.
+	/// The packet ID of the packet in the frame (in the latest version).
 	pub fn packet_id(&self) -> i32 {
 		self.packet_id
 	}
@@ -121,22 +85,29 @@ impl Frame {
 		self.compression
 	}
 
-	/// The size of the frame in bytes.
+	/// The size of the frame for the latest version, in bytes.
 	pub fn len(&self) -> usize {
-		self.bytes.len()
+		self.len
 	}
 
 	pub fn is_empty(&self) -> bool {
-		self.bytes.is_empty()
+		self.len == 0
 	}
 
+	/// The frame for the latest version.
 	pub fn bytes(&self) -> &[u8] {
-		&self.bytes
+		// `encode` made this frame, so it is always available.
+		self.inner.latest().unwrap_or_default()
+	}
+
+	/// The shared frame, which gives the frame for each client version.
+	pub fn broadcast(&self) -> &BroadcastFrame {
+		&self.inner
 	}
 
 	/// Read the packet again (a clientbound PLAY packet). For tests.
 	pub fn decode(&self) -> Result<Packet, NetworkError> {
-		decode_frame(&self.bytes, self.compression, usize::MAX, PacketState::PLAY, ConnectionRole::CLIENT)
+		decode_frame(self.bytes(), self.compression, usize::MAX, PacketState::PLAY, ConnectionRole::CLIENT)
 	}
 }
 
@@ -144,7 +115,7 @@ impl Debug for Frame {
 	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("Frame")
 			.field("packet_id", &self.packet_id)
-			.field("len", &self.bytes.len())
+			.field("len", &self.len)
 			.field("compression", &self.compression)
 			.finish()
 	}
@@ -216,6 +187,7 @@ pub struct ConnectionHandle {
 	transferred: bool,
 	local: bool,
 	compression: Option<u32>,
+	version: ProtocolVerison,
 	stats: Arc<stats::ConnectionStats>,
 	#[cfg(feature = "recording")]
 	recorder: Arc<recording::Recorder>,
@@ -230,6 +202,7 @@ impl ConnectionHandle {
 			transferred: false,
 			local: false,
 			compression: None,
+			version: ProtocolVerison::latest(),
 			stats: Arc::default(),
 			#[cfg(feature = "recording")]
 			recorder: Arc::default(),
@@ -299,6 +272,20 @@ impl ConnectionHandle {
 		self.compression
 	}
 
+	/// Set the version of the client. The connection task translates the packets for a client
+	/// of an older version.
+	pub fn with_version(mut self, version: ProtocolVerison) -> Self {
+		self.version = version;
+		self
+	}
+
+	/// The version of the client. It is the latest version, except for a client of an older
+	/// version with the `multiversion` feature. The server sends and receives the packets of the
+	/// latest version in each case: the connection task translates them.
+	pub fn version(&self) -> ProtocolVerison {
+		self.version
+	}
+
 	pub fn with_address(mut self, address: SocketAddr) -> Self {
 		self.address = Some(address);
 		self
@@ -361,20 +348,14 @@ mod tests {
 	}
 
 	#[test]
-	fn frames_decode_at_each_level_and_match_sandstone() {
+	fn frames_match_sandstone_and_decode() {
 		for packet in [chat(10), chat(5000)] {
 			for threshold in [None, Some(256)] {
-				let sandstone = sandstone::network::encode_frame(&packet, threshold).unwrap();
-				assert_eq!(encode_frame(&packet, threshold, 6).unwrap(), sandstone, "level 6 is the zlib default");
-				for level in 0..=MAX_COMPRESSION_LEVEL {
-					let bytes = encode_frame(&packet, threshold, level).unwrap();
-					let decoded = decode_frame(&bytes, threshold, usize::MAX, PacketState::PLAY, ConnectionRole::CLIENT).unwrap();
-					assert_eq!(format!("{decoded:?}"), format!("{packet:?}"));
-				}
+				let frame = Frame::encode(&packet, threshold).unwrap();
+				assert_eq!(frame.bytes(), sandstone::network::encode_frame(&packet, threshold).unwrap());
+				assert_eq!(frame.len(), frame.bytes().len());
+				assert_eq!(format!("{:?}", frame.decode().unwrap()), format!("{packet:?}"));
 			}
 		}
-		let fast = encode_frame(&chat(5000), Some(256), 0).unwrap();
-		let small = encode_frame(&chat(5000), Some(256), 9).unwrap();
-		assert!(fast.len() > small.len(), "level 0 stores the data");
 	}
 }

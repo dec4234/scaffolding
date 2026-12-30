@@ -51,5 +51,9 @@ pack-server = ["dep:zip", "dep:sha1"]
 # the automatic recordings: all players, a list of players, or chunk areas. It adds no crates.
 # Without it, the connection tasks do no recording work.
 recording = []
+# Clients of older versions (26.2, 26.1 and 1.21.11) can join: sandstone translates each of their
+# packets to and from the latest version (`[network] allow_older_versions` of the config). It
+# adds no crates.
+multiversion = ["sandstone/multiversion"]
 # `testing`: a game context, test players and one tick, for the tests of plugins.
 testing = []

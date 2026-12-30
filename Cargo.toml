@@ -19,7 +19,7 @@ license = "MIT"
 # The features of the core engine, and the bundled plugins that are on by default.
 default = ["velocity", "timings", "recording", "debug"]
 # All features, for development and for the examples.
-full = ["velocity", "rcon", "timings", "recording", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "spectator", "minigame", "lobby", "storage", "bots", "worldedit", "vanilla", "world-generation", "mobs", "blocks", "pvp", "vehicles"]
+full = ["velocity", "rcon", "timings", "recording", "multiversion", "images", "pack-server", "debug", "admin", "online", "skins", "daylight", "pictures", "spectator", "minigame", "lobby", "storage", "bots", "worldedit", "vanilla", "world-generation", "mobs", "blocks", "pvp", "vehicles"]
 
 # Core engine features (`scaffolding-core`).
 # Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
@@ -38,6 +38,9 @@ pack-server = ["scaffolding-core/pack-server"]
 # `scaffolding::network::recording`: packet recordings and replays. `[recording]` of the config
 # records all players, a list of players, or the players in chunk areas.
 recording = ["scaffolding-core/recording"]
+# Clients of older versions (26.2, 26.1 and 1.21.11) can join. Sandstone translates their packets
+# to and from the latest version. `[network] allow_older_versions` of the config turns it off.
+multiversion = ["scaffolding-core/multiversion"]
 # `scaffolding::testing`: a game context, test players and one tick, for the tests of plugins.
 testing = ["scaffolding-core/testing"]
 

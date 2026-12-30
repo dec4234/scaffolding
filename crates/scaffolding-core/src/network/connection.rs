@@ -6,15 +6,15 @@ use crate::network::auth::LoginHooks;
 use crate::network::guard::{PacketGuard, Verdict};
 use crate::network::login::{Configuration, Handshake, LoginResult, finish_configuration, login};
 use crate::network::stats::{BatchTypes, ConnectionStats};
-use crate::network::{ConnectionHandle, ConnectionId, Frame, Inbound, Outbound};
-use log::{debug, error, info};
+use crate::network::{ConnectionHandle, ConnectionId, Inbound, Outbound};
+use log::{debug, error, info, warn};
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_handler_impl::{DefaultServerPingHandler, DefaultServerStatusHandler};
 use sandstone::network::server::server_handler_trait::ServerStatusHandler;
 use sandstone::protocol::packets::packet_definer::PacketState;
 use sandstone::protocol::packets::packet_parts::status::StatusResponseSpec;
-use sandstone::protocol::packets::{ConfigDisconnectPacket, DisconnectPlayPacket, Packet, StatusResponsePacket};
+use sandstone::protocol::packets::{ConfigDisconnectPacket, DisconnectPlayPacket, LoginDisconnectPacket, Packet, StatusResponsePacket};
 use sandstone::protocol::serialization::serializer_error::SerializingErr;
 use sandstone::protocol_types::datatypes::chat::TextComponent;
 use sandstone::protocol_types::protocol_verison::ProtocolVerison;
@@ -142,7 +142,9 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 	info!("Connection {id} ({address}) logged in as {} ({})", profile.name, profile.uuid);
 
 	let (out_tx, out_rx) = mpsc::unbounded_channel();
+	let version = conn.translator().map_or_else(ProtocolVerison::latest, |t| t.version());
 	let handle = ConnectionHandle::new(id, out_tx)
+		.with_version(version)
 		.with_address(address)
 		.with_transferred(transferred)
 		// The same conversion as the login handler of sandstone.
@@ -188,10 +190,16 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 /// The handshake, then the status or the login. `None` if the connection is done (a status
 /// request, or a refused login).
 async fn before_play(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<SharedState>) -> Result<Option<Accepted>, NetworkError> {
-	let handshake = handshake(conn).await?;
+	let handshake = handshake(conn, &shared.config).await?;
+	// A client of a version that the server cannot translate gets the latest version in the
+	// status, so it shows the server as incompatible.
+	let version = match conn.get_client_version() {
+		Some(version) if version == ProtocolVerison::latest() || conn.translator().is_some() => version,
+		_ => ProtocolVerison::latest(),
+	};
 
 	if conn.packet_state == PacketState::STATUS {
-		let mut spec = StatusResponseSpec::new(ProtocolVerison::latest(), shared.config.motd.clone());
+		let mut spec = StatusResponseSpec::new(version, shared.config.motd.clone());
 		spec.set_player_info(shared.config.max_players, shared.online_players.load(Ordering::Relaxed) as i32, vec![]);
 		return match DefaultServerStatusHandler::handle_status(conn, StatusResponsePacket::new(spec), DefaultServerPingHandler).await {
 			// A client can close the connection after the status response and not send a ping.
@@ -199,6 +207,17 @@ async fn before_play(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<
 			Err(NetworkError::IOError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
 			result => result.map(|()| None),
 		};
+	}
+
+	// The latest version, or an older version with a translator. A protocol number that sandstone
+	// does not know gives no version.
+	if conn.get_client_version() != Some(version) {
+		let reason = unsupported_version_message(&shared.config);
+		let protocol = conn.protocol_version.map(|v| v.0);
+		info!("Refused connection {id} ({}): protocol version {protocol:?} is not supported", conn.socket_addr);
+		conn.send_packet(LoginDisconnectPacket::new(TextComponent::new(reason).into())).await?;
+		conn.close().await;
+		return Ok(None);
 	}
 
 	match login(conn, id, shared, &handshake).await? {
@@ -221,9 +240,19 @@ async fn before_play(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<
 	}
 }
 
+/// The message to a client of a version that the server does not support.
+fn unsupported_version_message(config: &ServerConfig) -> String {
+	let mut versions = vec![ProtocolVerison::latest().get_fancy_name()];
+	if config.network.allow_older_versions {
+		versions.extend(crate::network::supported_older_versions().iter().map(|v| v.get_fancy_name()));
+	}
+	format!("This server supports only Minecraft {}.", versions.join(", "))
+}
+
 /// Receive the handshake and change to the STATUS or the LOGIN state. A transfer (intent 3) uses
-/// the LOGIN state.
-async fn handshake(conn: &mut CraftConnection) -> Result<Handshake, NetworkError> {
+/// the LOGIN state. A client of an older version that sandstone can translate gets a translator
+/// (with the `multiversion` feature and `[network] allow_older_versions`).
+async fn handshake(conn: &mut CraftConnection, #[cfg_attr(not(feature = "multiversion"), allow(unused_variables))] config: &ServerConfig) -> Result<Handshake, NetworkError> {
 	let packet = match conn.receive_packet().await? {
 		Packet::Handshaking(packet) => packet,
 		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected handshake packet, got {other:?}"))),
@@ -234,8 +263,16 @@ async fn handshake(conn: &mut CraftConnection) -> Result<Handshake, NetworkError
 		3 => (PacketState::LOGIN, true),
 		n => return Err(NetworkError::InvalidNextState(format!("Invalid next state {n} in the handshake"))),
 	};
-	conn.change_state(state);
 	conn.protocol_version = Some(packet.protocol_version);
+	#[cfg(feature = "multiversion")]
+	if config.network.allow_older_versions
+		&& let Some(version) = conn.get_client_version().filter(|v| crate::network::supported_older_versions().contains(v))
+	{
+		// Before the next packet, which is in the version of the client.
+		conn.enable_translation(version)?;
+		debug!("Translating the packets of {} for {}", conn.socket_addr, version.get_fancy_name());
+	}
+	conn.change_state(state);
 	Ok(Handshake {
 		server_address: packet.server_address,
 		transfer,
@@ -323,25 +360,29 @@ async fn play_loop(
 		0
 	};
 	let write = async {
-		let mut batch = Vec::new();
 		let mut types = BatchTypes::default();
 		let mut closing = false;
 		while !closing {
-			// Wait for one message, then take the messages that are ready, up to the batch limit.
+			// Wait for one message, then queue the messages that are ready, up to the batch limit.
+			// The writer encrypts each frame in its queue and sends the queue in one write.
 			let Some(mut message) = out_rx.recv().await else { break };
 			let mut packets = 0;
 			let mut encode = Duration::ZERO;
 			loop {
-				match message {
+				let before = writer.queued_bytes();
+				let started = Instant::now();
+				let (packet_id, queued) = match message {
 					Outbound::Packet(packet) => {
-						let started = Instant::now();
-						let frame = Frame::encode(&packet, writer.compression_threshold)?;
-						encode += started.elapsed();
 						#[cfg(feature = "recording")]
-						recorder.clientbound(&frame);
-						batch.extend_from_slice(frame.bytes());
-						types.add(frame.packet_id(), frame.len() as u64);
-						packets += 1;
+						if recorder.is_active() {
+							match crate::network::Frame::encode(&packet, writer.compression_threshold) {
+								Ok(frame) => recorder.clientbound(&frame),
+								Err(e) => warn!("Cannot record a clientbound packet: {e}"),
+							}
+						}
+						let packet_id = crate::network::stats::note_outbound_type(&packet);
+						// With a translator, the packet is translated for the version of the client.
+						(packet_id, writer.queue_packet(packet))
 					}
 					Outbound::Frame(frame) => {
 						if frame.compression() != writer.compression_threshold {
@@ -352,16 +393,28 @@ async fn play_loop(
 						}
 						#[cfg(feature = "recording")]
 						recorder.clientbound(&frame);
-						batch.extend_from_slice(frame.bytes());
-						types.add(frame.packet_id(), frame.len() as u64);
-						packets += 1;
+						// The frame of each client version is made one time for all connections.
+						(frame.packet_id(), writer.queue_broadcast(frame.broadcast()))
 					}
 					Outbound::Disconnect => {
 						closing = true;
 						break;
 					}
+				};
+				encode += started.elapsed();
+				match queued {
+					Ok(()) => {}
+					// The version of the client cannot show this packet. The other packets are good.
+					Err(NetworkError::TranslationError(e)) => warn!("Connection {id}: a packet was not translated: {e}"),
+					Err(e) => return Err(e),
 				}
-				if batch.len() >= max_batch {
+				// A translator can drop a packet that the version of the client does not have.
+				let len = writer.queued_bytes().saturating_sub(before);
+				if len > 0 {
+					types.add(packet_id, len as u64);
+					packets += 1;
+				}
+				if writer.queued_bytes() >= max_batch {
 					break;
 				}
 				match out_rx.try_recv() {
@@ -369,19 +422,14 @@ async fn play_loop(
 					Err(_) => break,
 				}
 			}
-			if !batch.is_empty() {
-				// The writer encrypts the batch as one stream, the same as separate frames.
+			let bytes = writer.queued_bytes() as u64;
+			if bytes > 0 {
 				let started = Instant::now();
-				writer.send_frame(&batch).await?;
+				writer.flush().await?;
 				shared.stats.count_times(encode, started.elapsed());
-				shared.stats.count_write(packets, batch.len() as u64);
-				stats.count_write(packets, batch.len() as u64);
+				shared.stats.count_write(packets, bytes);
+				stats.count_write(packets, bytes);
 				types.flush(shared.stats.sent_type_counters());
-				batch.clear();
-				// A large chunk frame does not keep its memory on each connection.
-				if batch.capacity() > 4 * max_batch.max(16 * 1024) {
-					batch = Vec::new();
-				}
 			}
 		}
 		// Outbound::Disconnect, or the game loop dropped the handle.
