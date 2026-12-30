@@ -291,6 +291,7 @@ impl Offer {
 			input_item_2: PrefixedOptional::new(self.cost_b.as_ref().map(trade_item)),
 			trade_disabled: self.is_out_of_stock(),
 			number_of_trade_uses: self.uses,
+			maximum_trade_uses: self.max_uses,
 			xp: self.xp,
 			special_price: self.special_price,
 			price_multiplier: self.price_multiplier,

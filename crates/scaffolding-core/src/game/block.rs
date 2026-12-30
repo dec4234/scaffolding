@@ -836,6 +836,7 @@ mod tests {
 			blocks: PrefixedOptional::new(Some(stone_set())),
 			properties: PrefixedOptional::new(None),
 			nbt: PrefixedOptional::new(None),
+			components: Default::default(),
 		};
 		let p = ctx.players.get_mut(player).unwrap();
 		p.set_game_mode(GameMode::Adventure);

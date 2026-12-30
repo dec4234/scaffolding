@@ -24,12 +24,12 @@ use sandstone::protocol::game::info::registry::vanilla_registries::SYNCED_REGIST
 use sandstone::protocol::game::player::inventory::components::{CustomModelDataComponent, EnchantmentEntry, EnchantmentList, StructuredComponent};
 use sandstone::protocol::game::world::anvil::DATA_VERSION;
 use sandstone::protocol::serialization::{McDeserialize, McDeserializer, McSerialize, McSerializer};
-use sandstone::protocol::game::player::inventory::slotdata::SlotData;
+use sandstone::protocol::game::player::inventory::slotdata::{ItemStackTemplate, SlotData};
 use sandstone::protocol::game::player::inventory::slots::HashedSlot;
 use sandstone::protocol::game::world::block_state_table::{ITEM_EQUIPMENT_SLOTS, ITEM_MAX_STACK_SIZES, ITEMS};
 
 pub use crate::instance::block::{item_by_name as item_id, item_name};
-use sandstone::protocol::serialization::serializer_types::PrefixedArray;
+use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
 use sandstone::protocol_types::datatypes::nbt::{NbtByteArray, NbtCompound, NbtTag};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -347,6 +347,33 @@ impl ItemStack {
 				components_to_remove: vec![],
 			},
 		}
+	}
+
+	/// The protocol form of an item inside another item (`ItemStackTemplate`), which is never
+	/// empty.
+	pub fn to_template(&self) -> ItemStackTemplate {
+		ItemStackTemplate {
+			item_id: VarInt(self.item),
+			item_count: VarInt(self.count),
+			components_to_add: self.components.clone(),
+			components_to_remove: self.removed.iter().map(|r| VarInt(*r)).collect(),
+		}
+	}
+
+	/// Read the protocol form of an item inside another item. A count that is not positive or an
+	/// ID that is not an item gives `None`. A count that is too large is clamped.
+	pub fn from_template(template: &ItemStackTemplate) -> Option<Self> {
+		if template.item_count.0 <= 0 {
+			return None;
+		}
+		let mut stack = Self::new(template.item_id.0)?.with_count(template.item_count.0);
+		for component in &template.components_to_add {
+			stack.set_component(component.clone());
+		}
+		for id in &template.components_to_remove {
+			stack.remove_component(id.0);
+		}
+		Some(stack)
 	}
 
 	/// Read the protocol form. An empty slot or an ID that is not an item gives `None`. A count
@@ -751,11 +778,11 @@ fn enchantments_from_nbt(tag: &NbtTag) -> EnchantmentList {
 }
 
 /// A list of item stacks (`charged_projectiles`, `bundle_contents`). Empty slots are left out.
-fn stacks_to_nbt(slots: &[SlotData]) -> NbtTag {
-	NbtTag::from(slots.iter().filter_map(ItemStack::from_slot).map(|s| NbtTag::Compound(s.to_nbt())).collect::<Vec<_>>())
+fn stacks_to_nbt(stacks: &[ItemStackTemplate]) -> NbtTag {
+	NbtTag::from(stacks.iter().filter_map(ItemStack::from_template).map(|s| NbtTag::Compound(s.to_nbt())).collect::<Vec<_>>())
 }
 
-fn stacks_from_nbt(tag: &NbtTag) -> Vec<SlotData> {
+fn stacks_from_nbt(tag: &NbtTag) -> Vec<ItemStackTemplate> {
 	let NbtTag::List(list) = tag else { return Vec::new() };
 	list.list
 		.iter()
@@ -763,17 +790,17 @@ fn stacks_from_nbt(tag: &NbtTag) -> Vec<SlotData> {
 			NbtTag::Compound(c) => ItemStack::from_nbt(c),
 			_ => None,
 		})
-		.map(|s| s.to_slot())
+		.map(|s| s.to_template())
 		.collect()
 }
 
 /// The `container` form: `[{slot: 0, item: {...}}]`, with no entries for the empty slots.
-fn container_to_nbt(slots: &[SlotData]) -> NbtTag {
+fn container_to_nbt(slots: &[PrefixedOptional<ItemStackTemplate>]) -> NbtTag {
 	let entries = slots
 		.iter()
 		.enumerate()
 		.filter_map(|(i, slot)| {
-			let stack = ItemStack::from_slot(slot)?;
+			let stack = slot.value().and_then(ItemStack::from_template)?;
 			let mut entry = NbtCompound::new_no_name();
 			entry.add("slot", i as i32);
 			entry.add("item", stack.to_nbt());
@@ -786,18 +813,18 @@ fn container_to_nbt(slots: &[SlotData]) -> NbtTag {
 /// The most slots of a `container` component (a shulker box has 27).
 const MAX_CONTAINER_SLOTS: usize = 256;
 
-fn container_from_nbt(tag: &NbtTag) -> Vec<SlotData> {
+fn container_from_nbt(tag: &NbtTag) -> Vec<PrefixedOptional<ItemStackTemplate>> {
 	let NbtTag::List(list) = tag else { return Vec::new() };
-	let mut slots: Vec<SlotData> = Vec::new();
+	let mut slots: Vec<PrefixedOptional<ItemStackTemplate>> = Vec::new();
 	for entry in &list.list {
 		let NbtTag::Compound(entry) = entry else { continue };
 		let (Some(NbtTag::Int(slot)), Some(NbtTag::Compound(item))) = (entry.get("slot"), entry.get("item")) else { continue };
 		let Some(slot) = usize::try_from(*slot).ok().filter(|s| *s < MAX_CONTAINER_SLOTS) else { continue };
 		let Some(stack) = ItemStack::from_nbt(item) else { continue };
 		if slots.len() <= slot {
-			slots.resize_with(slot + 1, || ItemStack::slot_data(None));
+			slots.resize_with(slot + 1, || PrefixedOptional::new(None));
 		}
-		slots[slot] = stack.to_slot();
+		slots[slot] = PrefixedOptional::new(Some(stack.to_template()));
 	}
 	slots
 }
@@ -860,7 +887,7 @@ mod tests {
 			.with_component(StructuredComponent::RepairCost(VarInt(3)))
 			.with_component(StructuredComponent::DyedColor(0x123456))
 			.with_component(StructuredComponent::Rarity(VarInt(3)))
-			.with_component(StructuredComponent::Container(PrefixedArray::new(vec![ItemStack::slot_data(None), inner.to_slot()])))
+			.with_component(StructuredComponent::Container(PrefixedArray::new(vec![PrefixedOptional::new(None), PrefixedOptional::new(Some(inner.to_template()))])))
 			// No vanilla form here: it is kept in the protocol form.
 			.with_component(StructuredComponent::Glider);
 		let nbt = stack.to_nbt();

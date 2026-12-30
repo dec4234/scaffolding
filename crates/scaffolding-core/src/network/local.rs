@@ -284,7 +284,7 @@ mod tests {
 			0,
 			sandstone::protocol::serialization::serializer_types::PrefixedOptional::new(None),
 			VarInt(0),
-			sandstone::util::java::bitset::BitSet::new(20),
+			sandstone::util::java::bitset::FixedBitSet(sandstone::util::java::bitset::BitSet::new(20)),
 			0,
 		);
 		conn.send(packet);

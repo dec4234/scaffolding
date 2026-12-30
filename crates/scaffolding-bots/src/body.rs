@@ -513,7 +513,7 @@ impl Body {
 		if let Some(command) = clean.strip_prefix('/') {
 			self.conn.send(ChatCommandPacket::new(command.to_string()));
 		} else {
-			self.conn.send(ChatMessagePacket::new(clean, 0, 0, PrefixedOptional::new(None), VarInt(0), BitSet::new(20), 0));
+			self.conn.send(ChatMessagePacket::new(clean, 0, 0, PrefixedOptional::new(None), VarInt(0), scaffolding_core::sandstone::util::java::bitset::FixedBitSet(BitSet::new(20)), 0));
 		}
 	}
 }

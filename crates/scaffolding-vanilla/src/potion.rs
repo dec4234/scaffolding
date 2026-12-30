@@ -110,7 +110,7 @@ pub fn potion_item(item: &str, potion: &str) -> Option<ItemStack> {
 		potion_id: PrefixedOptional::new(Some(VarInt(id))),
 		custom_color: PrefixedOptional::new(None),
 		custom_effects: Vec::new().into(),
-		custom_name: String::new(),
+		custom_name: PrefixedOptional::new(None),
 	})))
 }
 

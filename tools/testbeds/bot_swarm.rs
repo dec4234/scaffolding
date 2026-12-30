@@ -336,7 +336,7 @@ async fn play(index: usize, name: &str, options: &Options, swarm: &Swarm, conn: 
 					next_chat = now + chat_every;
 					chat_seq += 1;
 					let token = format!("{name}-{chat_seq}");
-					conn.send_packet(Packet::ChatMessage(ChatMessagePacket::new(format!("swarm {token}"), 0, 0, PrefixedOptional::new(None), VarInt(0), BitSet::new(20), 0))).await?;
+					conn.send_packet(Packet::ChatMessage(ChatMessagePacket::new(format!("swarm {token}"), 0, 0, PrefixedOptional::new(None), VarInt(0), sandstone::util::java::bitset::FixedBitSet(BitSet::new(20)), 0))).await?;
 					chats.insert(token, now);
 				}
 				if now >= next_break {

@@ -41,7 +41,7 @@ use scaffolding_core::player::Hand;
 use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::player::store::SavedAttachment;
 use scaffolding_core::sandstone::protocol::game::player::inventory::components::StructuredComponent;
-use scaffolding_core::sandstone::protocol::serialization::serializer_types::PrefixedArray;
+use scaffolding_core::sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
 use scaffolding_core::sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use scaffolding_core::{Cancellable, GameContext, InstanceId, ItemStack, PlayerId, Priority, TextComponent, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -445,7 +445,7 @@ pub(crate) fn register_events(ctx: &mut GameContext) {
 			return;
 		}
 		let Some(StructuredComponent::Container(slots)) = e.item.component(CONTAINER_COMPONENT) else { return };
-		let items: Vec<Option<ItemStack>> = slots.slice().iter().map(ItemStack::from_slot).collect();
+		let items: Vec<Option<ItemStack>> = slots.slice().iter().map(|slot| slot.value().and_then(ItemStack::from_template)).collect();
 		let name = e.item.custom_name().cloned();
 		let (instance, pos, block) = (e.instance, e.position, e.block);
 		ctx.scheduler.run_later(1, move |ctx| {
@@ -688,7 +688,7 @@ fn break_container(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, s
 		let mut item = item;
 		if !items.is_empty() {
 			let slots = entity.and_then(|e| e.data.get("Items")).map(|t| items_from_nbt(t, kind.slots())).unwrap_or_default();
-			let slots = slots.iter().map(|s| ItemStack::slot_data(s.as_ref())).collect();
+			let slots = slots.iter().map(|s| PrefixedOptional::new(s.as_ref().map(ItemStack::to_template))).collect();
 			item = item.with_component(StructuredComponent::Container(PrefixedArray::new(slots)));
 		}
 		if let Some(name) = entity.and_then(|e| e.data.get("CustomName")).cloned().and_then(|t| TextComponent::try_from(t).ok()) {

@@ -94,6 +94,7 @@ mod tests {
 			blocks: PrefixedOptional::new(blocks),
 			properties: PrefixedOptional::new(properties.map(PrefixedArray::new)),
 			nbt: PrefixedOptional::new(None),
+			components: Default::default(),
 		}
 	}
 

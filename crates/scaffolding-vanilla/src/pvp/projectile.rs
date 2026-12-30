@@ -174,7 +174,7 @@ fn use_item(ctx: &mut GameContext, e: &mut ItemUse) {
 				let mut fired = 0;
 				let count = items.slice().len();
 				for (index, stack) in items.slice().iter().enumerate() {
-					if let Some(arrow) = ItemStack::from_slot(stack).filter(|i| i.name() == "minecraft:arrow") {
+					if let Some(arrow) = ItemStack::from_template(stack).filter(|i| i.name() == "minecraft:arrow") {
 						let offset = if count == 3 {
 							(index as f64 - 1.0) * 10.0
 						} else {
@@ -261,7 +261,7 @@ fn load_crossbow(ctx: &mut GameContext, id: PlayerId, hand: Hand, item: &ItemSta
 	};
 	let charged = item
 		.clone()
-		.with_component(StructuredComponent::ChargedProjectiles(vec![ItemStack::slot_data(Some(&arrow)); count].into()));
+		.with_component(StructuredComponent::ChargedProjectiles(vec![arrow.to_template(); count].into()));
 	consume(ctx, id, ammo_slot);
 	if let Some(p) = ctx.players.get_mut(id) {
 		let slot = p.hand_slot(hand);

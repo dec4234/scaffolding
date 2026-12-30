@@ -38,6 +38,7 @@ fn same_tick_melee_uses_the_selected_style_and_weapon_component() {
 				value: 3.0,
 				operation: VarInt(0),
 				slot: VarInt(1),
+				display: scaffolding_core::sandstone::protocol::game::player::inventory::components::AttributeModifierDisplay::Default,
 			}]
 			.into(),
 		}));

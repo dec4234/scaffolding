@@ -241,7 +241,7 @@ fn apply_consume_effects(c: &mut Consumable, list: &[ConsumeEffect]) {
 				c.cures.extend(set.ids.iter().flatten().filter_map(|id| EffectType::from_id(id.0)));
 			}
 			ConsumeEffect::ClearAllEffects => c.clears_effects = true,
-			ConsumeEffect::TeleportRandomly(diameter) => c.teleport = Some(*diameter),
+			ConsumeEffect::TeleportRandomly(diameter, _) => c.teleport = Some(*diameter),
 			ConsumeEffect::PlaySound(_) => {}
 		}
 	}

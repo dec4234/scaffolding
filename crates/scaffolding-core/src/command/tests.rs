@@ -588,7 +588,7 @@ fn chat(message: &str) -> Packet {
 	use sandstone::protocol::packets::ChatMessagePacket;
 	use sandstone::protocol::serialization::serializer_types::PrefixedOptional;
 	use sandstone::util::java::bitset::BitSet;
-	Packet::ChatMessage(ChatMessagePacket::new(message.into(), 0, 0, PrefixedOptional::new(None), VarInt(0), BitSet::new(20), 0))
+	Packet::ChatMessage(ChatMessagePacket::new(message.into(), 0, 0, PrefixedOptional::new(None), VarInt(0), sandstone::util::java::bitset::FixedBitSet(BitSet::new(20)), 0))
 }
 
 #[cfg(feature = "timings")]
